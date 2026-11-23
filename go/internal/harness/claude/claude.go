@@ -18,9 +18,6 @@ import (
 // Style is the output style every harness ships.
 const Style = "i-have-adhd"
 
-const herdrHook = `f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/herdr-agent-state.sh"; ` +
-	`[ -f "$f" ] || exit 0; bash "$f" session`
-
 type H struct{}
 
 func init() { harness.Register(H{}) }
@@ -65,10 +62,12 @@ type attribution struct {
 func (H) Sync(ctx *harness.Ctx) error {
 	d := filepath.Join(ctx.State, "claude")
 	m := ctx.Models
-	hooks := orderedHooks{{"SessionStart", []HookGroup{{
-		Matcher: "^(startup|resume|clear|compact|fork)$",
-		Hooks:   []Hook{{Type: "command", Command: herdrHook, Timeout: 10}},
-	}}}}
+	// herdr start/end keep the pane's session for `harness herdr resume` after a reboot.
+	herdr := fsx.ShellQuote(filepath.Join(ctx.State, "bin", "harness")) + " herdr "
+	hooks := orderedHooks{
+		{"SessionStart", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "start", Timeout: 10}}}}},
+		{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10}}}}},
+	}
 	s := settings{
 		Model:        Model(m),
 		OutputStyle:  Style,
@@ -128,7 +127,7 @@ func (H) Env(ctx *harness.Ctx) error {
 	if u := ctx.Models.BaseURL; u != "" {
 		ctx.Env["ANTHROPIC_BASE_URL"] = u
 	}
-	return HerdrInstall(ctx, "claude", "claude/hooks/herdr-agent-state.sh")
+	return nil
 }
 
 func (H) Argv(ctx *harness.Ctx, m string, args []string) ([]string, error) {

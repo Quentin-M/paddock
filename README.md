@@ -18,7 +18,7 @@ Claude Code · omp · Codex · opencode
 On top of that it gives every agent:
 
 - one memory directory per project, which `harness dream` refills from recent sessions every ~20h
-- herdr agent-state hooks, plus the herdr and Herdr.app config
+- Claude sessions that come back in their Herdr.app panes after a reboot, plus the herdr and Herdr.app config
 - omp built from our fork, pinned as a submodule
 
 ## Layout
@@ -201,6 +201,19 @@ Extension tests: `cd bench/judge/extension && bun test`.
 `herdr/` is linked out of the store, so the herdr settings UI and Herdr.app write straight back
 here. Images are copied, since the app never loads them through a link. After editing a mod, run
 `touch -h ~/.config/herdr-app/mods/<mod>/main.js` to make the app reload it.
+
+herdr-core brings a terminal lost to a reboot back as a bare shell and never re-runs its program
+(herdrdev/herdr-app#974). The harness fills the gap for Claude:
+
+    SessionStart   harness herdr start    keep {session, cwd, transcript} for $HC_TERMINAL_ID
+    SessionEnd     harness herdr end      drop it on /exit; a signal (reboot) keeps it
+    first prompt   harness herdr resume   recovered root shell runs claude --resume <session>
+
+Records live in `$HARNESS_STATE/herdr/<terminal>.json`. The zshrc in infra/nix calls
+`herdr resume` only when the record file exists. The resume runs only in the terminal's root
+shell, skips terminals an agent started and sessions that never got a message, and prunes
+records of closed terminals. `HARNESS_E2E_HERDR=1 go test ./e2e -run Herdr` drives the whole
+chain on this machine's herdr-core with a real claude session.
 
 ## pstack
 

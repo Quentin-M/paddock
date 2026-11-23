@@ -445,7 +445,8 @@ func TestGatewayConfigs(t *testing.T) {
 	eq(t, cl["apiKeyHelper"], "gw-key", "apiKeyHelper")
 	eq(t, cl["outputStyle"], "i-have-adhd", "outputStyle")
 	contains(t, fmt.Sprint(get(cl, "permissions", "allow")), "Bash(git push --force-with-lease *)", "allow")
-	contains(t, fmt.Sprint(get(cl, "hooks", "SessionStart", 0, "hooks", 0, "command")), "herdr-agent-state.sh", "herdr hook")
+	eq(t, get(cl, "hooks", "SessionStart", 0, "hooks", 0, "command"), "'"+f.p("bin/harness")+"' herdr start", "herdr start hook")
+	eq(t, get(cl, "hooks", "SessionEnd", 0, "hooks", 0, "command"), "'"+f.p("bin/harness")+"' herdr end", "herdr end hook")
 	out := f.launch("--claude")
 	eq(t, envVal(out, "ANTHROPIC_BASE_URL"), "https://gw.example", "ANTHROPIC_BASE_URL")
 	eq(t, out.Argv[1:], []string{"--dangerously-skip-permissions"}, "argv")
@@ -653,12 +654,13 @@ func TestMemoryIsClaudeAutoMemory(t *testing.T) {
 	f.run("sync")
 	cl := readJSON(t, f.p("claude/settings.json"))
 	eq(t, cl["autoMemoryEnabled"], true, "autoMemoryEnabled")
-	for _, e := range []string{"UserPromptSubmit", "Stop", "SessionEnd"} {
+	for _, e := range []string{"UserPromptSubmit", "Stop"} {
 		if get(cl, "hooks", e) != nil {
 			t.Errorf("claude %s hook registered", e)
 		}
 	}
-	eq(t, len(get(cl, "hooks", "SessionStart").([]any)), 1, "claude SessionStart groups")
+	eq(t, len(get(cl, "hooks", "SessionStart").([]any)), 1, "claude SessionStart groups: herdr only")
+	eq(t, len(get(cl, "hooks", "SessionEnd").([]any)), 1, "claude SessionEnd groups: herdr only")
 	cx := readTOML(t, f.p("codex/config.toml"))
 	cmd := "'" + f.p("bin/harness") + "' memory context"
 	eq(t, get(cx, "hooks", "SessionStart", 0, "hooks", 0, "command"), cmd, "codex memory hook")

@@ -100,19 +100,17 @@ func TestSyncGateway(t *testing.T) {
 		t.Errorf("allow = %v", allow)
 	}
 	hooks := s["hooks"].(map[string]any)
-	start := hooks["SessionStart"].([]any)
-	herdr := start[0].(map[string]any)
-	if herdr["matcher"] != "^(startup|resume|clear|compact|fork)$" {
-		t.Errorf("matcher = %v", herdr["matcher"])
+	// Every source (startup, resume, clear, compact, fork) moves the pane's record to the new session.
+	bin := "'" + filepath.Join(ctx.State, "bin", "harness") + "' herdr "
+	for e, want := range map[string]string{"SessionStart": bin + "start", "SessionEnd": bin + "end"} {
+		groups := hooks[e].([]any)
+		g := groups[0].(map[string]any)
+		h0 := g["hooks"].([]any)[0].(map[string]any)
+		if len(groups) != 1 || g["matcher"] != nil || h0["command"] != want || h0["timeout"] != 10.0 {
+			t.Errorf("%s hooks = %v, want only %s", e, groups, want)
+		}
 	}
-	h0 := herdr["hooks"].([]any)[0].(map[string]any)
-	if !strings.Contains(h0["command"].(string), "herdr-agent-state.sh") || h0["timeout"] != 10.0 {
-		t.Errorf("herdr hook = %v", h0)
-	}
-	if len(start) != 1 {
-		t.Errorf("SessionStart groups = %v, want herdr only", start)
-	}
-	for _, e := range []string{"UserPromptSubmit", "Stop", "SessionEnd"} {
+	for _, e := range []string{"UserPromptSubmit", "Stop"} {
 		if _, ok := hooks[e]; ok {
 			t.Errorf("%s hook registered: %v", e, hooks[e])
 		}

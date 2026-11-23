@@ -6,6 +6,8 @@
 //	claude memory path [dir]       (the project's shared memory dir) | memory context (SessionStart hook)
 //	claude dream [--project DIR] [--since DURATION] [--dry-run]   (distil recent sessions into memory)
 //	claude dream guard <dir>       (the dream's PreToolUse hook: exit 2 on a tool call outside dir)
+//	claude herdr start|end         (SessionStart/SessionEnd hooks: keep the herdr-core terminal's session)
+//	claude herdr resume            (the terminal's recovered root shell resumes the session a reboot killed)
 //	claude judge fetch             (download the judge's base model and published adapter, in the foreground)
 //	claude judge train [--force]   (rebuild the v3 adapter locally, about 75 min on the GPU; refuses to replace one without --force)
 //	claude judge gate [--status on|off]   (the omp extension's command gate: one JSON request on stdin, one {block, reason} on stdout; --status prints the /classifier text)
@@ -48,6 +50,7 @@ import (
 	_ "github.com/Quentin-M/harness/internal/harness/codex"
 	_ "github.com/Quentin-M/harness/internal/harness/omp"
 	_ "github.com/Quentin-M/harness/internal/harness/opencode"
+	"github.com/Quentin-M/harness/internal/herdr"
 	"github.com/Quentin-M/harness/internal/judge"
 	"github.com/Quentin-M/harness/internal/judge/bench"
 	"github.com/Quentin-M/harness/internal/layer"
@@ -79,7 +82,7 @@ type args struct {
 	harness, model string
 	yolo           bool
 	rest           []string
-	cmd            string // sync, doctor, diagrams, memory, dream, judge or "" for a launch
+	cmd            string // sync, doctor, diagrams, memory, dream, judge, herdr or "" for a launch
 }
 
 func parse(argv []string, env sys.Env) args {
@@ -106,7 +109,7 @@ func parse(argv []string, env sys.Env) args {
 		}
 	}
 	a.rest = argv[i:]
-	if len(a.rest) > 0 && !dashdash && slices.Contains([]string{"sync", "doctor", "diagrams", "memory", "dream", "judge"}, a.rest[0]) {
+	if len(a.rest) > 0 && !dashdash && slices.Contains([]string{"sync", "doctor", "diagrams", "memory", "dream", "judge", "herdr"}, a.rest[0]) {
 		a.cmd = a.rest[0]
 	}
 	return a
@@ -124,6 +127,10 @@ func run(argv []string) error {
 		return dreamCmd(env, a.rest[1:])
 	case "judge":
 		return judgeCmd(env, a.rest[1:])
+	case "herdr":
+		if len(a.rest) != 2 || a.rest[1] != "resume" {
+			return herdrHook(env, a.rest[1:])
+		}
 	}
 	root, err := harnessRoot(env)
 	if err != nil {
@@ -153,8 +160,65 @@ func run(argv []string) error {
 	case "doctor":
 		doctor(ctx)
 		return nil
+	case "herdr":
+		return herdrResume(ctx)
 	}
 	return launch(ctx, a)
+}
+
+// ── herdr ────────────────────────────────────────────────────────────────────
+
+func herdrStore(env sys.Env) herdr.Store {
+	return herdr.Store{Dir: filepath.Join(stateDir(env), "herdr")}
+}
+
+func herdrCore(s *sys.Sys) (herdr.CLI, error) {
+	bin := s.FindBin("herdr-core")
+	if bin == "" {
+		return herdr.CLI{}, errors.New("herdr: herdr-core not found")
+	}
+	return herdr.CLI{Bin: bin, Env: s.Env.Environ()}, nil
+}
+
+// herdrHook runs claude's SessionStart and SessionEnd hooks, which outside herdr-core do nothing.
+func herdrHook(env sys.Env, argv []string) error {
+	if len(argv) != 1 || (argv[0] != "start" && argv[0] != "end") {
+		return errors.New("usage: herdr start|end|resume")
+	}
+	if env.Get("HC_TERMINAL_ID") == "" {
+		return nil
+	}
+	if argv[0] == "end" {
+		return herdr.End(env, os.Stdin, herdrStore(env))
+	}
+	core, err := herdrCore(sys.New(env))
+	if err != nil {
+		return err
+	}
+	return herdr.Start(env, os.Stdin, core, herdrStore(env))
+}
+
+// herdrResume launches `claude --resume` in the session's folder when this terminal's root shell
+// is a recovery shell for a session a reboot killed; otherwise it returns at once.
+func herdrResume(ctx *harness.Ctx) error {
+	env := ctx.Sys.Env
+	if env.Get("HC_TERMINAL_ID") == "" {
+		return nil
+	}
+	core, err := herdrCore(ctx.Sys)
+	if err != nil {
+		return err
+	}
+	r, ok, err := herdr.Resume(env, core, herdrStore(env), os.Getppid())
+	if err != nil || !ok {
+		return err
+	}
+	if err := os.Chdir(r.Cwd); err != nil {
+		return fmt.Errorf("herdr: resume %s: %w", r.Session, err)
+	}
+	ctx.Cwd = r.Cwd
+	ctx.Env.Set("PWD", r.Cwd)
+	return launch(ctx, args{harness: "claude", rest: []string{"--resume", r.Session}})
 }
 
 // Sync rewrites shared state (settings.json read-modify-write, skill links), so launchers take turns.
@@ -329,8 +393,8 @@ func dreamCmd(env sys.Env, argv []string) error {
 	}
 	ctx := &harness.Ctx{State: stateDir(env), Env: env.Clone(), Sys: sys.New(env)}
 	for k := range ctx.Env {
-		if strings.HasPrefix(k, "HERDR_") {
-			delete(ctx.Env, k) // the herdr hook would report the dream as the launching pane's agent
+		if strings.HasPrefix(k, "HERDR_") || strings.HasPrefix(k, "HC_") {
+			delete(ctx.Env, k) // herdr hooks would report the dream as the launching pane's agent
 		}
 	}
 	var err error
@@ -479,6 +543,7 @@ func doctor(ctx *harness.Ctx) {
 	rows = append(rows, [2]string{"bin opencode", or(s.FindBin("opencode"), "-")})
 	rows = append(rows,
 		[2]string{"bin herdr", or(s.Which("herdr"), "-")},
+		[2]string{"bin herdr-core", or(s.FindBin("herdr-core"), "-")},
 		[2]string{"role default", m.Resolve("omp", "default")},
 		[2]string{"role review", m.Resolve("omp", "review")})
 	if ctx.Yolo {
