@@ -1,10 +1,14 @@
 {
-  "zoom": 1.1,
+  "zoom": 1.100000023841858,
   "sounds": {
-    "enabled": true
+    "enabled": false
   },
   "font": "MesloLGS NF",
+  "font_ligatures": false,
+  "terminal_line_height": 1,
+  "terminal_cell_width": 1,
+  "terminal_scroll_speed": 1,
   "telemetry": false,
-  "minimum_contrast": 1.0,
+  "minimum_contrast": 1,
   "theme": "catppuccin-mocha"
 }
