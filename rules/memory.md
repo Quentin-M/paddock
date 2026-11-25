@@ -4,7 +4,7 @@ One memory directory per project, shared by every harness: Claude Code's auto me
 worktrees and subdirectories of a repository share it.
 
 - **Claude** manages it natively. Follow its built-in memory instructions.
-- **Codex and omp** get the directory with `harness memory path`. Read its `MEMORY.md` at session
+- **Codex and omp** get the directory with `paddock memory path`. Read its `MEMORY.md` at session
   start (codex gets it injected), then open a topic file when its index line is relevant.
 
 ## Format
