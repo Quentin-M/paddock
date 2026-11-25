@@ -1,0 +1,404 @@
+package sandbox
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// An approval holds while every file the evaluation read is byte-identical, and while the
+// evaluator itself (devenv, the embedded module, the nixpkgs switches) is the same.
+type approval struct {
+	Context string  `json:"context"`
+	Policy  string  `json:"policy"` // "" when the project does not enable the sandbox
+	Inputs  []input `json:"inputs"`
+}
+
+type input struct {
+	Path string `json:"path"`
+	Sum  string `json:"sum"`
+	// Kept for nix and yaml sources only, to show a diff before the next approval.
+	Text string `json:"text,omitempty"`
+}
+
+// Env is an approved project: devenv's environment script, and its policy when sandboxed.
+type Env struct {
+	script string
+	policy *Policy // nil: the project does not set sandbox.enable
+	path   string  // the policy file in the nix store
+}
+
+// Sandboxed is whether the project runs inside a sandbox, on an OS that can enforce one.
+func (e *Env) Sandboxed() bool { return e.policy != nil && Supported }
+
+// Policy is the project's sandbox policy; nil when it has none.
+func (e *Env) Policy() *Policy { return e.policy }
+
+var (
+	nixpkgsPin = regexp.MustCompile(`(?m)^\s*#\s*nixpkgs:\s*(\S+)\s*$`)
+	pinnedRef  = regexp.MustCompile(`^github:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}$`)
+	policyPath = regexp.MustCompile(`^/nix/store/[a-z0-9]{32}-sbx-policy\.json$`)
+	storePath  = regexp.MustCompile(`^/nix/store/[a-z0-9]{32}-[A-Za-z0-9._+-]+(/[A-Za-z0-9._+/-]+)?$`)
+)
+
+// What devenv's env script ends with. The session runs shellHook itself, after the tasks.
+const shellHookEval = "\neval \"${shellHook:-}\"\n"
+
+func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+
+func reviewable(path string) bool {
+	return strings.HasSuffix(path, ".nix") || strings.HasSuffix(path, ".yaml")
+}
+
+// Prepare returns p's approved environment. A new or changed project is shown as a diff and
+// approved with one key; without a terminal it is refused.
+func (s *Sandbox) Prepare(p Project) (*Env, error) {
+	rec, env, ok := s.check(p)
+	if ok {
+		return env, nil
+	}
+	if !isTerminal(os.Stdin) || !isTerminal(os.Stderr) {
+		return nil, fmt.Errorf("sandbox: %s is new or changed since its approval; trust it with: paddock approve", p.Dir)
+	}
+	s.review(p, rec)
+	if !confirm("sbx: evaluate it and enter? [y/N] ") {
+		return nil, ErrDeclined
+	}
+	return s.approve(p, nil)
+}
+
+// ErrDeclined is a "no" at the approval prompt.
+var ErrDeclined = errors.New("sandbox: not approved")
+
+// Approve evaluates p on the host and trusts that exact state, printing the policy (or its diff
+// against the last approval) to out.
+func (s *Sandbox) Approve(p Project, out io.Writer) error {
+	_, err := s.approve(p, out)
+	return err
+}
+
+func (s *Sandbox) snapshot(p Project) (*approval, error) {
+	devenv, err := s.tool("devenv")
+	if err != nil {
+		return nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(devenv); err == nil {
+		devenv = resolved
+	}
+	a := &approval{Context: strings.Join([]string{devenv, s.root, sum([]byte(moduleNix)), os.Getenv("NIXPKGS_ALLOW_UNFREE"),
+		os.Getenv("NIXPKGS_ALLOW_INSECURE"), os.Getenv("NIXPKGS_ALLOW_BROKEN")}, ":")}
+	list, err := os.ReadFile(p.Dir + "/.devenv/input-paths.txt")
+	if err != nil {
+		return nil, err
+	}
+	scratch, err := s.scratch()
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range strings.Split(string(list), "\n") {
+		// devenv lists its own runtime state as an input; it is not source.
+		if path == "" || strings.HasPrefix(path, scratch+"/run/") {
+			continue
+		}
+		a.Inputs = append(a.Inputs, snap(path))
+	}
+	return a, nil
+}
+
+func snap(path string) input {
+	in := input{Path: path}
+	st, err := os.Stat(path)
+	switch {
+	case err != nil:
+		in.Sum = "absent"
+	case st.IsDir():
+		h := sha256.New()
+		entries, _ := os.ReadDir(path)
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil {
+				fmt.Fprintf(h, "%s %d %d\n", e.Name(), info.Size(), info.ModTime().UnixNano())
+			}
+		}
+		in.Sum = "dir:" + hex.EncodeToString(h.Sum(nil))
+	default:
+		b, err := os.ReadFile(path)
+		if err != nil {
+			in.Sum = "unreadable"
+			break
+		}
+		in.Sum = sum(b)
+		if reviewable(path) && len(b) <= 1<<18 {
+			in.Text = string(b)
+		}
+	}
+	return in
+}
+
+func (a *approval) holds(now *approval) bool {
+	if a.Context != now.Context || len(a.Inputs) != len(now.Inputs) {
+		return false
+	}
+	for i, in := range a.Inputs {
+		if in.Path != now.Inputs[i].Path || in.Sum != now.Inputs[i].Sum {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Sandbox) record(p Project, ext string) string {
+	return filepath.Join(s.root, "approved", strings.ReplaceAll(p.Dir, "/", "%")+ext)
+}
+
+// check returns the last approval (nil for a new project), and the environment when it holds.
+func (s *Sandbox) check(p Project) (*approval, *Env, bool) {
+	b, err := os.ReadFile(s.record(p, ".json"))
+	if err != nil {
+		return nil, nil, false
+	}
+	rec := new(approval)
+	if json.Unmarshal(b, rec) != nil {
+		return nil, nil, false
+	}
+	now, err := s.snapshot(p)
+	if err != nil || !rec.holds(now) {
+		return rec, nil, false
+	}
+	script, err := os.ReadFile(s.record(p, ".sh"))
+	if err != nil {
+		return rec, nil, false
+	}
+	env, err := loadEnv(rec.Policy, string(script))
+	if err != nil {
+		return rec, nil, false
+	}
+	return rec, env, true
+}
+
+func loadEnv(policy, script string) (*Env, error) {
+	e := &Env{script: script, path: policy}
+	if policy == "" {
+		return e, nil
+	}
+	var err error
+	e.policy, err = loadPolicy(policy)
+	return e, err
+}
+
+// envVar reads one variable from a `devenv print-dev-env` script.
+func envVar(env, name string) string {
+	m := regexp.MustCompile(`(?m)^` + name + `='([^']*)'$`).FindStringSubmatch(env)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// approve is the only place a project's nix code is evaluated, and it runs none of the project's
+// commands: print-dev-env builds the environment without tasks or enterShell.
+//
+// On a terminal (out == nil) it stays quiet: the diff was just shown, so it prints one line while
+// devenv works and erases it. The approve command prints the policy and what it skipped.
+func (s *Sandbox) approve(p Project, out io.Writer) (*Env, error) {
+	devenv, err := s.tool("devenv")
+	if err != nil {
+		return nil, err
+	}
+	old, _, _ := s.check(p)
+	if err := os.MkdirAll(p.Dir+"/.devenv/state", 0o755); err != nil {
+		return nil, err
+	}
+	// The module comes from this binary, never from the project.
+	if err := writeChanged(filepath.Join(p.Dir, modulePath), []byte(moduleNix)); err != nil {
+		return nil, err
+	}
+	// devenv.nix may name the nixpkgs commit everything is built from: "# nixpkgs: <flake ref>".
+	// devenv then records that commit, with its content hash, in devenv.lock.
+	argv := []string{"print-dev-env"}
+	source, err := os.ReadFile(p.Dir + "/devenv.nix")
+	if err != nil {
+		return nil, err
+	}
+	if m := nixpkgsPin.FindSubmatch(source); m != nil {
+		if !pinnedRef.Match(m[1]) {
+			return nil, fmt.Errorf("sandbox: the nixpkgs pin in devenv.nix must name a commit, github:OWNER/REPO/<40 hex digits>, not %q", m[1])
+		}
+		argv = append([]string{"--override-input", "nixpkgs", string(m[1])}, argv...)
+	}
+	cmd := exec.Command(devenv, argv...)
+	var progress bytes.Buffer
+	cmd.Dir, cmd.Stderr = p.Dir, &progress
+	if out == nil {
+		fmt.Fprint(os.Stderr, "sbx: evaluating ...")
+		defer fmt.Fprint(os.Stderr, "\r\x1b[K")
+	} else {
+		cmd.Stderr = os.Stderr
+	}
+	scratch, err := s.scratch()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+scratch+"/run")
+	raw, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("sandbox: devenv failed in %s: %w\n%s", p.Dir, err, progress.Bytes())
+	}
+	script := string(raw)
+	if strings.Count(script, shellHookEval) != 1 {
+		return nil, errors.New("sandbox: devenv's env script does not run shellHook exactly once; unsupported devenv version")
+	}
+	script = strings.Replace(script, shellHookEval, "\n", 1)
+	policy := envVar(script, "SBX_POLICY")
+	if policy != "" && !policyPath.MatchString(policy) {
+		return nil, fmt.Errorf("sandbox: SBX_POLICY %q is not a policy in the nix store", policy)
+	}
+	rec, err := s.snapshot(p)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox: devenv left no input list in %s/.devenv: %w", p.Dir, err)
+	}
+	rec.Policy = policy
+	env, err := loadEnv(policy, script)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case out == nil:
+	case policy == "":
+		fmt.Fprintln(out, "sbx: no sandbox.enable: the environment runs on the host")
+	case old != nil && old.Policy == policy:
+		fmt.Fprintln(out, "sbx: policy unchanged")
+	case old != nil && exists(old.Policy):
+		showDiff(out, old.Policy, policy, "approved policy", "policy now")
+	default:
+		b, _ := os.ReadFile(policy)
+		fmt.Fprintln(out, strings.TrimRight(string(b), "\n"))
+	}
+	// shellHook wants this link; inside the sandbox .devenv is read-only.
+	if profile := envVar(script, "DEVENV_PROFILE"); storePath.MatchString(profile) {
+		link := p.Dir + "/.devenv/profile"
+		if target, _ := os.Readlink(link); target != profile {
+			os.Remove(link)
+			os.Symlink(profile, link)
+		}
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(s.record(p, ".sh"), []byte(script), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(s.record(p, ".json"), b, 0o600); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return env, nil
+	}
+	fmt.Fprintf(os.Stderr, "sbx: approved %s\n", p.Dir)
+	if env.policy != nil {
+		// A path the policy names that this laptop does not have is skipped.
+		var missing []string
+		for _, raw := range append(append([]string{}, env.policy.Filesystem.Read...), env.policy.Filesystem.Write...) {
+			if path, err := expand(raw, s.home, p.Dir); err == nil && !exists(path) {
+				missing = append(missing, raw)
+			}
+		}
+		if len(missing) > 0 {
+			fmt.Fprintf(os.Stderr, "sbx: not on this laptop, skipped: %s\n", strings.Join(missing, " "))
+		}
+	}
+	return env, nil
+}
+
+// showDiff prints a unified diff of two files, coloured when it goes to a terminal.
+func showDiff(w io.Writer, from, to, fromLabel, toLabel string) {
+	diff, _ := exec.Command("/usr/bin/diff", "-u", "-L", fromLabel, "-L", toLabel, from, to).Output()
+	f, terminal := w.(*os.File)
+	w.Write(paint(diff, terminal && isTerminal(f) && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"))
+}
+
+func paint(diff []byte, colour bool) []byte {
+	if !colour {
+		return diff
+	}
+	var out bytes.Buffer
+	for _, line := range bytes.SplitAfter(diff, []byte("\n")) {
+		code := ""
+		switch {
+		case bytes.HasPrefix(line, []byte("+++")), bytes.HasPrefix(line, []byte("---")):
+			code = "1" // bold
+		case bytes.HasPrefix(line, []byte("+")):
+			code = "32" // green
+		case bytes.HasPrefix(line, []byte("-")):
+			code = "31" // red
+		case bytes.HasPrefix(line, []byte("@@")):
+			code = "36" // cyan
+		}
+		text := bytes.TrimSuffix(line, []byte("\n"))
+		if code == "" || len(text) == 0 {
+			out.Write(line)
+			continue
+		}
+		fmt.Fprintf(&out, "\x1b[%sm%s\x1b[0m%s", code, text, line[len(text):])
+	}
+	return out.Bytes()
+}
+
+// review shows, without evaluating anything, what changed since the last approval.
+func (s *Sandbox) review(p Project, old *approval) {
+	w := os.Stderr
+	rel := func(path string) string {
+		if r, err := filepath.Rel(p.Dir, path); err == nil && !strings.HasPrefix(r, "..") {
+			return r
+		}
+		return path
+	}
+	if old == nil {
+		fmt.Fprintf(w, "sbx: %s is new:\n", p.Dir)
+		showDiff(w, "/dev/null", p.Dir+"/devenv.nix", "nothing approved", "devenv.nix")
+		return
+	}
+	fmt.Fprintf(w, "sbx: %s changed since you approved it:\n", p.Dir)
+	now, err := s.snapshot(p)
+	if err != nil {
+		fmt.Fprintln(w, "    its evaluation record is gone")
+		return
+	}
+	if now.Context != old.Context {
+		fmt.Fprintln(w, "    devenv or paddock itself was updated")
+	}
+	current := map[string]input{}
+	for _, in := range now.Inputs {
+		current[in.Path] = in
+	}
+	changed := false
+	for _, was := range old.Inputs {
+		is, ok := current[was.Path]
+		if ok && is.Sum == was.Sum {
+			continue
+		}
+		changed = true
+		if was.Text == "" || is.Text == "" {
+			fmt.Fprintf(w, "    changed: %s\n", rel(was.Path))
+			continue
+		}
+		before := filepath.Join(s.root, "run", "review-"+strconv.Itoa(os.Getpid()))
+		if os.WriteFile(before, []byte(was.Text), 0o600) == nil {
+			showDiff(w, before, was.Path, "approved "+rel(was.Path), "now "+rel(was.Path))
+			os.Remove(before)
+		}
+	}
+	if !changed && now.Context == old.Context {
+		fmt.Fprintln(w, "    no file changed; the approved environment left the nix store")
+	}
+}

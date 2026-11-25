@@ -58,7 +58,7 @@ alignment fix that; decoration does not.
 | Weight means something | `━ ┃` main path, `─ │` normal, `┄ ┆` async or optional, `✗` broken. One arrowhead family per diagram. |
 | Tables | Draw them with box characters in a code fence: `┌ ┬ ┐ ├ ┼ ┤ └ ┴ ┘ │ ─`. Pad every cell to its column's widest cell plus one space each side, so each `│` stays in one column. A `├─┼─┤` divider sits between every two rows, header and body alike, so the eye sees where each row ends. Keep cells short; a cell that wraps stays inside its row's band. Never bare space-aligned columns, never a Markdown pipe table in chat: the eye cannot tell where one column ends and the next begins. |
 | Width-safe glyphs | Box drawing, blocks and the kits below. Emoji and tabs take unknown width and shear every column after them. |
-| Read it back | Before sending, scan each column top to bottom and each row left to right. A label that could belong to two things moves. In files, `harness diagrams <file.md>` lints every diagram; `<!-- diagram-lint: off -->` skips the next one. |
+| Read it back | Before sending, scan each column top to bottom and each row left to right. A label that could belong to two things moves. In files, `paddock diagrams <file.md>` lints every diagram; `<!-- diagram-lint: off -->` skips the next one. |
 
 ### Glyph kit
 
