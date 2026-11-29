@@ -52,8 +52,24 @@ harness/
 ```
 
 Generated config goes to the state dir (`$HARNESS_STATE`, default `~/.local/state/harness`).
-Nothing is written into `~/.claude`, `~/.codex`, `~/.omp` or `~/.agents`. `--resume <id>` still
-finds sessions that bare claude, bare omp or a herdr restore wrote there.
+Nothing is written into `~/.codex`, `~/.omp` or `~/.agents`; `--resume <id>` still finds the
+sessions bare omp wrote.
+
+Claude sessions are shared with a bare `claude`, both ways:
+
+```
+claude                  ~/.claude/projects/<dir>/<id>.jsonl
+                                    ▲
+                                    │ one file, two names
+                                    ▼
+paddock      $HARNESS_STATE/claude/projects/<dir>/<id>.jsonl
+```
+
+Each `paddock sync claude` hard-links every session transcript, with its sidecar files and file
+history, that one store lacks from the other. It runs before every launch, after a sandboxed
+session, and from claude's SessionEnd hook on the host. Either claude then resumes, continues or
+lists the other's sessions, and both append to the same file. Memory stays in each store. A
+sandbox reads bare claude's transcripts too, since they sit in its store.
 
 ## Start
 
