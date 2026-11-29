@@ -22,6 +22,13 @@
         "github.com" "api.github.com" "codeload.github.com" "objects.githubusercontent.com"
         "raw.githubusercontent.com"
         "proxy.golang.org" "sum.golang.org" "registry.npmjs.org" "pypi.org" "files.pythonhosted.org"
+      ]
+      # L7: a method and a path let through only the matching requests (* is one path segment,
+      # ** any number); nono reads the TLS to check them. Linux opens hosts whole only and refuses
+      # a host listed this way, so these are macOS's.
+      ++ lib.optionals pkgs.stdenv.isDarwin [
+        "GET pkg.go.dev/**"           # Go package docs, read-only
+        "GET formulae.brew.sh/api/**" # Homebrew's formula index, read-only
       ];
       # Logins the sandbox may open in the host browser, on macOS.
       browser = lib.optionals pkgs.stdenv.isDarwin
