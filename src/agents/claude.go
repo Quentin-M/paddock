@@ -3,6 +3,8 @@ package agents
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/Quentin-M/paddock/config"
@@ -10,7 +12,7 @@ import (
 )
 
 // claude is Claude Code, its config dir rendered under the state dir.
-type claude struct{}
+type claude struct{ Base }
 
 func init() { Register(claude{}) }
 
@@ -82,7 +84,9 @@ func (claude) Sync(ctx *Ctx) error {
 			"Bash(git push --force-with-lease *)", "Bash(git push --force-with-lease=*)"}},
 		Hooks: orderedHooks{
 			{"SessionStart", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "start", Timeout: 10}}}}},
-			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10}}}}},
+			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10},
+				// On the host, the session just ended reaches ~/.claude; a sandbox's launcher does it.
+				{Type: "command", Command: fsx.ShellQuote(ctx.Self()) + " sync claude", Timeout: 30}}}}},
 		},
 		IdleCompact: true,
 		Env:         claudeEnv(m),
@@ -96,7 +100,16 @@ func (claude) Sync(ctx *Ctx) error {
 	if err := fsx.Write(filepath.Join(d, "output-styles", ctx.Layers.StyleName()+".md"), []byte(ctx.Layers.Style())); err != nil {
 		return err
 	}
-	return ctx.Layers.LinkSkills(filepath.Join(d, "skills"))
+	if err := ctx.Layers.LinkSkills(filepath.Join(d, "skills")); err != nil {
+		return err
+	}
+	// A session either store cannot resume never blocks a launch.
+	if bare := bareClaude(ctx); bare != "" {
+		if err := mirrorSessions(d, bare); err != nil {
+			fmt.Fprintln(os.Stderr, "paddock: claude sessions:", err)
+		}
+	}
+	return nil
 }
 
 // writeSettings sets the launcher's top-level keys over the existing settings.json, so keys
@@ -130,10 +143,6 @@ func (claude) Env(ctx *Ctx) error {
 		ctx.Env.Unset(k)
 	}
 	return nil
-}
-
-func (claude) Args(ctx *Ctx, args []string) ([]string, error) {
-	return args, importBare(ctx, args)
 }
 
 // ClaudeModel is the default model id, with "[1m]" for an anthropic model of 1M context or more.
