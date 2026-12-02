@@ -55,21 +55,23 @@ Generated config goes to the state dir (`$HARNESS_STATE`, default `~/.local/stat
 Nothing is written into `~/.codex`, `~/.omp` or `~/.agents`; `--resume <id>` still finds the
 sessions bare omp wrote.
 
-Claude sessions are shared with a bare `claude`, both ways:
+Paddock's claude keeps its own config and shares its sessions with a bare `claude`:
 
 ```
-claude                  ~/.claude/projects/<dir>/<id>.jsonl
-                                    ▲
-                                    │ one file, two names
-                                    ▼
-paddock      $HARNESS_STATE/claude/projects/<dir>/<id>.jsonl
+$HARNESS_STATE/claude/
+├── settings.json  CLAUDE.md  skills/ ...   paddock's own, rendered each launch
+├── projects/      ─▶ ~/.claude/projects/   transcripts, memory
+├── file-history/  ─▶ ~/.claude/...         rewind
+├── tasks/         ─▶ ~/.claude/...         task lists
+├── paste-cache/   ─▶ ~/.claude/...         pastes
+└── sessions/      ─▶ ~/.claude/...         running sessions, for messaging
 ```
 
-Each `paddock sync claude` hard-links every session transcript, with its sidecar files and file
-history, that one store lacks from the other. It runs before every launch, after a sandboxed
-session, and from claude's SessionEnd hook on the host. Either claude then resumes, continues or
-lists the other's sessions, and both append to the same file. Memory stays in each store. A
-sandbox reads bare claude's transcripts too, since they sit in its store.
+Either claude resumes, continues, rewinds and lists the other's sessions, and with
+`claude.messaging` they message each other. The first launch moves what paddock's store holds
+into `~/.claude`. A file both hold with different content keeps that entry paddock's own, and
+every launch names the file until the two agree. A sandbox writes these folders, so a sandboxed
+agent reads bare claude's transcripts and writes the memory it loads.
 
 ## Start
 

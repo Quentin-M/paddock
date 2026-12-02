@@ -23,7 +23,7 @@ func (claude) Spec() Spec {
 			Sandboxed: {"--dangerously-skip-permissions"},
 			Prompted:  {"--permission-mode", "auto"},
 		},
-		Home: "claude", Env: []string{"CLAUDE_CONFIG_DIR"},
+		Home: "claude", Env: []string{"CLAUDE_CONFIG_DIR"}, Shared: claudeShared,
 		Protected: []string{"settings.json", "settings.local.json", "CLAUDE.md", ".claude.json",
 			"agents", "commands", "skills", "hooks", "plugins", "output-styles"},
 		Hosts: []string{"api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com"},
@@ -84,9 +84,7 @@ func (claude) Sync(ctx *Ctx) error {
 			"Bash(git push --force-with-lease *)", "Bash(git push --force-with-lease=*)"}},
 		Hooks: orderedHooks{
 			{"SessionStart", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "start", Timeout: 10}}}}},
-			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10},
-				// On the host, the session just ended reaches ~/.claude; a sandbox's launcher does it.
-				{Type: "command", Command: fsx.ShellQuote(ctx.Self()) + " sync claude", Timeout: 30}}}}},
+			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10}}}}},
 		},
 		IdleCompact: true,
 		Env:         claudeEnv(m),
@@ -103,10 +101,10 @@ func (claude) Sync(ctx *Ctx) error {
 	if err := ctx.Layers.LinkSkills(filepath.Join(d, "skills")); err != nil {
 		return err
 	}
-	// A session either store cannot resume never blocks a launch.
+	// An entry that cannot be shared yet never blocks a launch.
 	if bare := bareClaude(ctx); bare != "" {
-		if err := mirrorSessions(d, bare); err != nil {
-			fmt.Fprintln(os.Stderr, "paddock: claude sessions:", err)
+		if err := shareSessions(d, bare); err != nil {
+			fmt.Fprintln(os.Stderr, "paddock: claude:", err)
 		}
 	}
 	return nil
