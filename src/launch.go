@@ -102,12 +102,7 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		}
 	}
 	spawnDream(ctx, a.agent)
-	code, err := sb.Run(p, e, sandbox.Session{Argv: pl.Argv, Env: pl.Env.Environ(), Grants: grants})
-	// What the agent wrote inside reaches the stores outside it: claude's new session, ~/.claude.
-	if serr := agents.Sync(ctx, a.agent); serr != nil {
-		fmt.Fprintln(os.Stderr, "paddock:", serr)
-	}
-	return code, err
+	return sb.Run(p, e, sandbox.Session{Argv: pl.Argv, Env: pl.Env.Environ(), Grants: grants})
 }
 
 // host runs the agent on the host: exec, so the agent owns the terminal and its signals.

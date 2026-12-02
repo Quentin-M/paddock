@@ -3,7 +3,7 @@
 // sandbox (config/devenv.nix where the project has no devenv.nix).
 //
 //	paddock [--claude|--omp|--codex|--opencode|--oc] [--model ROLE_OR_ID] [--no-sandbox|--judge] [agent args...]
-//	paddock sync [agent...] | doctor
+//	paddock sync | doctor
 //	paddock hook zsh                 (print the zsh hook: cd into a devenv project enters it)
 //	paddock enter [--hook] [cmd...]  (the project's environment: sandboxed when it says so)
 //	paddock approve                  (evaluate the project and trust that state, without a terminal)
@@ -135,10 +135,6 @@ func run(argv []string) (int, error) {
 		if len(a.rest) != 1 || a.rest[0] != "resume" {
 			return 0, herdrHook(env, a.rest)
 		}
-	case "sync":
-		if env.Get("SBX_SANDBOXED") == "1" {
-			return 0, nil // the launcher outside syncs before and after; the state dir is read-only here
-		}
 	}
 	ctx, err := newCtx(env)
 	if err != nil {
@@ -146,18 +142,7 @@ func run(argv []string) (int, error) {
 	}
 	switch a.cmd {
 	case "sync":
-		ds := agents.All()
-		if len(a.rest) > 0 {
-			ds = nil
-			for _, name := range a.rest {
-				d, ok := agents.Named(name)
-				if !ok {
-					return 2, fmt.Errorf("sync: unknown agent %q", name)
-				}
-				ds = append(ds, d)
-			}
-		}
-		if err := agents.Sync(ctx, ds...); err != nil {
+		if err := agents.Sync(ctx, agents.All()...); err != nil {
 			return 1, err
 		}
 		fmt.Println(ctx.State)

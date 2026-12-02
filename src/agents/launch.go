@@ -127,6 +127,11 @@ func Grants(ctx *Ctx) sandbox.Grants {
 			for _, p := range sp.Protected {
 				g.Protect = append(g.Protect, filepath.Join(home, p))
 			}
+			for _, s := range sp.Shared {
+				if real, err := filepath.EvalSymlinks(filepath.Join(home, s)); err == nil {
+					g.Write = append(g.Write, real)
+				}
+			}
 		}
 		for _, w := range sp.Write {
 			if rest, ok := strings.CutPrefix(w, "~/"); ok {

@@ -1075,32 +1075,20 @@ func TestInsideASandboxTheAgentStartsInPlace(t *testing.T) {
 }
 
 // A session bare claude wrote in ~/.claude resumes under paddock, and one paddock's claude wrote
-// resumes under bare claude: `paddock sync claude` (each launch, and claude's SessionEnd hook)
-// links both stores' transcripts to one file.
+// resumes under bare claude: paddock's store links its session entries to ~/.claude's.
 func TestClaudeSessionsResumeEitherWay(t *testing.T) {
 	f := newFixture(t)
 	const bareID, paddockID = "11111111-2222-4333-8444-555555555555", "66666666-7777-4888-9999-aaaaaaaaaaaa"
 	bare := filepath.Join(f.home, ".claude")
 	write(t, bare+"/projects/-w-api/"+bareID+".jsonl", `{"type":"user","bare":true}`+"\n")
 	write(t, f.p("claude/projects/-w-q/"+paddockID+".jsonl"), `{"type":"user","paddock":true}`+"\n")
-	// Inside a sandbox the state dir is read-only: the hook leaves the work to the launcher.
-	f.runEnv(map[string]string{"SBX_SANDBOXED": "1"}, "sync", "claude")
-	if exists(bare + "/projects/-w-q/" + paddockID + ".jsonl") {
-		t.Fatal("sync ran inside a sandbox")
-	}
-	f.run("sync", "claude")
+	f.run("sync")
 	for _, rel := range []string{"projects/-w-api/" + bareID + ".jsonl", "projects/-w-q/" + paddockID + ".jsonl"} {
-		a, err1 := os.Stat(filepath.Join(bare, rel))
-		b, err2 := os.Stat(f.p("claude/" + rel))
-		if err1 != nil || err2 != nil || !os.SameFile(a, b) {
-			t.Errorf("%s is not one file in both stores: %v %v", rel, err1, err2)
+		if b, p := read(t, filepath.Join(bare, rel)), read(t, f.p("claude/"+rel)); b == "" || b != p {
+			t.Errorf("%s: bare %q, paddock %q", rel, b, p)
 		}
 	}
-	hooks := fmt.Sprint(readJSON(t, f.p("claude/settings.json"))["hooks"])
-	if !strings.Contains(hooks, "SessionEnd") || !strings.Contains(hooks, "/bin/paddock' sync claude") {
-		t.Errorf("no SessionEnd sync hook: %s", hooks)
-	}
-	if out := f.run("sync", "claude"); !strings.Contains(out, f.state) {
-		t.Errorf("a second sync printed %q", out)
+	if dst, _ := os.Readlink(f.p("claude/projects")); dst != filepath.Join(bare, "projects") {
+		t.Errorf("paddock's projects lead to %q", dst)
 	}
 }

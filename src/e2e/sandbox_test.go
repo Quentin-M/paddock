@@ -52,8 +52,9 @@ func TestSandboxOnThisMachine(t *testing.T) {
 echo "argv: $*"
 echo x > "$CLAUDE_CONFIG_DIR/settings.json" 2>/dev/null && echo settings=writable || echo settings=protected
 echo t > "$CLAUDE_CONFIG_DIR/note" && echo state=writable
-cat "$CLAUDE_CONFIG_DIR"/projects/-bare/*.jsonl 2>&1
+cat "$CLAUDE_CONFIG_DIR"/projects/-bare/*.jsonl "$CLAUDE_CONFIG_DIR"/sessions/1.json 2>&1
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/-sbx" && echo '{"sandboxed":true}' > "$CLAUDE_CONFIG_DIR/projects/-sbx/66666666-7777-4888-9999-aaaaaaaaaaaa.jsonl"
+echo '{"peer":"sandboxed"}' > "$CLAUDE_CONFIG_DIR/sessions/2.json"
 `)
 	must(t, os.Chmod(claude, 0o755))
 	// A throwaway agent with a throwaway key: the sandbox must reach the agent, never a key file.
@@ -77,10 +78,11 @@ mkdir -p "$CLAUDE_CONFIG_DIR/projects/-sbx" && echo '{"sandboxed":true}' > "$CLA
 	if out, err := add.CombinedOutput(); err != nil {
 		t.Fatalf("ssh-add: %v %s", err, out)
 	}
-	// Bare claude's config dir, with one session: the sandboxed claude must see it, and the one it
-	// writes must reach bare claude once the sandbox ends.
+	// Bare claude's config dir, with one session and one running peer: the sandboxed claude must
+	// see both, and what it writes is bare claude's too.
 	bareClaude := filepath.Join(tmp, "bare-claude")
 	write(t, bareClaude+"/projects/-bare/11111111-2222-4333-8444-555555555555.jsonl", `{"bare":true}`+"\n")
+	write(t, bareClaude+"/sessions/1.json", `{"peer":"bare"}`+"\n")
 	env := append(os.Environ(), "CLAUDE_CONFIG_DIR="+bareClaude, "SSH_AUTH_SOCK="+agent, "HARNESS_STATE="+state, "HARNESS_ROOT="+code, "HARNESS_CLAUDE_BIN="+claude,
 		"HARNESS_MANAGED_SETTINGS="+filepath.Join(tmp, "no-managed"))
 	paddock := func(args ...string) (string, int) {
@@ -192,13 +194,15 @@ mkdir -p "$CLAUDE_CONFIG_DIR/projects/-sbx" && echo '{"sandboxed":true}' > "$CLA
 	})
 	t.Run("agent asks for nothing, its config stays read-only, its sessions cross stores", func(t *testing.T) {
 		out, code := paddock("--claude", "hi")
-		for _, want := range []string{"--dangerously-skip-permissions hi", "settings=protected", "state=writable", `{"bare":true}`} {
+		for _, want := range []string{"--dangerously-skip-permissions hi", "settings=protected", "state=writable", `{"bare":true}`, `{"peer":"bare"}`} {
 			if code != 0 || !strings.Contains(out, want) {
 				t.Errorf("exit %d, output %q; want %q", code, out, want)
 			}
 		}
-		if got := read(t, bareClaude+"/projects/-sbx/66666666-7777-4888-9999-aaaaaaaaaaaa.jsonl"); !strings.Contains(got, "sandboxed") {
-			t.Errorf("the sandboxed session never reached bare claude: %q", got)
+		for _, rel := range []string{"/projects/-sbx/66666666-7777-4888-9999-aaaaaaaaaaaa.jsonl", "/sessions/2.json"} {
+			if got := read(t, bareClaude+rel); !strings.Contains(got, "sandboxed") {
+				t.Errorf("bare claude cannot see the sandbox's %s: %q", rel, got)
+			}
 		}
 	})
 	t.Run("messaging: sandboxes in two projects reach each other", func(t *testing.T) {
