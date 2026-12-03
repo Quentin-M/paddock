@@ -31,6 +31,9 @@ func (omp) Spec() Spec {
 		// native addon every omp loads at start.
 		Protected: []string{"agent/config.yml", "agent/models.yml", "agent/AGENTS.md", "agent/APPEND_SYSTEM.md",
 			"agent/WATCHDOG.yml", "agent/extensions", "agent/skills", "natives"},
+		// An earlier merge of the two session stores left these as links to bare omp's; Sync
+		// never makes them, but a sandboxed omp must persist sessions where they lead.
+		Shared: []string{"agent/sessions", "agent/blobs"},
 		Hosts: []string{"api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com",
 			"chatgpt.com", "auth.openai.com", "api.openai.com"},
 	}
