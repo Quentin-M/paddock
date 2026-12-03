@@ -45,7 +45,7 @@ round, `$RV/threads state <pr>` must show no unresolved thread whose last author
 | `--focus text` | extra emphasis passed to every reviewer |
 | `--open` | open the PR first (step 1) |
 | `--post` | post one consolidated review comment at the end |
-| `--with-bot` | also request the review-bot bot and wait for it (step 6) |
+| `--with-bot` | also request the review bot (`git config review.botRequest`, `review.botAuthor`) and wait for it (step 6) |
 
 No scope given: use the PR of the current branch if one exists (`gh pr view`), else `--branch` against the default branch.
 
@@ -80,7 +80,7 @@ Round cap 6. One round is steps 2 to 5.
 
 1. **Open the PR** (only with `--open` or when asked). Feature branch only, never the base. Commit, `git push -u`, `gh pr create` without `--draft` (existing draft: `gh pr ready <n>`). Body: what and why, terse, current state only, no round history. Add human reviewers only when Q names them.
 2. **Sample.** `$RV/sample <scope> --samples N`, `run_in_background: true`; a run takes about 30 s to a few minutes. If `sample` exits 2, report the failed samples and stop: never fake a pass.
-3. **Triage every `confirmed` cluster.** Read the code at `file:line` and decide, in the style of `github-pr-reviews-receive`:
+3. **Triage every `confirmed` cluster.** Read the code at `file:line` and decide, per the Review feedback rule (`rules/implementation.md`):
    - valid: fix it.
    - wrong: rebut with evidence (`file:line`, a test, an invariant ID).
    - objects to the change's own purpose: the intent stands, say so.

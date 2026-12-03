@@ -639,7 +639,7 @@ func TestStandaloneWithTheRepoCatalog(t *testing.T) {
 	}
 	eq(t, readJSON(t, f.p("claude/settings.json"))["model"], "claude-opus-5-5[1m]", "model")
 	eq(t, readTOML(t, f.p("codex/config.toml"))["model"], "gpt-6.1-sol", "codex model")
-	eq(t, get(readYAML(t, f.p("omp/agent/config.yml")), "modelRoles", "default"), "bit"+"mex/claude-opus-5-5", "omp default")
+	eq(t, get(readYAML(t, f.p("omp/agent/config.yml")), "modelRoles", "default"), "gateway/claude-opus-5-5", "omp default")
 }
 
 func TestSuperprojectLayer(t *testing.T) {
