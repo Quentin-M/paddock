@@ -32,12 +32,13 @@ On top of that every agent gets:
 harness/
 ├── AGENTS.md           persona and layer precedence
 ├── rules/              always-on rules, one topic per file
-├── skills/             ours + vendored pstack (PSTACK.md pins upstream)
+├── skills/             ours + vendored pstack and STRML (PSTACK.md, STRML.md pin upstream)
 ├── config/             base layer config; a later layer's file replaces it
 │   ├── models.yaml     model ids, roles, the gateway
 │   ├── devenv.nix      the sandbox where a project has none (+ devenv.lock)
 │   ├── output-style.md the reply style every agent ships
 │   ├── omp.yml         omp config defaults
+│   ├── swarm.yaml      swarm seats: each worker launches through paddock
 │   └── herdr/          herdr TUI and Herdr.app config
 ├── src/                Go: the paddock binary
 │   ├── paddock.sh      builds on change, then execs
