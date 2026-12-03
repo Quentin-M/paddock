@@ -403,3 +403,22 @@ func TestOmpArgv(t *testing.T) {
 		t.Errorf("judged argv = %v", got)
 	}
 }
+
+// A store whose sessions and blobs link to bare omp's, left by an earlier merge of the two,
+// has the sandbox write where they lead: else omp fails to persist a session (EPERM).
+func TestSandboxWritesWhereOmpStoreLinksLead(t *testing.T) {
+	ctx := fixture(t, gateway())
+	bare, store := filepath.Join(ctx.Sys.Home, ".omp", "agent"), filepath.Join(ctx.State, "omp", "agent")
+	must(t, os.MkdirAll(store, 0o700))
+	for _, name := range []string{"sessions", "blobs"} {
+		must(t, os.MkdirAll(filepath.Join(bare, name), 0o700))
+		must(t, os.Symlink(filepath.Join(bare, name), filepath.Join(store, name)))
+	}
+	w := Grants(ctx).Write
+	for _, name := range []string{"sessions", "blobs"} {
+		real, err := filepath.EvalSymlinks(filepath.Join(bare, name))
+		if err != nil || !slices.Contains(w, real) {
+			t.Errorf("%s (%v) is not writable in the sandbox: %v", name, err, w)
+		}
+	}
+}
