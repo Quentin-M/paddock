@@ -26,8 +26,9 @@ function toggleSidebar() {
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
-// The title minus the leading spinner/status glyphs agents put in front of it.
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+// The title minus the leading spinner/status glyphs agents put in front of it. omp leads with
+// its brand and a state mark ("π > name", "π ⠙ name", "π: name"), and π is a letter.
+const clean = (s) => (s ?? "").replace(/^π(?::|\s+\S)(?=\s|$)/u, "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
