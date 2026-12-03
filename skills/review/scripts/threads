@@ -3,8 +3,15 @@
 # Bot requesting is opt-in (--with-bot / bot-request / bot-wait); the default flow never touches a bot.
 set -euo pipefail
 
-BOT_REQ=${REVIEW_BOT_REQUEST:-review-bot}   # login to request a review from
-BOT_AUTHOR=${REVIEW_BOT_AUTHOR:-review-bot} # review author: REST says <name>[bot], GraphQL <name>
+# The bot is per machine or repo: env, else git config review.botRequest / review.botAuthor.
+BOT_REQ=${REVIEW_BOT_REQUEST:-$(git config --get review.botRequest || true)}  # login to request a review from
+BOT_AUTHOR=${REVIEW_BOT_AUTHOR:-$(git config --get review.botAuthor || true)} # review author, lowercase: REST says <name>[bot], GraphQL <name>
+
+need_bot() {
+  [[ -n $BOT_REQ && -n $BOT_AUTHOR ]] && return
+  echo "no review bot: git config --global review.botRequest <login>; git config --global review.botAuthor <author>" >&2
+  exit 64
+}
 
 usage() {
   cat >&2 <<'USAGE'
@@ -12,7 +19,7 @@ threads state <pr> [--with-bot]  JSON: head, ci, mergeable, unresolved threads; 
 threads thread <thread-id>       full text of every comment in a thread
 threads reply <thread-id> [--resolve]   reply with stdin as body; --resolve also resolves
 threads resolve <thread-id>      resolve without replying (only for threads already answered)
-threads bot-request <pr>         dismiss the bot's CHANGES_REQUESTED reviews, re-request review-bot
+threads bot-request <pr>         dismiss the bot's CHANGES_REQUESTED reviews, re-request the bot
 threads bot-wait <pr> [timeout-s]  block until the bot reviews after the last request (default 5400s)
 <pr> is a number (current repo) or a PR URL.
 USAGE
@@ -133,11 +140,11 @@ bot_wait() {
 }
 
 case ${1:-} in
-  state)       [[ $# -ge 2 ]] || usage; state "$2" "${3:-}" ;;
+  state)       [[ $# -ge 2 ]] || usage; [[ ${3:-} != --with-bot ]] || need_bot; state "$2" "${3:-}" ;;
   thread)      [[ $# -eq 2 ]] || usage; thread "$2" ;;
   reply)       [[ $# -ge 2 ]] || usage; reply "$2" "${3:-}" ;;
   resolve)     [[ $# -eq 2 ]] || usage; resolve "$2" ;;
-  bot-request) [[ $# -eq 2 ]] || usage; bot_request "$2" ;;
-  bot-wait)    [[ $# -ge 2 ]] || usage; bot_wait "$2" "${3:-}" ;;
+  bot-request) [[ $# -eq 2 ]] || usage; need_bot; bot_request "$2" ;;
+  bot-wait)    [[ $# -ge 2 ]] || usage; need_bot; bot_wait "$2" "${3:-}" ;;
   *) usage ;;
 esac
