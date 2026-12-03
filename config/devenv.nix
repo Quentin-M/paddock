@@ -1,4 +1,22 @@
-{ pkgs, lib, ... }:
+{ pkgs, lib, options, ... }:
+let
+  # swarm: agent rooms over the Mac's Redis, for the swarm skills; conf/swarm.nix in infra/nix builds the
+  # host's copy from the same commit. Bump both together.
+  swarm = pkgs.python3Packages.buildPythonApplication {
+    pname = "swarm";
+    version = "0-unstable-2026-12-03";
+    pyproject = true;
+    src = pkgs.fetchFromGitHub {
+      owner = "STRML";
+      repo = "swarm";
+      rev = "dc8dcf57ff233be47efd22805b2d416ebee134b4";
+      hash = "sha256-X10tx4qiXB3Z3sK8OXzecVUeKhuQuaujymzn5JdexDc=";
+    };
+    build-system = [ pkgs.python3Packages.setuptools ];
+    dependencies = with pkgs.python3Packages; [ redis pyyaml textual ];
+    pythonImportsCheck = [ "swarm" ];
+  };
+in
 {
   imports = [ ./.devenv/sandbox.nix ];
 
@@ -11,6 +29,7 @@
     coreutils findutils gnugrep gnused gawk diffutils less which
     git gh ripgrep fd jq yq-go curl gnumake
     go nodejs python3
+    swarm
   ];
 
   sandbox = {
@@ -30,6 +49,8 @@
         "GET pkg.go.dev/**"           # Go package docs, read-only
         "GET formulae.brew.sh/api/**" # Homebrew's formula index, read-only
       ];
+      # swarm's Redis on the Mac.
+      ports.host = [ 6379 ];
       # Logins the sandbox may open in the host browser, on macOS.
       browser = lib.optionals pkgs.stdenv.isDarwin
         [ "https://github.com" "https://claude.ai" "https://auth.openai.com" "http://localhost" ];
@@ -59,6 +80,9 @@
       # git push over ssh with the keys in your SSH agent (1Password); they never enter.
       sshAgent = true;
     };
+
+    # A swarm worker's identity, set by the worker loop outside.
+    env.pass = options.sandbox.env.pass.default ++ [ "SWARM_AGENT" "SWARM_SESSION" "SWARM_ROOM" "SWARM_REDIS_URL" ];
 
     # Claude sessions message each other across sandboxes and projects, yours outside included.
     claude.messaging = true;

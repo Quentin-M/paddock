@@ -7,7 +7,7 @@ set -euo pipefail
 REPO=https://github.com/cursor/plugins
 SKILLS=$(cd "$(dirname "$0")" && pwd)
 SHEET=$SKILLS/PSTACK.md
-EXCLUDED=(make-bot-ui)
+EXCLUDED=(make-bot-ui swarm) # swarm: ours is STRML's, see STRML.md
 
 SHA=${1:-$(git ls-remote "$REPO" refs/heads/main | cut -f1)}
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "need a full 40-char sha, got: $SHA" >&2; exit 1; }

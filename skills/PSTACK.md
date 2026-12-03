@@ -2,7 +2,8 @@
 
 Lauren Tan's pstack plugin, copied in from upstream. MIT, see `LICENSE-pstack`.
 Update: `skills/vendor-pstack.sh [sha]`. It rewrites only the skills listed below and
-`poteto-mode/references/agents/`; every other skill here is ours.
+`poteto-mode/references/agents/`; every other skill here is ours or STRML's (`STRML.md`).
+Upstream's `swarm` is skipped: STRML's holds the name.
 
 ```yaml
 repo: https://github.com/cursor/plugins
@@ -55,7 +56,6 @@ skills:
   - reflect
   - setup-pstack
   - show-me-your-work
-  - swarm
   - tdd
   - teach
   - technical-writing

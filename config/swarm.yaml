@@ -1,0 +1,31 @@
+# swarm's seats, models and roles (https://github.com/STRML/swarm, examples/config.yaml documents
+# every key). ~/.config/swarm/config.yaml links here, from infra/nix conf/swarm.nix.
+# Public repo: no host names, account names, paths or keys.
+#
+# A seat launches its worker through paddock, so every worker turn runs in the sandbox of its
+# worktree like any paddock session. `paddock` is the conf/swarm.nix shim on PATH.
+
+seats:
+  claude:
+    kind: claude
+    launcher: [paddock]
+
+# No `headroom:` or `picker:` section: quota scoring is for subscriptions, and every model here
+# goes through the API gateway. A spawn then takes the highest index inside the role's band.
+#
+# Index is a capability score at the listed effort; each role takes only models inside its band.
+# Opus and Sonnet only: Fable costs twice Opus, and the gateway serves no Haiku.
+models:
+  - {model: claude-opus-5-5, index: 56, seats: [claude], effort: medium}
+  - {model: claude-sonnet-5-5, index: 52, seats: [claude], effort: high}
+
+roles:
+  simple: {min: 41, max: 52}   # upstream 24-40; with no Haiku, Sonnet takes it
+  worker: {min: 41, max: 55}
+  deep: {min: 56, max: 62}
+  verifier: {min: 56, max: 62, writes: false}
+  verifier-lite: {min: 48, max: 55, writes: false}
+
+# paddock already starts claude with --dangerously-skip-permissions: the sandbox is the boundary.
+# This replaces upstream's acceptEdits + tool allowlist, which would override it.
+claude_flags: --permission-mode bypassPermissions
