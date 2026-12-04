@@ -1,9 +1,9 @@
-// Package memory is the agents' shared per-project memory: Claude Code's auto memory dir, which
-// codex and omp reach too, and the dream that refills it from recent session transcripts.
+// Package memory is the agents' shared memory: every session of every harness kept byte for byte in
+// an archive and searchable in an index, and per project, Claude Code's auto memory dir of short
+// notes that point back into those sessions.
 package memory
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -121,9 +121,9 @@ func Dir(state, cwd string) string {
 	return filepath.Join(state, "claude", "projects", Key(Root(cwd)), "memory")
 }
 
-// Index is dir's MEMORY.md as Claude loads it: trimmed, capped at 200 lines and 25KB, with Claude's
+// LoadIndex is dir's MEMORY.md as Claude loads it: trimmed, capped at 200 lines and 25KB, with Claude's
 // warning appended when cut. A missing index is "".
-func Index(dir string) (string, error) {
+func LoadIndex(dir string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(dir, indexFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
@@ -167,37 +167,4 @@ func PathCmd(state string, args []string, cwd string, out io.Writer) error {
 	}
 	_, err := fmt.Fprintln(out, Dir(state, cwd))
 	return err
-}
-
-type hookOutput struct {
-	HookSpecificOutput struct {
-		HookEventName     string `json:"hookEventName"`
-		AdditionalContext string `json:"additionalContext"`
-	} `json:"hookSpecificOutput"`
-}
-
-// ContextHook answers a claude or codex SessionStart hook: it injects the session's MEMORY.md and
-// its directory, and prints nothing when the index is empty.
-func ContextHook(state string, stdin io.Reader, out io.Writer) error {
-	var in struct {
-		Cwd string `json:"cwd"`
-	}
-	if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&in); err != nil {
-		return fmt.Errorf("memory context: hook payload: %w", err)
-	}
-	if !filepath.IsAbs(in.Cwd) {
-		return fmt.Errorf("memory context: hook payload cwd %q is not absolute", in.Cwd)
-	}
-	dir := Dir(state, in.Cwd)
-	idx, err := Index(dir)
-	if err != nil || idx == "" {
-		return err
-	}
-	var o hookOutput
-	o.HookSpecificOutput.HookEventName = "SessionStart"
-	o.HookSpecificOutput.AdditionalContext = "<memories>\nMemory directory: " + dir +
-		"\nRead a topic file when its index line is relevant.\n\n## " + indexFile + "\n\n" + idx + "\n</memories>"
-	enc := json.NewEncoder(out)
-	enc.SetEscapeHTML(false)
-	return enc.Encode(o)
 }

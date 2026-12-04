@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,26 +157,42 @@ func TestSyncTrustsHarnessHooks(t *testing.T) {
 	}
 }
 
-func TestSyncMemoryHook(t *testing.T) {
+func TestSyncMemoryHooksAndServer(t *testing.T) {
 	ctx := fixture(t, gateway())
 	ctx.State = filepath.Join(ctx.Cwd, "my state")
 	if err := (codex{}).Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	hooks := configOf(t, ctx)["hooks"].(map[string]any)
-	start, _ := hooks["SessionStart"].([]map[string]any)
-	if len(start) != 1 || start[0]["matcher"] != nil {
-		t.Fatalf("SessionStart = %v, want one matcher-less group", hooks["SessionStart"])
-	}
-	hs, _ := start[0]["hooks"].([]map[string]any)
-	want := "'" + filepath.Join(ctx.State, "bin", "paddock") + "' memory context"
-	if len(hs) != 1 || hs[0]["command"] != want || hs[0]["timeout"] != int64(10) || hs[0]["type"] != "command" {
-		t.Errorf("SessionStart hooks = %v, want %q", hs, want)
+	cfg := configOf(t, ctx)
+	hooks := cfg["hooks"].(map[string]any)
+	self := "'" + filepath.Join(ctx.State, "bin", "paddock") + "'"
+	for e, want := range map[string]string{"SessionStart": self + " memory context", "UserPromptSubmit": self + " memory recall"} {
+		groups, _ := hooks[e].([]map[string]any)
+		if len(groups) != 1 || groups[0]["matcher"] != nil {
+			t.Fatalf("%s = %v, want one matcher-less group", e, hooks[e])
+		}
+		hs, _ := groups[0]["hooks"].([]map[string]any)
+		if len(hs) != 1 || hs[0]["command"] != want || hs[0]["timeout"] != int64(10) || hs[0]["type"] != "command" {
+			t.Errorf("%s hooks = %v, want %q", e, hs, want)
+		}
 	}
 	for e := range hooks {
-		if e != "SessionStart" && e != "state" {
+		if e != "SessionStart" && e != "UserPromptSubmit" && e != "state" {
 			t.Errorf("unexpected %s hook", e)
 		}
+	}
+	st := hooks["state"].(map[string]any)
+	key := filepath.Join(ctx.State, "codex", "config.toml") + ":user_prompt_submit:0:0"
+	if s, _ := st[key].(map[string]any); s == nil || s["trusted_hash"] != hookHash("user_prompt_submit", recallHook(ctx)) {
+		t.Errorf("recall hook trust = %v", st[key])
+	}
+	if f := cfg["features"].(map[string]any); f["memories"] != false || f["hooks"] != true {
+		t.Errorf("features = %v, want codex's memories off", f)
+	}
+	srv, _ := cfg["mcp_servers"].(map[string]any)["memory"].(map[string]any)
+	if srv["command"] != filepath.Join(ctx.State, "bin", "paddock") || fmt.Sprint(srv["args"]) != "[memory mcp]" ||
+		fmt.Sprint(srv["omit_tools_from"]) != "[deferred]" {
+		t.Errorf("memory server = %v", srv)
 	}
 }
 

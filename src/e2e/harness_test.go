@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -178,6 +179,7 @@ type launchOut struct {
 	Argv    []string           `json:"argv"`
 	Env     map[string]*string `json:"env"`
 	Sandbox *string            `json:"sandbox"`
+	MCP     string             // claude's --mcp-config, taken out of Argv
 }
 
 // launch is a dry run on the host (--no-sandbox) unless the fixture says otherwise.
@@ -192,6 +194,10 @@ func (f *fixture) launchEnv(extra map[string]string, args ...string) launchOut {
 	s := f.runEnv(extra, args...)
 	if err := json.Unmarshal([]byte(s), &out); err != nil {
 		f.t.Fatalf("bad dry-run json %q: %v", s, err)
+	}
+	if i := slices.Index(out.Argv, "--mcp-config"); i > 0 && i+1 < len(out.Argv) {
+		out.MCP = out.Argv[i+1]
+		out.Argv = slices.Delete(out.Argv, i, i+2)
 	}
 	return out
 }
@@ -443,9 +449,7 @@ func TestGatewayConfigs(t *testing.T) {
 	eq(t, get(cx, "model_providers", "gw", "auth", "command"), "gw-key", "codex auth")
 	eq(t, get(cx, "model_providers", "gw", "wire_api"), "responses", "wire_api")
 	eq(t, get(cx, "model_providers", "gw", "base_url"), "https://gw.example/v1", "codex base_url")
-	if _, ok := cx["mcp_servers"]; ok {
-		t.Error("mcp_servers present")
-	}
+	eq(t, get(cx, "mcp_servers", "memory", "command"), f.p("bin/paddock"), "codex memory server")
 	cl := readJSON(t, f.p("claude/settings.json"))
 	eq(t, cl["model"], "big[1m]", "claude model")
 	eq(t, cl["apiKeyHelper"], "gw-key", "apiKeyHelper")
@@ -537,6 +541,11 @@ func TestDefaultHarnessIsClaude(t *testing.T) {
 	out := f.launch("hello")
 	eq(t, out.Argv, []string{filepath.Join(f.tmp, "bin/claude"), "--permission-mode", "auto", "hello"}, "argv")
 	eq(t, out.Sandbox, (*string)(nil), "no sandbox")
+	var mcp map[string]any
+	must(t, json.Unmarshal([]byte(out.MCP), &mcp))
+	eq(t, get(mcp, "mcpServers", "memory", "command"), f.p("bin/paddock"), "claude memory server")
+	eq(t, get(mcp, "mcpServers", "memory", "alwaysLoad"), true, "memory tools load up front")
+	eq(t, get(mcp, "mcpServers", "memory", "env", "HARNESS_STATE"), f.state, "memory server's state dir")
 	// the user's own permission flag wins over the launcher's
 	eq(t, f.launch("--permission-mode", "plan").Argv[1:], []string{"--permission-mode", "plan"}, "user mode")
 }
@@ -673,45 +682,35 @@ func TestSuperprojectLayer(t *testing.T) {
 	inOrder(t, read(t, f.p("claude/CLAUDE.md")), "# BASE", "# SUPER", "# EXTRA", "RULE-A", "RULE-SUPER", "RULE-EXTRA")
 }
 
-func TestMemoryIsClaudeAutoMemory(t *testing.T) {
+func TestEveryAgentReachesTheSameMemory(t *testing.T) {
 	f := newFixture(t)
 	f.run("sync")
+	self := "'" + f.p("bin/paddock") + "'"
 	cl := readJSON(t, f.p("claude/settings.json"))
-	eq(t, cl["autoMemoryEnabled"], true, "autoMemoryEnabled")
-	for _, e := range []string{"UserPromptSubmit", "Stop"} {
-		if get(cl, "hooks", e) != nil {
-			t.Errorf("claude %s hook registered", e)
-		}
+	eq(t, cl["autoMemoryEnabled"], true, "claude writes memory files")
+	eq(t, cl["autoDreamEnabled"], false, "claude's own dream off")
+	eq(t, get(cl, "hooks", "UserPromptSubmit", 0, "hooks", 0, "command"), self+" memory recall", "claude recall hook")
+	eq(t, get(cl, "hooks", "SessionStart", 0, "hooks", 1, "command"), self+" memory context --no-index", "claude opening hook")
+	if get(cl, "hooks", "Stop") != nil {
+		t.Error("claude Stop hook registered")
 	}
-	eq(t, len(get(cl, "hooks", "SessionStart").([]any)), 1, "claude SessionStart groups: herdr only")
-	eq(t, len(get(cl, "hooks", "SessionEnd").([]any)), 1, "claude SessionEnd groups: herdr only")
 	cx := readTOML(t, f.p("codex/config.toml"))
-	cmd := "'" + f.p("bin/paddock") + "' memory context"
-	eq(t, get(cx, "hooks", "SessionStart", 0, "hooks", 0, "command"), cmd, "codex memory hook")
-	eq(t, get(cx, "hooks", "SessionStart", 1), nil, "codex SessionStart groups")
-	for e := range get(cx, "hooks").(map[string]any) {
-		if e != "SessionStart" && e != "state" {
-			t.Errorf("codex %s hook registered", e)
+	eq(t, get(cx, "hooks", "SessionStart", 0, "hooks", 0, "command"), self+" memory context", "codex opening hook")
+	eq(t, get(cx, "hooks", "UserPromptSubmit", 0, "hooks", 0, "command"), self+" memory recall", "codex recall hook")
+	for _, ev := range []string{"session_start", "user_prompt_submit"} {
+		key := f.p("codex/config.toml") + ":" + ev + ":0:0"
+		if h, _ := get(cx, "hooks", "state", key, "trusted_hash").(string); len(h) != len("sha256:")+64 {
+			t.Errorf("codex %s hook untrusted: %v", ev, get(cx, "hooks", "state"))
 		}
 	}
-	key := f.p("codex/config.toml") + ":session_start:0:0"
-	if h, _ := get(cx, "hooks", "state", key, "trusted_hash").(string); len(h) != len("sha256:")+64 {
-		t.Errorf("codex memory hook untrusted: %v", get(cx, "hooks", "state"))
-	}
+	eq(t, get(cx, "features", "memories"), false, "codex memories off")
+	eq(t, get(cx, "mcp_servers", "memory", "omit_tools_from"), []any{"deferred"}, "codex memory tools never deferred")
+	eq(t, get(cx, "mcp_servers", "memory", "env", "HARNESS_STATE"), f.state, "codex scrubs MCP env: the state dir is given")
 	cfg := readYAML(t, f.p("omp/agent/config.yml"))
 	eq(t, cfg["memory"], map[string]any{"backend": "off"}, "omp memory")
-	if cfg["mnemopi"] != nil {
-		t.Error("omp mnemopi block written")
-	}
-	for _, h := range []string{"--claude", "--codex", "--omp"} {
-		g := newFixture(t)
-		if out := g.runEnv(map[string]string{"HARNESS_DRY_RUN": "0", "HARNESS_DREAM": "1"}, "--no-sandbox", h); strings.TrimSpace(out) != "real" {
-			t.Fatalf("%s did not exec the harness: %q", h, out)
-		}
-		if _, err := os.Stat(g.p("memory")); err == nil {
-			t.Errorf("%s created a memory dir", h)
-		}
-	}
+	eq(t, get(cfg, "sharpshooter", "enabled"), false, "omp sharpshooter")
+	eq(t, get(readJSON(t, f.p("omp/agent/mcp.json")), "mcpServers", "memory", "command"), f.p("bin/paddock"), "omp memory server")
+	contains(t, read(t, f.p("omp/agent/extensions/paddock-memory.ts")), `"before_agent_start"`, "omp recall extension")
 }
 
 func TestCodexHookTrustSurvivesRegeneration(t *testing.T) {
@@ -781,25 +780,30 @@ func claudeKey(p string) string {
 	return regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(p, "-")
 }
 
-// dreamFixture's claude records the cwd of each headless (-p) call, and is "real" otherwise.
-func dreamFixture(t *testing.T) (*fixture, string) {
+// memoryFixture holds one claude session about make in a project dir.
+func memoryFixture(t *testing.T) (*fixture, string, string) {
 	f := newFixture(t)
-	calls := filepath.Join(f.tmp, "dream-calls")
-	write(t, filepath.Join(f.tmp, "bin", "claude"), "#!/bin/sh\n"+
-		"if [ \"$1\" = -p ]; then cat > /dev/null; echo \"$PWD\" >> "+calls+"; echo 'added    x: y'; exit 0; fi\necho real\n")
-	must(t, os.Chmod(filepath.Join(f.tmp, "bin", "claude"), 0o755))
 	proj := filepath.Join(f.tmp, "proj")
 	must(t, os.MkdirAll(proj, 0o755))
-	rec, _ := json.Marshal(map[string]any{"type": "user", "sessionId": "s1", "cwd": proj,
-		"timestamp": time.Now().Add(-time.Hour).Format(time.RFC3339Nano),
-		"message":   map[string]any{"role": "user", "content": "always use make up"}})
-	write(t, f.p("claude/projects/"+claudeKey(proj)+"/s1.jsonl"), string(rec)+"\n")
-	return f, calls
+	var lines []string
+	for i, text := range []string{"always use make up for the docker stacks, never docker compose", "Noted: make up runs buildx."} {
+		role := []string{"user", "assistant"}[i]
+		content := any(text)
+		if role == "assistant" {
+			content = []any{map[string]any{"type": "text", "text": text}}
+		}
+		rec, _ := json.Marshal(map[string]any{"type": role, "sessionId": "0b1c2d3e-0000-4000-8000-00000000000a", "cwd": proj,
+			"timestamp": time.Now().Add(-time.Hour).Format(time.RFC3339Nano), "message": map[string]any{"role": role, "content": content}})
+		lines = append(lines, string(rec))
+	}
+	rel := "claude/projects/" + claudeKey(proj) + "/0b1c2d3e-0000-4000-8000-00000000000a.jsonl"
+	write(t, f.p(rel), strings.Join(lines, "\n")+"\n")
+	return f, proj, rel
 }
 
-// waitFor polls until cond holds or 10s pass.
+// waitFor polls until cond holds or 20s pass.
 func waitFor(cond func() bool) bool {
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if cond() {
 			return true
 		}
@@ -807,54 +811,127 @@ func waitFor(cond func() bool) bool {
 	return cond()
 }
 
-func TestStaleDreamSpawnsOnceAndLaunchDoesNotWait(t *testing.T) {
-	f, calls := dreamFixture(t)
+func TestLaunchesSpawnOneMemorySyncAndDoNotWait(t *testing.T) {
+	f, _, _ := memoryFixture(t)
 	real := map[string]string{"HARNESS_DRY_RUN": "0"}
 	start := time.Now()
 	for _, h := range []string{"--claude", "--codex", "--omp"} {
 		eq(t, strings.TrimSpace(f.runEnv(real, "--no-sandbox", h)), "real", h+" execs")
 	}
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("three launches took %s", d)
 	}
-	if !waitFor(func() bool { return strings.Contains(read(t, f.p("dream/dream.log")), "dream done") }) {
-		t.Fatalf("dream never finished: %s", read(t, f.p("dream/dream.log")))
+	if !waitFor(func() bool { return strings.Contains(read(t, f.p("memory/index/sync.log")), "index: ") }) {
+		t.Fatalf("sync never indexed: %s", read(t, f.p("memory/index/sync.log")))
 	}
-	got := strings.Fields(read(t, calls))
-	want := filepath.Join(f.p("claude/projects"), claudeKey(filepath.Join(f.tmp, "proj")), "memory")
-	eq(t, got, []string{want}, "dream calls across three launches")
-	if !exists(f.p("dream/last")) {
-		t.Error("last not stamped")
+	log := read(t, f.p("memory/index/sync.log"))
+	if n := strings.Count(log, "archive: "); n != 1 {
+		t.Errorf("%d syncs across three launches, want one:\n%s", n, log)
 	}
-	reports, _ := filepath.Glob(f.p("dream/*/*.md"))
-	if len(reports) != 1 || !strings.Contains(read(t, reports[0]), "added    x: y") {
-		t.Errorf("reports = %v", reports)
+	contains(t, log, "archive: 1 files of 1 sessions", "the transcript archived")
+	contains(t, log, "prune: pruned 0 files", "nothing idle pruned")
+	if !exists(f.p("memory/archive.db")) || !exists(f.p("memory/index/index.db")) || !exists(f.p("memory/archived")) {
+		t.Error("archive, index or full-archive stamp missing")
 	}
 }
 
-func TestNoDreamSpawn(t *testing.T) {
-	for name, c := range map[string]struct {
-		env  map[string]string
-		args []string
-		last bool
-	}{
-		"fresh stamp":    {map[string]string{"HARNESS_DRY_RUN": "0"}, []string{"--no-sandbox", "--claude"}, true},
-		"inside a dream": {map[string]string{"HARNESS_DRY_RUN": "0", "HARNESS_DREAM": "1"}, []string{"--no-sandbox", "--claude"}, false},
-		"opencode":       {map[string]string{"HARNESS_DRY_RUN": "0"}, []string{"--no-sandbox", "--opencode"}, false},
-		"dry run":        {nil, []string{"--no-sandbox", "--claude"}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f, calls := dreamFixture(t)
-			if c.last {
-				write(t, f.p("dream/last"), time.Now().UTC().Format(time.RFC3339Nano)+"\n")
-			}
-			f.runEnv(c.env, c.args...)
-			time.Sleep(500 * time.Millisecond)
-			if exists(f.p("dream/dream.log")) || exists(calls) {
-				t.Error("a dream was spawned")
-			}
-		})
+func TestDryRunSpawnsNoSync(t *testing.T) {
+	f, _, _ := memoryFixture(t)
+	f.run("--no-sandbox", "--claude")
+	time.Sleep(300 * time.Millisecond)
+	if exists(f.p("memory/index/sync.log")) {
+		t.Error("a dry run spawned a sync")
 	}
+}
+
+// memory runs a memory command in dir the way a hook does: no checkout, the state dir from env.
+func (f *fixture) memory(dir, stdin string, args ...string) (string, string, error) {
+	cmd := exec.Command(harnessBin, append([]string{"memory"}, args...)...)
+	cmd.Dir, cmd.Env = dir, []string{"HOME=" + f.home, "HARNESS_STATE=" + f.state, "PATH=/usr/bin:/bin"}
+	cmd.Stdin = strings.NewReader(stdin)
+	var out, errb strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	return out.String(), errb.String(), err
+}
+
+func TestMemoryHooksAndToolsThroughTheBinary(t *testing.T) {
+	f, proj, _ := memoryFixture(t)
+	out, stderr, err := f.memory(f.tmp, "", "sync")
+	if err != nil {
+		t.Fatalf("sync: %v %s", err, stderr)
+	}
+	contains(t, out, "index: 1 sessions, 2 turns", "sync log")
+
+	prompt, _ := json.Marshal(map[string]any{"cwd": proj, "hook_event_name": "UserPromptSubmit", "session_id": "now",
+		"prompt": "how do we start the docker stacks, make or compose?"})
+	out, stderr, err = f.memory(f.tmp, string(prompt), "recall")
+	must(t, err)
+	var hook map[string]any
+	if err := json.Unmarshal([]byte(out), &hook); err != nil {
+		t.Fatalf("recall printed %q (stderr %q)", out, stderr)
+	}
+	eq(t, get(hook, "hookSpecificOutput", "hookEventName"), "UserPromptSubmit", "recall event")
+	contains(t, get(hook, "hookSpecificOutput", "additionalContext").(string), "0b1c2d3e-0000-4000-8000-00000000000a#0", "recall names the past turn")
+	out, _, err = f.memory(f.tmp, string(prompt), "recall")
+	must(t, err)
+	eq(t, out, "", "the next prompt does not repeat the lead")
+
+	start, _ := json.Marshal(map[string]any{"cwd": proj, "hook_event_name": "SessionStart", "session_id": "now"})
+	out, _, err = f.memory(f.tmp, string(start), "context", "--text", "--no-index")
+	must(t, err)
+	contains(t, out, "Latest sessions in this project", "opening")
+	contains(t, out, "always use make up", "opening names the session")
+
+	req := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"query":"buildx"}}}`,
+	}, "\n") + "\n"
+	out, stderr, err = f.memory(proj, req, "mcp")
+	if err != nil {
+		t.Fatalf("mcp: %v %s", err, stderr)
+	}
+	contains(t, out, "#1", "the MCP search finds the assistant turn")
+	contains(t, out, "make up runs [buildx]", "with its snippet")
+
+	out, _, err = f.memory(proj, "", "search", "docker", "compose")
+	must(t, err)
+	contains(t, out, "#0", "CLI search")
+	out, _, err = f.memory(proj, "", "read", "0b1c2d3e#1")
+	must(t, err)
+	contains(t, out, "#1 assistant", "CLI read")
+	out, _, err = f.memory(proj, "", "status")
+	must(t, err)
+	contains(t, out, "1 sessions, 1 files", "status")
+}
+
+func TestIdleSessionIsPrunedAndResumeBringsItBack(t *testing.T) {
+	f, proj, rel := memoryFixture(t)
+	old := time.Now().Add(-80 * time.Hour)
+	must(t, os.Chtimes(f.p(rel), old, old))
+	out, stderr, err := f.memory(f.tmp, "", "sync", "--prune", "--dry-run")
+	must(t, err)
+	contains(t, out, "would prune 1 files of 1 sessions", "dry run "+stderr)
+	if !exists(f.p(rel)) {
+		t.Fatal("a dry run pruned")
+	}
+	out, _, err = f.memory(f.tmp, "", "sync", "--prune")
+	must(t, err)
+	contains(t, out, "prune: pruned 1 files of 1 sessions", "prune")
+	if exists(f.p(rel)) {
+		t.Fatal("the idle transcript is still on disk")
+	}
+	// Still searchable once off disk.
+	out, _, err = f.memory(proj, "", "search", "buildx")
+	must(t, err)
+	contains(t, out, "#1", "search after prune")
+
+	got := f.runEnv(map[string]string{"HARNESS_DRY_RUN": "0"}, "--no-sandbox", "--claude", "--resume", "0b1c2d3e-0000-4000-8000-00000000000a")
+	eq(t, strings.TrimSpace(got), "real", "claude resumes")
+	if !exists(f.p(rel)) {
+		t.Fatal("resume did not restore the transcript")
+	}
+	contains(t, read(t, f.p(rel)), "always use make up", "restored bytes")
 }
 
 func TestMemoryCLIWithoutRoot(t *testing.T) {
@@ -898,31 +975,6 @@ func TestMemoryCLIWithoutRoot(t *testing.T) {
 	}
 	if _, _, err := run(f.tmp, "", "memory", "bogus"); err == nil {
 		t.Error("memory bogus succeeded")
-	}
-}
-
-func TestDreamGuardExitCodes(t *testing.T) {
-	dir := "/st/claude/projects/k/memory"
-	for payload, want := range map[string]int{
-		`{"tool_name":"Write","tool_input":{"file_path":"/st/claude/projects/k/memory/a.md"}}`: 0,
-		`{"tool_name":"Write","tool_input":{"file_path":"/tmp/a.md"}}`:                         2,
-		`garbage`: 2,
-	} {
-		cmd := exec.Command(harnessBin, "dream", "guard", dir)
-		cmd.Env, cmd.Stdin = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}, strings.NewReader(payload)
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		code := 0
-		if err := cmd.Run(); err != nil {
-			var ee *exec.ExitError
-			if !errors.As(err, &ee) {
-				t.Fatal(err)
-			}
-			code = ee.ExitCode()
-		}
-		if code != want || want == 2 && !strings.Contains(stderr.String(), "dream guard") {
-			t.Errorf("guard %s: exit %d stderr %q, want exit %d", payload, code, stderr.String(), want)
-		}
 	}
 }
 

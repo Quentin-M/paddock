@@ -10,6 +10,7 @@ import (
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/fsx"
+	"github.com/Quentin-M/paddock/memory"
 )
 
 // claude is Claude Code, its config dir rendered under the state dir.
@@ -41,6 +42,8 @@ type claudeSettings struct {
 	TUI          string              `json:"tui"`
 	SkipPrompt   bool                `json:"skipDangerousModePermissionPrompt"`
 	AutoMemory   bool                `json:"autoMemoryEnabled"`
+	AutoDream    bool                `json:"autoDreamEnabled"`  // paddock's archive and index replace it
+	Cleanup      int                 `json:"cleanupPeriodDays"` // claude deletes older transcripts
 	Permissions  map[string][]string `json:"permissions"`
 	Attribution  attribution         `json:"attribution"` // empty strings drop the Co-Authored-By and PR footer
 	Hooks        orderedHooks        `json:"hooks"`
@@ -75,18 +78,23 @@ func (claude) Sync(ctx *Ctx) error {
 	d := filepath.Join(ctx.State, "claude")
 	m := ctx.Models
 	// herdr start/end keep the pane's session for `paddock herdr resume` after a reboot.
-	herdr := fsx.ShellQuote(ctx.Self()) + " herdr "
+	self := fsx.ShellQuote(ctx.Self())
+	herdr := self + " herdr "
 	s := claudeSettings{
 		Model:        ClaudeModel(m),
 		OutputStyle:  ctx.Layers.StyleName(),
 		TUI:          "fullscreen",
 		SkipPrompt:   true,
 		AutoMemory:   true,
+		Cleanup:      claudeCleanup(ctx.State),
 		APIKeyHelper: m.Gateway.KeyCmd,
 		Permissions: map[string][]string{"allow": {
 			"Bash(git push --force-with-lease *)", "Bash(git push --force-with-lease=*)"}},
 		Hooks: orderedHooks{
-			{"SessionStart", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "start", Timeout: 10}}}}},
+			// claude loads MEMORY.md itself: the opening adds the project's latest sessions.
+			{"SessionStart", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "start", Timeout: 10},
+				{Type: "command", Command: self + " memory context --no-index", Timeout: 10}}}}},
+			{"UserPromptSubmit", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " memory recall", Timeout: 10}}}}},
 			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10}}}}},
 		},
 		IdleCompact: true,
@@ -138,8 +146,32 @@ func writeSettings(path string, s claudeSettings) error {
 	return fsx.Write(path, fsx.DumpJSON(have))
 }
 
+// claudeCleanup is how long claude keeps transcripts: its default of 30 days once the archive holds
+// every one, a year until then.
+func claudeCleanup(state string) int {
+	if memory.Archived(state) {
+		return 30
+	}
+	return 365
+}
+
+// claudeMemory replaces the auto memory section of claude's system prompt: claude keeps writing
+// memory files on its own, and learns that every past session is searchable.
+func claudeMemory(dir string) string {
+	return "\n\nYou have a persistent memory directory at `" + dir + "`. Every agent (Claude, Codex, omp) and every " +
+		"worktree of this project shares it, and its MEMORY.md index is loaded into this conversation. Save, update and " +
+		"delete memories there on your own, as the Memory rule in your instructions describes: when the user asks you " +
+		"to remember something, corrects you or states a preference, and when you learn something that cost real effort.\n\n" +
+		"Every past session of every agent is searchable too, word for word. Before you answer about past work (what " +
+		"was decided, tried, measured, said or preferred, and when), search it with mcp__memory__search and read the " +
+		"turns around a hit with mcp__memory__read. A memory file is a short lead naming the session it came from " +
+		"(originSessionId): confirm specifics there before you rely on them. Leads also arrive with a prompt inside " +
+		"<memory-recall>."
+}
+
 func (claude) Env(ctx *Ctx) error {
 	ctx.Env.Set("CLAUDE_CONFIG_DIR", filepath.Join(ctx.State, "claude"))
+	ctx.Env.Set("CLAUDE_COWORK_MEMORY_GUIDELINES", claudeMemory(memory.Dir(ctx.State, ctx.Cwd)))
 	for _, k := range []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"} {
 		ctx.Env.Unset(k)
 	}

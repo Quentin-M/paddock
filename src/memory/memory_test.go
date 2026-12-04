@@ -2,6 +2,7 @@ package memory
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -133,11 +134,11 @@ func writeIndex(t *testing.T, dir, s string) {
 
 func TestIndex(t *testing.T) {
 	d := repoTmp(t)
-	if got, err := Index(d); err != nil || got != "" {
+	if got, err := LoadIndex(d); err != nil || got != "" {
 		t.Fatalf("missing index = %q, %v", got, err)
 	}
 	writeIndex(t, d, "\n- [A](a.md) - alpha\n- [B](b.md) - beta\n\n")
-	if got, err := Index(d); err != nil || got != "- [A](a.md) - alpha\n- [B](b.md) - beta" {
+	if got, err := LoadIndex(d); err != nil || got != "- [A](a.md) - alpha\n- [B](b.md) - beta" {
 		t.Errorf("small index = %q, %v", got, err)
 	}
 
@@ -146,7 +147,7 @@ func TestIndex(t *testing.T) {
 		lines = append(lines, fmt.Sprintf("- [M%d](m%d.md) - hook", i, i))
 	}
 	writeIndex(t, d, strings.Join(lines, "\n"))
-	got, err := Index(d)
+	got, err := LoadIndex(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestIndex(t *testing.T) {
 
 	line := "- [X](x.md) - " + strings.Repeat("y", 186) // 200 bytes
 	writeIndex(t, d, strings.TrimSuffix(strings.Repeat(line+"\n", 150), "\n"))
-	got, _ = Index(d)
+	got, _ = LoadIndex(d)
 	body, warn, _ = strings.Cut(got, "\n\n> WARNING: ")
 	if len(body) > indexBytes || len(body) < indexBytes-len(line) || !strings.HasSuffix(body, line) {
 		t.Errorf("byte cap kept %d bytes", len(body))
@@ -188,21 +189,29 @@ func TestPathCmd(t *testing.T) {
 	}
 }
 
-func TestContextHook(t *testing.T) {
+func TestOpeningAndHookOutput(t *testing.T) {
 	_, main, wt := repo(t)
 	state := repoTmp(t)
-	payload := func(cwd string) *strings.Reader {
-		b, _ := json.Marshal(map[string]any{"cwd": cwd, "hook_event_name": "SessionStart", "source": "startup"})
-		return strings.NewReader(string(b))
+	payload := func(cwd string) HookInput {
+		b, _ := json.Marshal(map[string]any{"cwd": cwd, "hook_event_name": "SessionStart", "source": "startup", "session_id": "now"})
+		in, err := ReadHook(strings.NewReader(string(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in
 	}
-	var out bytes.Buffer
-	if err := ContextHook(state, payload(wt), &out); err != nil || out.Len() != 0 {
-		t.Fatalf("empty memory printed %q, %v", out.String(), err)
+	if got, err := Opening(context.Background(), state, payload(wt), true); err != nil || got != "" {
+		t.Fatalf("empty memory gave %q, %v", got, err)
 	}
 
 	dir := Dir(state, main)
 	writeIndex(t, dir, "- [Prefers Go](prefers-go.md) - user writes Go by default <b>\n")
-	if err := ContextHook(state, payload(wt), &out); err != nil {
+	text, err := Opening(context.Background(), state, payload(wt), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := WriteHook(&out, "SessionStart", text, false); err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
@@ -221,9 +230,13 @@ func TestContextHook(t *testing.T) {
 		!strings.Contains(ctx, "- [Prefers Go](prefers-go.md) - user writes Go by default <b>") {
 		t.Errorf("output = %s", out.String())
 	}
+	out.Reset()
+	if err := WriteHook(&out, "UserPromptSubmit", "", false); err != nil || out.Len() != 0 {
+		t.Errorf("empty context printed %q", out.String())
+	}
 
 	for _, bad := range []string{"", "{", `{"cwd": 3}`, `{"cwd": "rel/dir"}`} {
-		if err := ContextHook(state, strings.NewReader(bad), &out); err == nil {
+		if _, err := ReadHook(strings.NewReader(bad)); err == nil {
 			t.Errorf("payload %q accepted", bad)
 		}
 	}
