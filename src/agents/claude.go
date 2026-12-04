@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/fsx"
@@ -24,8 +25,10 @@ func (claude) Spec() Spec {
 			Prompted:  {"--permission-mode", "auto"},
 		},
 		Home: "claude", Env: []string{"CLAUDE_CONFIG_DIR"}, Shared: claudeShared,
+		// Plugin code and the lists that point at it; plugins/data, each plugin's own state, stays writable.
 		Protected: []string{"settings.json", "settings.local.json", "CLAUDE.md", ".claude.json",
-			"agents", "commands", "skills", "hooks", "plugins", "output-styles"},
+			"agents", "commands", "skills", "hooks", "output-styles", "plugins/cache", "plugins/marketplaces",
+			"plugins/store", "plugins/installed_plugins.json", "plugins/known_marketplaces.json"},
 		Hosts: []string{"api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com"},
 		// Sessions outside bind in /tmp/cc-socks; inside, claude prefers $XDG_RUNTIME_DIR/cc-socks.
 		Sockets: []string{"/tmp/cc-socks", "$XDG_RUNTIME_DIR/cc-socks"},
@@ -207,4 +210,25 @@ func num(v any) float64 {
 		return x
 	}
 	return 0
+}
+
+// claudeLocalMarketplaces are the marketplaces Claude installs plugins from straight out of a
+// local directory: a plugin there runs its MCP servers and hooks from that directory.
+func claudeLocalMarketplaces(configDir string) []string {
+	var known map[string]struct {
+		Source          struct{ Source string } `json:"source"`
+		InstallLocation string                  `json:"installLocation"`
+	}
+	b, err := os.ReadFile(filepath.Join(configDir, "plugins", "known_marketplaces.json"))
+	if err != nil || json.Unmarshal(b, &known) != nil {
+		return nil
+	}
+	var dirs []string
+	for _, m := range known {
+		if m.Source.Source == "directory" && filepath.IsAbs(m.InstallLocation) {
+			dirs = append(dirs, filepath.Clean(m.InstallLocation))
+		}
+	}
+	slices.Sort(dirs)
+	return dirs
 }

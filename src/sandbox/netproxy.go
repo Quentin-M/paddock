@@ -46,10 +46,25 @@ func publicOnly(_, address string, _ syscall.RawConn) error {
 
 func (g *gate) check(host string) error {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	// "*.example.com" covers every name under example.com, not example.com itself.
+	listed := func(m map[string]bool) bool {
+		if m[host] {
+			return true
+		}
+		for h := host; ; {
+			_, parent, ok := strings.Cut(h, ".")
+			if !ok {
+				return false
+			}
+			if h = parent; m["*."+h] {
+				return true
+			}
+		}
+	}
 	switch {
-	case g.whole[host]:
+	case listed(g.whole):
 		return nil
-	case g.ruled[host]:
+	case listed(g.ruled):
 		return fmt.Errorf("host %s is allowed by path, which the Linux sandbox cannot inspect: list it whole in network.allow", host)
 	}
 	return fmt.Errorf("host %s is not in the allowlist", host)

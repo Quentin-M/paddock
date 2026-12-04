@@ -2,12 +2,48 @@ package sandbox
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
+	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
 
 const getTermios, setTermios = syscall.TIOCGETA, syscall.TIOCSETA
+
+// userTemp is this user's temp directory, /var/folders/…/T/, as confstr(_CS_DARWIN_USER_TEMP_DIR) names it.
+var userTemp = sync.OnceValues(func() (string, error) {
+	out, err := exec.Command("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR").Output()
+	dir := strings.TrimSpace(string(out))
+	if err != nil || !strings.HasPrefix(dir, "/") || !strings.HasSuffix(dir, "/") {
+		return "", fmt.Errorf("sandbox: getconf DARWIN_USER_TEMP_DIR gave %q: %v", dir, err)
+	}
+	return dir, nil
+})
+
+// sessionTmp is a sandboxed session's TMPDIR. In a sandboxed process, the first lookup of the
+// user temp dir (sqlite's init makes one) resets TMPDIR to that dir, which the sandbox cannot
+// write. DIRHELPER_USER_DIR_SUFFIX makes the lookup return T/<name>/ instead: this directory, so
+// TMPDIR keeps its value. The string matches confstr's byte for byte, or libSystem rewrites it.
+func sessionTmp(dir, name string) (string, [][2]string, error) {
+	base, err := userTemp()
+	if err != nil {
+		return "", nil, err
+	}
+	tmp := base + name + "/"
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		return "", nil, fmt.Errorf("sandbox: session TMPDIR: %w", err)
+	}
+	return tmp, [][2]string{{"DIRHELPER_USER_DIR_SUFFIX", name}}, nil
+}
+
+func dropSessionTmp(name string) {
+	if base, err := userTemp(); err == nil && strings.HasPrefix(name, "sbx-") && !strings.Contains(name, "/") {
+		os.RemoveAll(base + name)
+	}
+}
 
 // canonical is path as the kernel names it. APFS ignores case, Seatbelt does not: a rule for
 // ~/workspace would never match a file under ~/Workspace. A path that does not exist stays as is.

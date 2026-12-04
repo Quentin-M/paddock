@@ -79,6 +79,15 @@ func (s *Sandbox) Run(p Project, e *Env, sess Session) (int, error) {
 		return 1, err
 	}
 	defer s.end(name, scratch, records)
+	tmp, tmpEnv := filepath.Join(dir, "tmp"), [][2]string(nil)
+	if sandboxed {
+		if tmp, tmpEnv, err = sessionTmp(dir, name); err != nil {
+			return 1, err
+		}
+		if err := unquotable(tmp); err != nil {
+			return 1, err
+		}
+	}
 	// Ctrl-C and Ctrl-\ belong to the command inside; the launcher lives on to tear down.
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
@@ -119,9 +128,9 @@ func (s *Sandbox) Run(p Project, e *Env, sess Session) (int, error) {
 	// ssh inside reaches its host through the session proxy, with the host's agent. git finds this
 	// ssh whatever PATH the project sets.
 	agent := ""
-	if sandboxed && e.policy.Isolation.SshAgent {
+	if sandboxed && e.policy.Isolation.Ssh {
 		if agent = lookup(env, "SSH_AUTH_SOCK"); agent == "" || unquotable(agent) != nil {
-			fmt.Fprintln(os.Stderr, "sbx: isolation.sshAgent: no usable SSH_AUTH_SOCK, ssh has no agent inside")
+			fmt.Fprintln(os.Stderr, "sbx: isolation.ssh: no usable SSH_AUTH_SOCK, ssh has no agent inside")
 			agent = ""
 		} else {
 			agent = canonical(agent)
@@ -159,12 +168,13 @@ func (s *Sandbox) Run(p Project, e *Env, sess Session) (int, error) {
 			exports = append(exports, [2]string{"SBX_PIDNS", "1"})
 		}
 		exports = append(exports, [2]string{"SBX_SANDBOXED", "1"}, [2]string{"SBX_BASE_PATH", base},
-			[2]string{"TMPDIR", dir + "/tmp"}, [2]string{"XDG_CACHE_HOME", dir + "/cache"},
+			[2]string{"TMPDIR", tmp}, [2]string{"XDG_CACHE_HOME", dir + "/cache"},
 			[2]string{"XDG_STATE_HOME", dir + "/state"}, [2]string{"XDG_DATA_HOME", dir + "/data"},
-			[2]string{"CLAUDE_CODE_TMPDIR", dir + "/tmp"},
+			[2]string{"CLAUDE_CODE_TMPDIR", tmp},
 			// Installers that ignore XDG keep their caches in the session too.
 			[2]string{"npm_config_cache", dir + "/cache/npm"}, [2]string{"PIP_CACHE_DIR", dir + "/cache/pip"})
-		if e.policy.Isolation.SshAgent {
+		exports = append(exports, tmpEnv...)
+		if e.policy.Isolation.Ssh {
 			exports = append(exports, [2]string{"GIT_SSH", dir + "/bin/ssh"})
 		}
 	}
@@ -215,8 +225,8 @@ func (s *Sandbox) Run(p Project, e *Env, sess Session) (int, error) {
 				}
 			}
 		}
-		l := layout{home: s.home, project: p.Dir, self: s.self, dir: dir, runtime: runtimeDir, zdot: zdot, inputs: inputs,
-			sockets: sockets}
+		l := layout{home: s.home, project: p.Dir, self: s.self, dir: dir, tmp: strings.TrimSuffix(tmp, "/"), runtime: runtimeDir,
+			zdot: zdot, inputs: inputs, sockets: sockets}
 		in := encloseIn{p: p, e: e, sess: sess, l: l, name: name, sid: sid, scratch: scratch, records: records, agent: agent,
 			run: run, env: env}
 		if runtime.GOOS == "linux" {
@@ -336,6 +346,7 @@ func (s *Sandbox) records() (records string, err error) {
 // launcher sees its directory vanish and kills itself (the watchdog in the supervisor).
 func (s *Sandbox) end(name, scratch, records string) {
 	os.RemoveAll(filepath.Join(s.root, "s", name))
+	dropSessionTmp(name)
 	os.Remove(filepath.Join(s.root, "live", name))
 	os.RemoveAll(filepath.Join(scratch, name))
 	if records == "" {

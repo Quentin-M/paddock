@@ -143,6 +143,11 @@ func Grants(ctx *Ctx) sandbox.Grants {
 		g.Env = append(g.Env, sp.Env...)
 		g.Sockets = append(g.Sockets, sp.Sockets...)
 	}
+	// Claude's MCP servers and their OAuth logins, whose callback lands on a random loopback port,
+	// and the local marketplaces its plugins run from.
+	g.Read = append(g.Read, claudeLocalMarketplaces(filepath.Join(ctx.State, "claude"))...)
+	hosts, origins := claudeMCP(ctx)
+	g.Hosts, g.Origins, g.Loopback = append(g.Hosts, hosts...), origins, len(hosts) > 0
 	slices.Sort(g.Hosts)
 	g.Hosts = slices.Compact(g.Hosts)
 	return g

@@ -91,13 +91,17 @@ func profile(l layout, p *Policy, g Grants) (profile []byte, links [][2]string, 
 	if !p.Isolation.Clipboard {
 		rules = append(rules, `(deny mach-lookup (global-name "com.apple.pasteboard.1"))`)
 	}
+	// A browser login (aws sso login) waits for its callback on a random loopback port.
+	if a.loopback {
+		rules = append(rules, `(allow network-bind (local ip "localhost:*"))`, `(allow network-inbound (local ip "localhost:*"))`)
+	}
 	// The policy's denies again as raw rules, last: nono lifts its own under a granted parent.
 	if len(a.denied) > 0 {
 		rules = append(rules, "(deny file-read-data file-write* "+lit("subpath", a.denied...)+")")
 	}
 
 	origins, localhost := []string{}, false
-	for _, o := range p.Network.Browser {
+	for _, o := range slices.Concat(p.Network.Browser, a.origins) {
 		if o == "http://localhost" {
 			localhost = true
 		} else {
@@ -113,7 +117,7 @@ func profile(l layout, p *Policy, g Grants) (profile []byte, links [][2]string, 
 			"read": append([]string{"/bin", "/sbin", "/usr", "/System", "/Library", "/dev", "/etc", "/private/var/select",
 				"/private/var/db/timezone", "/nix"}, a.readDirs...),
 			"read_file":         a.readFiles,
-			"allow":             append([]string{l.dir, l.runtime}, writeDirs...),
+			"allow":             append([]string{l.dir, l.tmp, l.runtime}, writeDirs...),
 			"allow_file":        append([]string{"/dev/null", "/dev/tty"}, a.writeFiles...),
 			"deny":              append([]string{}, a.denied...),
 			"bypass_protection": slices.Concat(a.readDirs, a.readFiles, writeDirs, a.writeFiles),

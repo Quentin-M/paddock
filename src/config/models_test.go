@@ -111,6 +111,8 @@ func TestBadManagedSettings(t *testing.T) {
 
 const realCatalog = "../../config/models.yaml"
 
+// The repo's catalog, whatever models it names today: every role of every agent lands on a model
+// the catalog defines, omp's behind the gateway provider. TestResolution covers how roles resolve.
 func TestRealCatalog(t *testing.T) {
 	managed := t.TempDir()
 	write(t, filepath.Join(managed, "a.json"), `{"env": {"ANTHROPIC_BASE_URL": "https://gw.example"}}`)
@@ -118,26 +120,16 @@ func TestRealCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"default": "claude-opus-5-5", "review": "gpt-6.1-sol", "fast": "claude-sonnet-5-5",
-		"vision": "gpt-6.1-terra", "tiny": "gpt-6-luna"}
-	for role, id := range want {
-		if got := c.RoleModel("claude", role); got != id {
-			t.Errorf("%s = %s, want %s", role, got, id)
+	for _, role := range []string{"default", "review", "fast", "smol", "advisor", "vision", "tiny", "slow"} {
+		for _, agent := range []string{"claude", "codex"} {
+			if id := c.RoleModel(agent, role); c.Attrs(id) == nil {
+				t.Errorf("%s %s = %q, not in the catalog", agent, role, id)
+			}
 		}
-		if c.Attrs(id) == nil {
-			t.Errorf("%s missing from the catalog", id)
+		ref, ok := strings.CutPrefix(c.Resolve("omp", role), c.Provider()+"/")
+		if id, _, _ := strings.Cut(ref, ":"); !ok || c.Attrs(id) == nil {
+			t.Errorf("omp %s = %q, want %s/<a catalog model>", role, c.Resolve("omp", role), c.Provider())
 		}
-	}
-	omp := map[string]string{"default": "claude-opus-5-5", "fast": "claude-sonnet-5-5",
-		"smol": "deepseek-v4.1-flash-1017:low", "tiny": "deepseek-v4.1-flash-1017",
-		"slow": "claude-opus-5-5:high", "advisor": "gpt-6.1-sol:high", "review": "gpt-6.1-sol"}
-	for role, ref := range omp {
-		if got := c.Resolve("omp", role); got != c.Provider()+"/"+ref {
-			t.Errorf("omp %s = %s, want %s/%s", role, got, c.Provider(), ref)
-		}
-	}
-	if c.RoleModel("codex", "default") != "gpt-6.1-sol" {
-		t.Error("codex override")
 	}
 }
 

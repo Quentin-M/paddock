@@ -19,13 +19,19 @@ type Layers struct {
 	Dirs []string
 }
 
-// Discover resolves the layers: the harness checkout itself, the superproject's .agents, then HARNESS_LAYERS.
+// Discover resolves the layers: the harness checkout itself, the superproject's .agents, the
+// machine's own $XDG_CONFIG_HOME/paddock (what no repo should hold), then HARNESS_LAYERS.
 // Missing dirs are dropped.
 func Discover(root string, env sys.Env) *Layers {
 	cands := []string{root}
 	if sp := superproject(root, env); sp != "" {
 		cands = append(cands, filepath.Join(sp, ".agents"))
 	}
+	xdg := env.Get("XDG_CONFIG_HOME")
+	if xdg == "" {
+		xdg = expandHome("~/.config", env)
+	}
+	cands = append(cands, filepath.Join(xdg, "paddock"))
 	for _, p := range strings.Split(env.Get("HARNESS_LAYERS"), ":") {
 		if p != "" {
 			cands = append(cands, expandHome(p, env))

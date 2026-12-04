@@ -13,7 +13,7 @@ import (
 type jail struct {
 	void, voidFile string // an empty directory and file, mode 000, mounted over what the policy denies
 	net            string // the launcher's sockets: the proxy, the host's loopback ports
-	agent          string // the SSH agent's socket, under isolation.sshAgent
+	agent          string // the SSH agent's socket, under isolation.ssh
 	seccomp        bool   // fd 3 holds terminalFilter
 	newSession     bool   // no filter, and the kernel lets a process push keys into its terminal
 }

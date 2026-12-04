@@ -119,11 +119,13 @@ A flag the user passes wins over the launcher's. `$HARNESS_DEFAULT` picks the ag
 A project's `devenv.nix` holds its packages and its `sandbox` block: readable and writable paths,
 reachable hosts, browser origins, ports, 1Password secrets, Keychain and clipboard. `paddock`
 adds what the agents need: each agent's binary and state dir, the layers its skills link into,
-and the gateway and login hosts. What an agent loads at startup (`settings.json`, `config.toml`,
-omp's `models.yml` and native addon, skills, hooks) stays read-only inside, so nothing in a
-sandbox plants code that runs on the host later. The default `config/devenv.nix` opens
-`~/workspace` read-write. A launch from a dir no grant covers is refused. Unfree packages are
-allowed in every project.
+the gateway and login hosts, omp's keyless web search engines, and Claude's remote MCP servers
+with the OAuth hosts each advertises (read from Claude's config at launch, the discovery cached a
+day) and the local marketplaces its plugins run from. What an agent loads at startup
+(`settings.json`, `config.toml`, omp's `models.yml` and native addon, skills, hooks) stays
+read-only inside, so nothing in a sandbox plants code that runs on the host later. The default `config/devenv.nix` opens
+`~/workspace` read-write and turns on the switches below. A launch from a dir no grant covers is
+refused. Unfree packages are allowed in every project.
 
 `# input <name>: <url>` lines in `devenv.nix` stand in for a `devenv.yaml`: paddock writes them to
 `devenv.local.yaml`, which devenv merges over the project's own `devenv.yaml` key by key and locks
@@ -161,11 +163,14 @@ One policy, two enforcers:
 Linux needs unprivileged user namespaces: `paddock doctor` says when the kernel or AppArmor
 blocks them (Ubuntu 24.04 does, for any bwrap but its own: set `SBX_BWRAP=/usr/bin/bwrap`).
 
-Four switches open a door to the host on purpose:
+These switches share part of the laptop on purpose, each read off this machine's own config at
+launch:
 
 | Switch | Opens | Cost |
 |---|---|---|
-| `isolation.sshAgent` | `$SSH_AUTH_SOCK`, `~/.ssh/config` and `known_hosts`; ssh runs through the session proxy (`paddock tunnel`) to a `network.allow` host | the sandbox can sign with every key the agent holds, never read one |
+| `isolation.ssh` | `$SSH_AUTH_SOCK`, `~/.ssh/config` and `known_hosts`, the signing key and allowed signers git's config names (a symlinked key where it points); ssh runs through the session proxy (`paddock tunnel`) to a `network.allow` host | the sandbox signs with every key the agent holds, and can copy the git signing key |
+| `isolation.aws` | `~/.aws` read-only, its SSO and CLI caches writable, `*.amazonaws.com` and `*.awsapps.com`, `AWS_PROFILE`/`AWS_REGION`; `aws sso login` opens the portal and OIDC page of each `sso_region` and gets its callback on a loopback port (macOS) | the sandbox acts on AWS as your profiles |
+| `isolation.kube` | `~/.kube` and `$KUBECONFIG` read-only, `~/.kube/cache` writable, every cluster's API server | the sandbox acts on your clusters; EKS needs `isolation.aws` for its token |
 | `isolation.github` | GitHub's hosts, `~/.config/gh` read-only, `GH_TOKEN`/`GITHUB_TOKEN`; on macOS the login Keychain, where gh keeps its token | the sandbox acts on GitHub with your token's scopes: push, comment, merge. `gh auth login`/`refresh` run outside |
 | `isolation."1password"` | op reaches the 1Password app through its helper; `~/.config/op` is writable | the sandbox can ask for any item; the app prompts for each approval |
 | `claude.messaging` | Claude's message sockets: every Claude session, in any sandbox, project or none, messages every other | a session acts on what it is sent with its own access, unsandboxed or wider |
@@ -195,7 +200,8 @@ it runs on; on a Mac, an OrbStack NixOS machine runs the Linux side.
 2. Relaunch. Every agent picks it up.
 
 A correction given twice belongs in structure: `/correct` turns it into a lint, test or script.
-Machine-private rules go in a layer outside any repo, listed in `HARNESS_LAYERS`.
+Machine-private rules go in a layer outside any repo: `~/.config/paddock`, always read, or a dir listed in
+`HARNESS_LAYERS`. Its `config/devenv.local.nix` adds to the default sandbox.
 
 ## Models and memory
 
