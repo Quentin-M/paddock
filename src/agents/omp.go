@@ -161,7 +161,8 @@ func ompNatives(state string) string { return filepath.Join(state, "omp", "nativ
 
 // unpackNatives has a host omp unpack its native addon when the binary is newer than every
 // unpacked one. Inside a sandbox the natives dir is read-only, so a planted addon can never run
-// in a host omp. --help is the cheapest start that unpacks (--version exits first).
+// in a host omp. omp loads the addon lazily and --help or --version never does, so it runs the
+// cheapest real subcommand: its built-in shell, doing nothing.
 func unpackNatives(ctx *Ctx) error {
 	bin := ctx.Sys.FindBin("omp")
 	if bin == "" {
@@ -180,10 +181,10 @@ func unpackNatives(ctx *Ctx) error {
 	}
 	env := ctx.Env.Clone()
 	env.Set("PI_NATIVES_DIR", dir)
-	cmd := exec.Command(bin, "--help")
+	cmd := exec.Command(bin, "bash", "-c", "true")
 	cmd.Env = env.Environ()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("unpack natives: %s --help: %w: %s", bin, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("unpack natives: %s bash -c true: %w: %s", bin, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

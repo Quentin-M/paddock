@@ -422,3 +422,18 @@ func TestSandboxWritesWhereOmpStoreLinksLead(t *testing.T) {
 		}
 	}
 }
+
+// omp 19 loads its native addon lazily: --help and --version exit before unpacking it, so the
+// host unpack must start a real subcommand. Otherwise a sandboxed omp cannot load the addon.
+func TestOmpSyncUnpacksNativesOnTheHost(t *testing.T) {
+	ctx := fixture(t, gateway())
+	bin := filepath.Join(strings.SplitN(ctx.Env.Get("PATH"), ":", 2)[0], "omp")
+	write(t, bin, `#!/bin/sh
+case $1 in --help|--version|help) exit 0 ;; esac
+mkdir -p "$PI_NATIVES_DIR/19.4.1" && : >"$PI_NATIVES_DIR/19.4.1/pi_natives.node"
+`, 0o755)
+	must(t, (omp{}).Sync(ctx))
+	if _, err := os.Stat(filepath.Join(ompNatives(ctx.State), "19.4.1", "pi_natives.node")); err != nil {
+		t.Fatalf("addon not unpacked on the host: %v", err)
+	}
+}
