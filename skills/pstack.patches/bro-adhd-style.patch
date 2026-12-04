@@ -1,8 +1,0 @@
---- a/skills/bro/SKILL.md
-+++ b/skills/bro/SKILL.md
-@@ -4,4 +4,4 @@
- disable-model-invocation: true
- ---
- 
--Restate your last message. Stop using jargon and speak coherently. State it more simply and concisely, like one human talking to another.
-+Restate your last message. Stop using jargon and speak coherently. State it more simply and concisely, like one human talking to another. Follow the Communication rule: the action or verdict first, an ASCII picture where the content has a shape, and short captions.
