@@ -45,8 +45,9 @@ func (e *Env) Sandboxed() bool { return e.policy != nil && Supported }
 func (e *Env) Policy() *Policy { return e.policy }
 
 var (
-	nixpkgsPin = regexp.MustCompile(`(?m)^\s*#\s*nixpkgs:\s*(\S+)\s*$`)
-	pinnedRef  = regexp.MustCompile(`^github:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}$`)
+	inputLine  = regexp.MustCompile(`(?m)^\s*#\s*input\s+(\S+):\s*(\S+)\s*$`)
+	inputName  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+	inputURL   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:[^\s"'\\]+$`)
 	policyPath = regexp.MustCompile(`^/nix/store/[a-z0-9]{32}-sbx-policy\.json$`)
 	storePath  = regexp.MustCompile(`^/nix/store/[a-z0-9]{32}-[A-Za-z0-9._+-]+(/[A-Za-z0-9._+/-]+)?$`)
 )
@@ -95,7 +96,7 @@ func (s *Sandbox) snapshot(p Project) (*approval, error) {
 	if resolved, err := filepath.EvalSymlinks(devenv); err == nil {
 		devenv = resolved
 	}
-	a := &approval{Context: strings.Join([]string{devenv, s.root, sum([]byte(moduleNix)), os.Getenv("NIXPKGS_ALLOW_UNFREE"),
+	a := &approval{Context: strings.Join([]string{devenv, s.root, sum([]byte(moduleNix)),
 		os.Getenv("NIXPKGS_ALLOW_INSECURE"), os.Getenv("NIXPKGS_ALLOW_BROKEN")}, ":")}
 	list, err := os.ReadFile(p.Dir + "/.devenv/input-paths.txt")
 	if err != nil {
@@ -222,20 +223,15 @@ func (s *Sandbox) approve(p Project, out io.Writer) (*Env, error) {
 	if err := writeChanged(filepath.Join(p.Dir, modulePath), []byte(moduleNix)); err != nil {
 		return nil, err
 	}
-	// devenv.nix may name the nixpkgs commit everything is built from: "# nixpkgs: <flake ref>".
-	// devenv then records that commit, with its content hash, in devenv.lock.
-	argv := []string{"print-dev-env"}
+	// "# input <name>: <url>" lines in devenv.nix name its inputs, nixpkgs included; devenv records each with its content hash in devenv.lock.
 	source, err := os.ReadFile(p.Dir + "/devenv.nix")
 	if err != nil {
 		return nil, err
 	}
-	if m := nixpkgsPin.FindSubmatch(source); m != nil {
-		if !pinnedRef.Match(m[1]) {
-			return nil, fmt.Errorf("sandbox: the nixpkgs pin in devenv.nix must name a commit, github:OWNER/REPO/<40 hex digits>, not %q", m[1])
-		}
-		argv = append([]string{"--override-input", "nixpkgs", string(m[1])}, argv...)
+	if err := writeInputs(p.Dir, source); err != nil {
+		return nil, err
 	}
-	cmd := exec.Command(devenv, argv...)
+	cmd := exec.Command(devenv, "print-dev-env")
 	var progress bytes.Buffer
 	cmd.Dir, cmd.Stderr = p.Dir, &progress
 	if out == nil {
@@ -248,7 +244,8 @@ func (s *Sandbox) approve(p Project, out io.Writer) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+scratch+"/run")
+	// Every project may use unfree packages: nixpkgs reads this in devenv's impure eval.
+	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+scratch+"/run", "NIXPKGS_ALLOW_UNFREE=1")
 	raw, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: devenv failed in %s: %w\n%s", p.Dir, err, progress.Bytes())
@@ -401,4 +398,45 @@ func (s *Sandbox) review(p Project, old *approval) {
 	if !changed && now.Context == old.Context {
 		fmt.Fprintln(w, "    no file changed; the approved environment left the nix store")
 	}
+}
+
+// The first line of a devenv.local.yaml paddock owns.
+const inputsHeader = "# Written by paddock from the \"# input <name>: <url>\" lines in devenv.nix; edits are lost.\n"
+
+// writeInputs turns devenv.nix's "# input <name>: <url>" lines into devenv.local.yaml, which devenv merges over devenv.yaml and locks in devenv.lock.
+// A devenv.local.yaml paddock did not write is left alone and refused; paddock's own is removed once no input line is left.
+func writeInputs(dir string, source []byte) error {
+	path := filepath.Join(dir, "devenv.local.yaml")
+	have, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	ours := err != nil || strings.HasPrefix(string(have), inputsHeader)
+	lines := inputLine.FindAllSubmatch(source, -1)
+	if len(lines) == 0 {
+		if err == nil && ours {
+			return os.Remove(path)
+		}
+		return nil
+	}
+	if !ours {
+		return fmt.Errorf("sandbox: %s is not paddock's; delete it to use \"# input\" lines in devenv.nix", path)
+	}
+	var b strings.Builder
+	b.WriteString(inputsHeader + "inputs:\n")
+	seen := map[string]bool{}
+	for _, m := range lines {
+		name, url := string(m[1]), string(m[2])
+		switch {
+		case !inputName.MatchString(name):
+			return fmt.Errorf("sandbox: devenv.nix input name %q must be a letter then letters, digits, _ or -", name)
+		case seen[name]:
+			return fmt.Errorf("sandbox: devenv.nix names input %q twice", name)
+		case !inputURL.MatchString(url):
+			return fmt.Errorf("sandbox: devenv.nix input %s has an unsupported url %q", name, url)
+		}
+		seen[name] = true
+		fmt.Fprintf(&b, "  %s:\n    url: %q\n", name, url)
+	}
+	return writeChanged(path, []byte(b.String()))
 }

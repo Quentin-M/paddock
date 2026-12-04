@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -156,6 +157,58 @@ func TestProfileGrantsProtectsAndAllows(t *testing.T) {
 	}
 }
 
+// isolation.1password reaches the app's helper, which asks before it hands anything over, and op's
+// own config; the rest of 1Password's data stays denied.
+func TestProfileOnePassword(t *testing.T) {
+	home := tmp(t)
+	l := layout{home: home, project: tmp(t), self: "/bin/paddock", dir: home + "/session"}
+	helper := `(allow mach-lookup (global-name "2BUA8C4S2C.com.1password.browser-helper"))`
+	for _, on := range []bool{false, true} {
+		p, err := parsePolicy([]byte(fmt.Sprintf(`{"Isolation": {"1password": %t}}`, on)))
+		must(t, err)
+		m, _ := profileOf(t, l, p, Grants{})
+		fs := m["filesystem"].(map[string]any)
+		rules := strings.Join(strs(m["unsafe_macos_seatbelt_rules"]), "\n")
+		for what, got := range map[string]bool{
+			"helper":     strings.Contains(rules, helper),
+			"op config":  slices.Contains(strs(fs["allow"]), home+"/.config/op"),
+			"op unguard": slices.Contains(strs(fs["bypass_protection"]), home+"/.config/op"),
+		} {
+			if got != on {
+				t.Errorf("1password=%t: %s granted=%t", on, what, got)
+			}
+		}
+		if st, err := os.Stat(home + "/.config/op"); on && (err != nil || st.Mode().Perm() != 0o700) {
+			t.Errorf("op config dir not made 0700: %v %v", st, err)
+		}
+	}
+}
+
+// isolation.github is gh and git over https in one switch: gh's config, its token in the login
+// Keychain, GitHub's hosts and the token variables.
+func TestProfileGithub(t *testing.T) {
+	home := tmp(t)
+	must(t, os.MkdirAll(home+"/.config/gh", 0o755))
+	l := layout{home: home, project: tmp(t), self: "/bin/paddock", dir: home + "/session"}
+	for _, on := range []bool{false, true} {
+		p, err := parsePolicy([]byte(fmt.Sprintf(`{"Isolation": {"Github": %t}}`, on)))
+		must(t, err)
+		m, _ := profileOf(t, l, p, Grants{})
+		fs := m["filesystem"].(map[string]any)
+		domains, _ := json.Marshal(m["network"].(map[string]any)["allow_domain"])
+		for what, got := range map[string]bool{
+			"gh config": slices.Contains(strs(fs["read"]), home+"/.config/gh"),
+			"api host":  strings.Contains(string(domains), `"api.github.com"`),
+			"token var": slices.Contains(strs(m["environment"].(map[string]any)["allow_vars"]), "GH_TOKEN"),
+			"keychain":  strings.Contains(strings.Join(strs(m["unsafe_macos_seatbelt_rules"]), "\n"), "SecurityServer"),
+		} {
+			if got != on {
+				t.Errorf("github=%t: %s granted=%t", on, what, got)
+			}
+		}
+	}
+}
+
 func TestProfileRejectsABadHost(t *testing.T) {
 	if _, _, err := profile(layout{home: "/h", project: "/p"}, &Policy{}, Grants{Hosts: []string{"evil.com\")"}}); err == nil {
 		t.Error("bad host accepted")
@@ -210,6 +263,38 @@ func TestDefaultCopiesTheLockOnce(t *testing.T) {
 	lock, _ := os.ReadFile(filepath.Join(p.Dir, "devenv.lock"))
 	if string(nix) != "nix-2" || string(lock) != "lock-1" {
 		t.Errorf("devenv.nix %q, devenv.lock %q; want the new nix and the first lock", nix, lock)
+	}
+}
+
+func TestInputLinesBecomeDevenvLocalYaml(t *testing.T) {
+	d := tmp(t)
+	path := filepath.Join(d, "devenv.local.yaml")
+	must(t, writeInputs(d, []byte("# input nixpkgs: github:NixOS/nixpkgs/x\n  # input qpkgs: github:Quentin-M/nix\n# input other_1: git+https://example.com/r?ref=main\n{ }\n")))
+	got, _ := os.ReadFile(path)
+	want := inputsHeader + "inputs:\n  nixpkgs:\n    url: \"github:NixOS/nixpkgs/x\"\n  qpkgs:\n    url: \"github:Quentin-M/nix\"\n  other_1:\n    url: \"git+https://example.com/r?ref=main\"\n"
+	if string(got) != want {
+		t.Errorf("devenv.local.yaml = %q, want %q", got, want)
+	}
+	must(t, writeInputs(d, []byte("{ }\n")))
+	if exists(path) {
+		t.Error("paddock's devenv.local.yaml outlived its last input line")
+	}
+	for name, line := range map[string]string{
+		"bad name": "# input 1x: github:a/b",
+		"twice":    "# input a: github:a/b\n# input a: github:a/c",
+		"quote":    `# input a: github:a/b"x`,
+	} {
+		if err := writeInputs(d, []byte(line+"\n")); err == nil {
+			t.Errorf("%s: accepted %q", name, line)
+		}
+	}
+	must(t, os.WriteFile(path, []byte("inputs: {}\n"), 0o644))
+	if err := writeInputs(d, []byte("# input a: github:a/b\n")); err == nil {
+		t.Error("overwrote a devenv.local.yaml paddock did not write")
+	}
+	must(t, writeInputs(d, []byte("{ }\n")))
+	if !exists(path) {
+		t.Error("removed a devenv.local.yaml paddock did not write")
 	}
 }
 
