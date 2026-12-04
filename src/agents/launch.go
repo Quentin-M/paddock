@@ -2,12 +2,14 @@ package agents
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/fsx"
+	"github.com/Quentin-M/paddock/memory"
 	"github.com/Quentin-M/paddock/sandbox"
 	"github.com/Quentin-M/paddock/sys"
 )
@@ -39,6 +41,10 @@ func Sync(ctx *Ctx, ds ...Driver) error {
 		return err
 	}
 	defer unlock()
+	// The sandbox grants these, and skips a path that does not exist.
+	if err := os.MkdirAll(memory.IndexDir(ctx.State), 0o700); err != nil {
+		return err
+	}
 	for _, d := range ds {
 		if err := d.Sync(ctx); err != nil {
 			return fmt.Errorf("%s: %w", d.Spec().Name, err)
@@ -108,8 +114,11 @@ func gives(args, flags []string) bool {
 // its binary, its state dir with the startup config protected, the layers its skills link into,
 // the hosts of the gateway and of its own logins, and where its sessions message each other.
 func Grants(ctx *Ctx) sandbox.Grants {
+	// Inside, the archive is read-only: a session there restores from it and indexes into its own
+	// dir, and only the host archives and prunes.
 	g := sandbox.Grants{
-		Read:  append(slices.Clone(ctx.Layers.Dirs), ctx.Self()),
+		Read:  append(slices.Clone(ctx.Layers.Dirs), ctx.Self(), filepath.Join(ctx.State, "memory")),
+		Write: []string{memory.IndexDir(ctx.State)},
 		Hosts: ctx.Models.Gateway.Hosts(),
 		Env:   append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_LAYERS", "HARNESS_DEFAULT"}, config.GatewayVars...),
 	}

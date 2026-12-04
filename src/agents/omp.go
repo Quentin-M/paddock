@@ -2,6 +2,8 @@
 package agents
 
 import (
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -133,8 +135,10 @@ func (omp) Sync(ctx *Ctx) error {
 	}
 	// omp's /settings and `omp config set` write here; keep those edits across relaunches.
 	// config/omp.yml only seeds defaults, the harness-owned keys below always win.
+	// paddock's archive and index are the memory: omp's own memory and Sharpshooter's decision
+	// files would be a second store nobody searches.
 	cfg := fsx.Merge(fsx.Merge(base, have), fsx.OMap("skills", fsx.OMap("enableAgentsUser", false),
-		"memory", fsx.OMap("backend", "off")))
+		"memory", fsx.OMap("backend", "off"), "sharpshooter", fsx.OMap("enabled", false)))
 	// models.yaml owns the roles: replace them whole so a role the harness dropped doesn't linger.
 	fsx.Put(cfg, "modelRoles", fsx.OMap(kv...))
 	files := []struct {
@@ -146,6 +150,17 @@ func (omp) Sync(ctx *Ctx) error {
 		{"AGENTS.md", []byte(ctx.Layers.Instructions(ctx.Models, "omp"))},
 		{"APPEND_SYSTEM.md", []byte(ompStyle(ctx))},
 	}
+	mcp, err := ompMCP(ctx, filepath.Join(d, "mcp.json"))
+	if err != nil {
+		return err
+	}
+	files = append(files, struct {
+		name string
+		data []byte
+	}{"mcp.json", mcp}, struct {
+		name string
+		data []byte
+	}{ompMemoryExt, ompMemoryExtension(ctx)})
 	for _, f := range files {
 		if err := fsx.Write(filepath.Join(d, f.name), f.data); err != nil {
 			return err
@@ -238,7 +253,36 @@ func (omp) Env(ctx *Ctx) error {
 
 func (omp) Args(ctx *Ctx, args []string) ([]string, error) {
 	ompHerdr(ctx)
+	if id, _ := resumeArg(args); id != "" {
+		revive(ctx, "omp", id, filepath.Join("omp", "agent", "sessions", "*", "*_"+strings.ToLower(id)+"*.jsonl"))
+	}
 	return resumeBare(ctx, args)
+}
+
+//go:embed omp/paddock-memory.ts
+var ompMemoryTS string
+
+const ompMemoryExt = "extensions/paddock-memory.ts"
+
+// ompMemoryExtension is the recall extension calling this state dir's paddock.
+func ompMemoryExtension(ctx *Ctx) []byte {
+	self, _ := json.Marshal(ctx.Self())
+	return []byte(strings.Replace(ompMemoryTS, "__PADDOCK__", string(self), 1))
+}
+
+// ompMCP is agent/mcp.json with the memory server set: servers added through omp's /mcp stay.
+func ompMCP(ctx *Ctx, path string) ([]byte, error) {
+	have, err := fsx.ReadJSON(path)
+	if err != nil {
+		return nil, err
+	}
+	servers, _ := have["mcpServers"].(map[string]any)
+	if servers == nil {
+		servers = map[string]any{}
+	}
+	servers["memory"] = memoryServer(ctx)
+	have["mcpServers"] = servers
+	return fsx.DumpJSON(have), nil
 }
 
 // resumeBare points `--resume <id>` at the session file in bare omp's ~/.omp/agent when the

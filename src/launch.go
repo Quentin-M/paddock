@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/Quentin-M/paddock/agents"
 	"github.com/Quentin-M/paddock/herdr"
@@ -101,7 +100,7 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 			defer done()
 		}
 	}
-	spawnDream(ctx, a.agent)
+	spawnSync(ctx.Env, ctx.State, true)
 	return sb.Run(p, e, sandbox.Session{Argv: pl.Argv, Env: pl.Env.Environ(), Grants: grants})
 }
 
@@ -114,7 +113,7 @@ func host(ctx *agents.Ctx, d agents.Driver, l agents.Launch, sync bool) (int, er
 	if dryRun(ctx.Sys.Env) {
 		return 0, printDryRun(pl, "")
 	}
-	spawnDream(ctx, d)
+	spawnSync(ctx.Env, ctx.State, true)
 	return 1, syscall.Exec(pl.Argv[0], pl.Argv, pl.Env.Environ())
 }
 
@@ -204,16 +203,6 @@ func uuid() string {
 	rand.Read(b)
 	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
-}
-
-// spawnDream starts a detached dream once the last one is stale; it never holds up a launch.
-func spawnDream(ctx *agents.Ctx, d agents.Driver) {
-	if d.Spec().Home == "" || ctx.Sys.Env.Get("HARNESS_DREAM") == "1" {
-		return
-	}
-	if exe, err := os.Executable(); err == nil {
-		_ = memory.Spawn(ctx.State, exe, ctx.Env.Environ(), time.Now())
-	}
 }
 
 func dryRun(env sys.Env) bool { return env.Get("HARNESS_DRY_RUN") == "1" }
