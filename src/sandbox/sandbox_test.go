@@ -252,17 +252,38 @@ func TestDefaultCopiesTheLockOnce(t *testing.T) {
 	must(t, os.WriteFile(self, nil, 0o755))
 	s, err := New(filepath.Join(d, "state"), self, "")
 	must(t, err)
-	p, err := s.Default([]byte("nix-1"), []byte("lock-1"), d)
+	p, err := s.Default([]byte("nix-1"), []byte("lock-1"), nil, d)
 	must(t, err)
 	if p.Dir != filepath.Join(d, "state", "default") || p.Start != d {
 		t.Errorf("project = %+v", p)
 	}
-	_, err = s.Default([]byte("nix-2"), []byte("lock-2"), d)
+	_, err = s.Default([]byte("nix-2"), []byte("lock-2"), nil, d)
 	must(t, err)
 	nix, _ := os.ReadFile(filepath.Join(p.Dir, "devenv.nix"))
 	lock, _ := os.ReadFile(filepath.Join(p.Dir, "devenv.lock"))
 	if string(nix) != "nix-2" || string(lock) != "lock-1" {
 		t.Errorf("devenv.nix %q, devenv.lock %q; want the new nix and the first lock", nix, lock)
+	}
+}
+
+// A layer's devenv.local.nix sits beside the default devenv.nix, which devenv merges in; a
+// launch without one removes the last.
+func TestDefaultCarriesTheLayersLocalNix(t *testing.T) {
+	d := tmp(t)
+	t.Setenv("HOME", d)
+	self := filepath.Join(d, "paddock")
+	must(t, os.WriteFile(self, nil, 0o755))
+	s, err := New(filepath.Join(d, "state"), self, "")
+	must(t, err)
+	p, err := s.Default([]byte("nix"), []byte("lock"), []byte("{ }: { }"), d)
+	must(t, err)
+	if local, _ := os.ReadFile(filepath.Join(p.Dir, "devenv.local.nix")); string(local) != "{ }: { }" {
+		t.Errorf("devenv.local.nix = %q", local)
+	}
+	_, err = s.Default([]byte("nix"), []byte("lock"), nil, d)
+	must(t, err)
+	if exists(filepath.Join(p.Dir, "devenv.local.nix")) {
+		t.Error("devenv.local.nix stayed after the layer dropped it")
 	}
 }
 
@@ -347,8 +368,8 @@ func TestSupervisorNeverReapsOnTheHost(t *testing.T) {
 	}
 }
 
-// isolation.sshAgent lets ssh read its config and known hosts, never the keys beside them.
-func TestProfileSshAgentReadsConfigNotKeys(t *testing.T) {
+// isolation.ssh lets ssh read its config and known hosts, never the keys beside them.
+func TestProfileSshReadsConfigNotKeys(t *testing.T) {
 	home := tmp(t)
 	must(t, os.MkdirAll(home+"/.ssh", 0o700))
 	for _, f := range []string{"config", "known_hosts", "id_ed25519"} {
@@ -357,16 +378,16 @@ func TestProfileSshAgentReadsConfigNotKeys(t *testing.T) {
 	l := layout{home: home, project: tmp(t), self: "/bin/paddock", dir: home + "/session"}
 	for _, on := range []bool{false, true} {
 		p := &Policy{}
-		p.Isolation.SshAgent = on
+		p.Isolation.Ssh = on
 		m, _ := profileOf(t, l, p, Grants{})
 		files := strs(m["filesystem"].(map[string]any)["read_file"])
 		vars := strs(m["environment"].(map[string]any)["allow_vars"])
 		if got := slices.Contains(files, home+"/.ssh/config") && slices.Contains(files, home+"/.ssh/known_hosts") &&
 			slices.Contains(vars, "SSH_AUTH_SOCK"); got != on {
-			t.Errorf("sshAgent=%v: read_file %v, allow_vars %v", on, files, vars)
+			t.Errorf("ssh=%v: read_file %v, allow_vars %v", on, files, vars)
 		}
 		if slices.Contains(files, home+"/.ssh/id_ed25519") || slices.Contains(strs(m["filesystem"].(map[string]any)["read"]), home+"/.ssh") {
-			t.Errorf("sshAgent=%v opened the keys: %v", on, files)
+			t.Errorf("ssh=%v opened the keys: %v", on, files)
 		}
 	}
 }

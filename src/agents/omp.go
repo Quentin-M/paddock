@@ -35,7 +35,10 @@ func (omp) Spec() Spec {
 		// never makes them, but a sandboxed omp must persist sessions where they lead.
 		Shared: []string{"agent/sessions", "agent/blobs"},
 		Hosts: []string{"api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com",
-			"chatgpt.com", "auth.openai.com", "api.openai.com"},
+			"chatgpt.com", "auth.openai.com", "api.openai.com",
+			// web_search without a key: five public engines at once, then Exa's and Parallel's free tiers.
+			"www.startpage.com", "www.google.com", "html.duckduckgo.com", "www.ecosia.org", "www.mojeek.de",
+			"mcp.exa.ai", "search.parallel.ai"},
 	}
 }
 
