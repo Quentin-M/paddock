@@ -83,7 +83,7 @@ projects.
 
 ## 7. Models (`/setup-pstack`, `pstack-models.mdc`)
 
-Never run `setup-pstack`. Models are not configured per user here.
+`setup-pstack` is not vendored: models are not configured per user here.
 
 ```
 ╭─────────────────────────────────╮   ╭──────────────────────────────────╮
@@ -101,7 +101,7 @@ Never run `setup-pstack`. Models are not configured per user here.
 ```
 
 - Read the model for a pstack role from the `## pstack models` section of your instructions.
-  Its labels match the role lines pstack skills name (`how explorer`, `arena runners`, ...).
+  Its labels match the role lines pstack skills name (`judgment and prose`, `arena runners`, ...).
 - A list value is a panel: one subagent per entry. Panels always span two model families.
 - To change a model: edit `models.yaml` roles (or a layer `models.yaml`), then relaunch or `harness sync`.
   To change which role a pstack line uses: edit `skills/pstack-sheet.yaml`.

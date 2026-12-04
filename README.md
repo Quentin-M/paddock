@@ -32,7 +32,7 @@ On top of that every agent gets:
 paddock/
 ├── AGENTS.md           persona and layer precedence
 ├── rules/              always-on rules, one topic per file
-├── skills/             ours + vendored pstack and STRML (PSTACK.md, STRML.md pin upstream)
+├── skills/             ours + pstack + STRML (vendor.sh pins)
 ├── config/             base layer config; a later layer's file replaces it
 │   ├── models.yaml     model ids, roles, the gateway
 │   ├── devenv.nix      the sandbox where a project has none (+ devenv.lock)
@@ -255,20 +255,38 @@ started and sessions that never got a message, and prunes records of closed term
 `HARNESS_E2E_HERDR=1 go test ./e2e -run Herdr` drives the whole chain on this machine's
 herdr-core with a real claude session.
 
-## pstack
+## Vendored skills
 
-Lauren Tan's pstack lives in `skills/`, pinned in `skills/PSTACK.md`.
-`skills/vendor-pstack.sh [sha]` updates only the skills listed there. The `harness-mechanics`
-skill maps Cursor mechanics onto each agent.
+Lauren Tan's pstack and Samuel Reed's skills live in `skills/` beside ours. `skills/vendor.sh`
+pins each upstream and updates it by a 3-way merge, so our edits stay in the tree:
+
+    upstream @ pin ─┬─▶ ours: skills/ as it is     ─┐
+                    └─▶ theirs: upstream @ new rev ─┴─▶ merged, pin bumped
+
+| Command | Does |
+|---|---|
+| `skills/vendor.sh update <source\|all> [rev]` | merge upstream (default: its HEAD); a conflict exits 3 with resolve steps |
+| `skills/vendor.sh diff <source\|all>` | the edits we carry on top of the pinned upstream |
+
+The `harness-mechanics` skill maps pstack's Cursor mechanics onto each agent.
 
 | Command | Use |
 |---|---|
 | `/poteto-mode` | route any task to the matching playbook |
 | `/how` `/why` | code walkthrough, design archaeology |
 | `/architect` `/tdd` `/blast-radius` | shape first, failing test first, what else breaks |
-| `/arena` `/swarm` `/interrogate` | competing attempts, parallel workers, adversarial review |
+| `/arena` `/interrogate` | competing attempts, adversarial review |
 | `/review` (omp: `/skill:review`) | K sampled read-only GPT reviewers, vote-merged, fix-or-rebut loop on a PR |
 | `/correct` `/unslop` `/reflect` | encode lessons, cut AI prose, learn from a session |
+
+Samuel Reed's:
+
+| Command | Use |
+|---|---|
+| `/rethink` | first-principles review: three competing architectures, proofs of concept, one migration plan |
+| `/ambition` | a measured campaign for 10-100x speed, half the code, or invariants proven as property tests |
+| `/swarm` | workers across Claude, Codex, omp and Gemini in one Redis room, watched on `swarm board` |
+| `/refine` | find the real goal, beat the reflex answer, ask only forks it would lose a bet on; enters by itself on design work |
 
 ## Before a commit
 

@@ -66,6 +66,20 @@ Identify the highest-leverage architectural change and demonstrate why it is wor
 
 Provide a realistic migration strategy that preserves existing functionality and minimizes disruption.
 
+## Principles
+
+Read each leaf skill in full before you lean on it, and in the deliverable name every principle
+that changed a decision and the decision it changed.
+
+| Phase | Principle skills |
+|---|---|
+| Challenge every assumption | `principle-redesign-from-first-principles`, `principle-attack-the-premise`, `principle-foundational-thinking` |
+| Radical simplicity | `principle-subtract-before-you-add`, `principle-laziness-protocol`, `principle-minimize-reader-load` |
+| Maximum performance, production ideal | `principle-model-the-domain`, `principle-boundary-discipline`, `principle-separate-before-serializing-shared-state`, `principle-type-system-discipline` |
+| Three competing solutions | `principle-exhaust-the-design-space` |
+| Prove your ideas | `principle-explain-the-number`, `principle-prove-it-works`, the `benchmark-checklist` skill |
+| Migration strategy | `principle-migrate-callers-then-delete-legacy-apis`, `principle-sequence-verifiable-units`, `principle-outcome-oriented-execution`, `principle-make-operations-idempotent` |
+
 ## Rules
 
 - Do not perform a conventional codebase audit.
