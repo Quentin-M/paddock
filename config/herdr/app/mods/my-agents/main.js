@@ -27,8 +27,9 @@ function toggleSidebar() {
 }
 
 // The title minus the leading spinner/status glyphs agents put in front of it. omp leads with
-// its brand and a state mark ("π > name", "π ⠙ name", "π: name"), and π is a letter.
-const clean = (s) => (s ?? "").replace(/^π(?::|\s+\S)(?=\s|$)/u, "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+// its brand and a state mark ("π > name", "π ⠙ name", "π: name"), and π is a letter. Herdr
+// drops the spinner frame from the title it hands mods, so a working omp reads "π name".
+const clean = (s) => (s ?? "").replace(/^π(?::|\s+[^\p{L}\p{N}\s])?(?=\s|$)/u, "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as

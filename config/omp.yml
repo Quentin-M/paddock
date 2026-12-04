@@ -11,6 +11,8 @@ display:
   cacheMissMarker: true
   showTokenUsage: true
   showTurnTime: true
+  # A compaction rebuilds the transcript and clears the terminal's scrollback; collapsed, only the kept tail comes back.
+  collapseCompacted: false
 compaction:
   experimentalContextManagement: false
   methodOrder:
