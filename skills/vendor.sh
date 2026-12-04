@@ -98,6 +98,9 @@ put() {
   else mkdir -p "$(dirname "$2")" && cp "$1" "$2"; fi
 }
 
+# untested <dir>: drop test/ and tests/ dirs; upstream's test suites are not ours to run.
+untested() { find "$1" -path "$1/.git" -prune -o -type d \( -name test -o -name tests \) -prune -exec rm -rf {} +; }
+
 # tree <name> <checkout> <out>: lay the upstream paths out as they sit under skills/.
 tree() {
   local src dst d
@@ -114,6 +117,7 @@ tree() {
       put "$2/$src" "$3/$dst"
     fi
   done < <(maps "$1")
+  untested "$3"
 }
 
 # ours <out> <roots...>: our copy of the given roots.
@@ -121,6 +125,7 @@ ours() {
   local out=$1 r; shift
   mkdir -p "$out"
   for r in "$@"; do [[ -n $r && -e $SKILLS/$r ]] && put "$SKILLS/$r" "$out/$r"; done
+  untested "$out"
   return 0
 }
 
