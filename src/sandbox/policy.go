@@ -25,8 +25,9 @@ type Policy struct {
 	Env       struct{ Pass []string }
 	Secrets   map[string]string
 	Isolation struct {
-		Clipboard, Keychain, Ipc, SshAgent bool
-		Nix                                struct{ Daemon bool }
+		Clipboard, Keychain, Ipc, SshAgent, Github bool
+		OnePassword                                bool `json:"1password"`
+		Nix                                        struct{ Daemon bool }
 	}
 	Claude struct{ Messaging bool }
 }
@@ -44,6 +45,11 @@ type Grants struct {
 	// Open only under claude.messaging.
 	Sockets []string
 }
+
+// What gh and git over https reach under isolation.github: the API, uploads, archives, raw files
+// and release assets.
+var githubHosts = []string{"github.com", "api.github.com", "uploads.github.com", "codeload.github.com",
+	"objects.githubusercontent.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com"}
 
 var (
 	hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
@@ -305,10 +311,14 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 		}
 		return nil
 	}
-	var ssh []string
+	var doors []string
 	if p.Isolation.SshAgent {
 		// ssh's own config and the hosts it knows; the keys stay out, the agent holds them.
-		ssh = []string{l.home + "/.ssh/config", l.home + "/.ssh/known_hosts"}
+		doors = []string{l.home + "/.ssh/config", l.home + "/.ssh/known_hosts"}
+	}
+	if p.Isolation.Github {
+		// gh's hosts.yml names the account; the token sits in the login Keychain (nono.go).
+		doors = append(doors, l.home+"/.config/gh")
 	}
 	for _, step := range []struct {
 		paths       []string
@@ -316,7 +326,7 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 		policy      bool
 	}{
 		{p.Filesystem.Read, &a.readDirs, &a.readFiles, true}, {p.Filesystem.Write, &a.writeDirs, &a.writeFiles, true},
-		{g.Read, &a.readDirs, &a.readFiles, false}, {g.Write, &a.writeDirs, &a.writeFiles, false}, {ssh, &a.readDirs, &a.readFiles, false},
+		{g.Read, &a.readDirs, &a.readFiles, false}, {g.Write, &a.writeDirs, &a.writeFiles, false}, {doors, &a.readDirs, &a.readFiles, false},
 	} {
 		if err := grant(step.paths, step.dirs, step.files, step.policy); err != nil {
 			return nil, err
@@ -385,6 +395,11 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 		}
 		a.whole[h] = true
 	}
+	if p.Isolation.Github {
+		for _, h := range githubHosts {
+			a.whole[h] = true
+		}
+	}
 	for h := range a.whole {
 		a.hosts = append(a.hosts, h)
 	}
@@ -403,6 +418,9 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 		"GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "NIX_SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"}, g.Env)
 	if p.Isolation.SshAgent {
 		a.env = append(a.env, "SSH_AUTH_SOCK", "GIT_SSH")
+	}
+	if p.Isolation.Github {
+		a.env = append(a.env, "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST")
 	}
 	return a, nil
 }

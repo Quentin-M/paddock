@@ -1,46 +1,36 @@
-{ pkgs, lib, options, ... }:
+# Paddock's default devenv.nix file. Paddock considers the first devenv.nix it finds:
+#   1. <launch dir>/devenv.nix, then each parent dir's, up to / (the project's own)
+#   2. <dir>/config/devenv.nix for each $HARNESS_LAYERS dir, last first
+#   3. <superproject>/.agents/config/devenv.nix (the repo holding paddock as a submodule, if any)
+#   4. <paddock checkout>/config/devenv.nix (this file, read at launch from the checkout, not built into the binary)
+#
+# Every package comes from those flake sources, read-only in the nix store; bump it to upgrade.
+# input nixpkgs: github:NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356
+# input qpkgs: github:Quentin-M/nix
+{ pkgs, lib, options, inputs, ... }:
 let
-  # swarm: agent rooms over the Mac's Redis, for the swarm skills; conf/swarm.nix in infra/nix builds the
-  # host's copy from the same commit. Bump both together.
-  swarm = pkgs.python3Packages.buildPythonApplication {
-    pname = "swarm";
-    version = "0-unstable-2026-12-03";
-    pyproject = true;
-    src = pkgs.fetchFromGitHub {
-      owner = "STRML";
-      repo = "swarm";
-      rev = "dc8dcf57ff233be47efd22805b2d416ebee134b4";
-      hash = "sha256-X10tx4qiXB3Z3sK8OXzecVUeKhuQuaujymzn5JdexDc=";
-    };
-    build-system = [ pkgs.python3Packages.setuptools ];
-    dependencies = with pkgs.python3Packages; [ redis pyyaml textual ];
-    pythonImportsCheck = [ "swarm" ];
-  };
+  qpkgs = inputs.qpkgs.overlays.default pkgs pkgs;
 in
 {
   imports = [ ./.devenv/sandbox.nix ];
 
-  # The project paddock runs an agent in where the launch dir has no devenv.nix of its own.
-  # A later layer's config/devenv.nix replaces this one. Each change shows as a diff and asks once.
-  #
-  # Every package comes from this one nixpkgs commit, read-only in the nix store; bump it to upgrade.
-  # nixpkgs: github:NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356
   packages = with pkgs; [
     coreutils findutils gnugrep gnused gawk diffutils less which
     git gh ripgrep fd jq yq-go curl gnumake
     go nodejs python3
-    swarm
-  ];
+    qpkgs.swarm # agent rooms over the Mac's Redis, for the swarm skills
+  ] ++ lib.optionals stdenv.isDarwin [ _1password-cli ]; # op for isolation."1password"
 
   sandbox = {
     enable = true;
 
     network = {
-      # What the agents reach beyond their gateway and logins, which paddock adds itself.
+      # What the agents reach beyond their gateway, logins and GitHub, which paddock and
+      # isolation.github add.
       allow = [
-        "github.com" "api.github.com" "codeload.github.com" "objects.githubusercontent.com"
-        "raw.githubusercontent.com"
         "proxy.golang.org" "sum.golang.org" "registry.npmjs.org" "pypi.org" "files.pythonhosted.org"
+        # Slack's MCP server; its OAuth authorizes and swaps tokens on slack.com.
+        "mcp.slack.com" "slack.com"
       ]
       # L7: a method and a path let through only the matching requests (* is one path segment,
       # ** any number); nono reads the TLS to check them. Linux opens hosts whole only and refuses
@@ -53,7 +43,7 @@ in
       ports.host = [ 6379 ];
       # Logins the sandbox may open in the host browser, on macOS.
       browser = lib.optionals pkgs.stdenv.isDarwin
-        [ "https://github.com" "https://claude.ai" "https://auth.openai.com" "http://localhost" ];
+        [ "https://github.com" "https://claude.ai" "https://auth.openai.com" "https://slack.com" "http://localhost" ];
     };
 
     filesystem = {
@@ -77,8 +67,12 @@ in
       keychain = true;
       # Paste screenshots into the agent.
       clipboard = true;
+      # op inside (make nix-push, op run): the 1Password app asks before it hands anything over.
+      "1password" = true;
       # git push over ssh with the keys in your SSH agent (1Password); they never enter.
       sshAgent = true;
+      # gh and git over https: the org's PRs, issues and Actions from any session.
+      github = true;
     };
 
     # A swarm worker's identity, set by the worker loop outside.
