@@ -29,7 +29,7 @@ On top of that every agent gets:
 ## Layout
 
 ```
-harness/
+paddock/
 ├── AGENTS.md           persona and layer precedence
 ├── rules/              always-on rules, one topic per file
 ├── skills/             ours + vendored pstack and STRML (PSTACK.md, STRML.md pin upstream)

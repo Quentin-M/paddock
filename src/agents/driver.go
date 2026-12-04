@@ -60,8 +60,8 @@ type Spec struct {
 	// Shared are Home entries Sync may link to the agent's own dir outside paddock. The sandbox
 	// writes where they lead.
 	Shared []string
-	Env       []string // variables Env sets, let into the sandbox
-	Hosts     []string // what its own logins reach, beside the gateway
+	Env    []string // variables Env sets, let into the sandbox
+	Hosts  []string // what its own logins reach, beside the gateway
 	// Sockets are the directories its sessions message each other through, opened to a sandbox
 	// whose policy sets claude.messaging.
 	Sockets []string
