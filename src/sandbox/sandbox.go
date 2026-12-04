@@ -88,9 +88,8 @@ func Locate(start string) (p Project, ok bool, err error) {
 	}
 }
 
-// Default is the project an agent gets where no devenv.nix is found: nix and lock (a layer's
-// config/devenv.nix and devenv.lock) copied into the state dir, started in start. The lock is
-// copied once only: devenv records its pin there, and a rewrite would void the approval.
+// Default is the project an agent gets where no devenv.nix is found: nix and lock (a layer's config/devenv.nix and devenv.lock) copied into the state dir, started in start.
+// The lock is copied once only: devenv records its pin there, and a rewrite would void the approval.
 func (s *Sandbox) Default(nix, lock []byte, start string) (Project, error) {
 	dir := filepath.Join(s.root, "default")
 	if err := writeChanged(filepath.Join(dir, "devenv.nix"), nix); err != nil {

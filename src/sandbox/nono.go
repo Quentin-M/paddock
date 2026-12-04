@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,8 +17,18 @@ func profile(l layout, p *Policy, g Grants) (profile []byte, links [][2]string, 
 		return nil, nil, err
 	}
 	writeDirs := a.writeDirs
-	if p.Isolation.Keychain {
+	// gh keeps its token in the login Keychain, so isolation.github opens it too.
+	keychain := p.Isolation.Keychain || p.Isolation.Github
+	if keychain {
 		writeDirs = append(slices.Clip(writeDirs), l.home+"/Library/Keychains")
+	}
+	// op keeps its account list and device id here; it refuses a config dir others can read.
+	if p.Isolation.OnePassword {
+		op := l.home + "/.config/op"
+		if err := os.MkdirAll(op, 0o700); err != nil {
+			return nil, nil, err
+		}
+		writeDirs = append(slices.Clip(writeDirs), op)
 	}
 	// sbx.invalid keeps nono's proxy on when no host is allowed; without an allowlist nono leaves
 	// the network open.
@@ -63,8 +74,13 @@ func profile(l layout, p *Policy, g Grants) (profile []byte, links [][2]string, 
 	if len(dirs) > 0 {
 		rules = append(rules, "(allow file-read-metadata "+lit("literal", names...)+" "+lit("subpath", dirs...)+")")
 	}
-	if p.Isolation.Keychain {
+	if keychain {
 		rules = append(rules, `(allow mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.security.agent") (global-name "com.apple.security.authhost"))`)
+	}
+	// op asks the 1Password app through its helper, and the app prompts before it hands over an
+	// item. The vault files stay denied.
+	if p.Isolation.OnePassword {
+		rules = append(rules, `(allow mach-lookup (global-name "2BUA8C4S2C.com.1password.browser-helper"))`)
 	}
 	// Attaching to shared memory and using semaphores, which Postgres needs. macOS lets any
 	// sandbox create a segment (the kernel does not ask), so without this switch a program that

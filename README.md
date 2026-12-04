@@ -122,7 +122,14 @@ adds what the agents need: each agent's binary and state dir, the layers its ski
 and the gateway and login hosts. What an agent loads at startup (`settings.json`, `config.toml`,
 omp's `models.yml` and native addon, skills, hooks) stays read-only inside, so nothing in a
 sandbox plants code that runs on the host later. The default `config/devenv.nix` opens
-`~/workspace` read-write. A launch from a dir no grant covers is refused.
+`~/workspace` read-write. A launch from a dir no grant covers is refused. Unfree packages are
+allowed in every project.
+
+`# input <name>: <url>` lines in `devenv.nix` stand in for a `devenv.yaml`: paddock writes them to
+`devenv.local.yaml`, which devenv merges over the project's own `devenv.yaml` key by key and locks
+in `devenv.lock`. `# input nixpkgs: github:NixOS/nixpkgs/<commit>` pins nixpkgs; any other name is
+read as `inputs.<name>`. `devenv update <name>` bumps one. paddock refuses to touch a
+`devenv.local.yaml` it did not write.
 
 One policy, two enforcers:
 
@@ -146,18 +153,21 @@ One policy, two enforcers:
 │                    │                          │ TIOCSTI and TIOCLINUX        │
 ├────────────────────┼──────────────────────────┼──────────────────────────────┤
 │ macOS only         │ Keychain, clipboard,     │ -                            │
-│                    │ browser, recording       │                              │
+│                    │ 1Password, browser,      │                              │
+│                    │ recording                │                              │
 └────────────────────┴──────────────────────────┴──────────────────────────────┘
 ```
 
 Linux needs unprivileged user namespaces: `paddock doctor` says when the kernel or AppArmor
 blocks them (Ubuntu 24.04 does, for any bwrap but its own: set `SBX_BWRAP=/usr/bin/bwrap`).
 
-Two switches open a door to the host on purpose:
+Four switches open a door to the host on purpose:
 
 | Switch | Opens | Cost |
 |---|---|---|
 | `isolation.sshAgent` | `$SSH_AUTH_SOCK`, `~/.ssh/config` and `known_hosts`; ssh runs through the session proxy (`paddock tunnel`) to a `network.allow` host | the sandbox can sign with every key the agent holds, never read one |
+| `isolation.github` | GitHub's hosts, `~/.config/gh` read-only, `GH_TOKEN`/`GITHUB_TOKEN`; on macOS the login Keychain, where gh keeps its token | the sandbox acts on GitHub with your token's scopes: push, comment, merge. `gh auth login`/`refresh` run outside |
+| `isolation."1password"` | op reaches the 1Password app through its helper; `~/.config/op` is writable | the sandbox can ask for any item; the app prompts for each approval |
 | `claude.messaging` | Claude's message sockets: every Claude session, in any sandbox, project or none, messages every other | a session acts on what it is sent with its own access, unsandboxed or wider |
 
 | Command | Does |

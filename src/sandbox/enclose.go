@@ -84,7 +84,7 @@ func (s *Sandbox) nonoEnclose(in encloseIn) (*enclosure, error) {
 // launcher serves outside.
 func (s *Sandbox) bwrapEnclose(in encloseIn) (*enclosure, error) {
 	p := in.e.policy
-	// Keychain and clipboard only open things; these two promise something Linux does not do.
+	// Keychain, clipboard and 1Password only open things; these two promise something Linux does not do.
 	for what, on := range map[string]bool{"sandbox.record": p.Record, "network.browser": len(p.Network.Browser) > 0} {
 		if on {
 			fmt.Fprintf(os.Stderr, "sbx: %s is macOS only; nothing is recorded or opened here\n", what)

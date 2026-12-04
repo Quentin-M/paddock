@@ -119,6 +119,18 @@ in
         description = "Reach the login Keychain: Claude Code's gateway key cache and MCP OAuth tokens live there. macOS only.";
       };
 
+      "1password" = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Let op reach the 1Password app, which asks for approval before it hands any item over. op's config dir is writable; the vault files stay out. macOS only.";
+      };
+
+      github = mkOption {
+        type = types.bool;
+        default = false;
+        description = "gh and git over https: GitHub's hosts, ~/.config/gh read-only, GH_TOKEN, GITHUB_TOKEN and GH_HOST passed in. On macOS gh keeps its token in the login Keychain, so this opens the Keychain too.";
+      };
+
       ipc = mkOption {
         type = types.bool;
         default = false;
