@@ -10,8 +10,8 @@ let
   # component never matches a resolved path, so a rule holding one would silently match nothing.
   path = types.addCheck (types.strMatching ''^(~|~/[^"\\]*|/[^"\\]*|\./[^"\\]*)$'')
     (p: builtins.match "(.*/)?\\.\\.(/.*)?" p == null);
-  # "host", "host/path" or "METHOD host/path".
-  rule = types.strMatching ''^((\*|GET|HEAD|POST|PUT|PATCH|DELETE) )?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(/[^"\\ ]*)?$'';
+  # "host", "host/path" or "METHOD host/path"; "*.host" for every name under host.
+  rule = types.strMatching ''^((\*|GET|HEAD|POST|PUT|PATCH|DELETE) )?(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(/[^"\\ ]*)?$'';
   # An https origin, or http://localhost for local pages.
   origin = types.strMatching ''^(https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?|http://localhost)$'';
   envName = types.strMatching "^[A-Za-z_][A-Za-z0-9_]*$";
@@ -55,7 +55,7 @@ in
         type = types.listOf rule;
         default = [ ];
         example = [ "registry.npmjs.org" "GET api.github.com/repos/my-org/**" ];
-        description = "What the sandbox may reach; everything else is refused. A host alone opens it whole. With a path, and optionally a method in front, only matching requests pass: * matches one path segment, ** any number. Such a host has its TLS inspected by the session proxy. Linux opens hosts whole only and refuses a host listed with a path.";
+        description = "What the sandbox may reach; everything else is refused. A host alone opens it whole; *.host opens every name under it. With a path, and optionally a method in front, only matching requests pass: * matches one path segment, ** any number. Such a host has its TLS inspected by the session proxy. Linux opens hosts whole only and refuses a host listed with a path.";
       };
       ports = {
         host = mkOption {
@@ -137,10 +137,22 @@ in
         description = "Shared memory and semaphores between processes (System V and POSIX), which Postgres needs.";
       };
 
-      sshAgent = mkOption {
+      ssh = mkOption {
         type = types.bool;
         default = false;
-        description = "Reach the SSH agent in $SSH_AUTH_SOCK, so git push and ssh work inside. ssh goes through the session proxy to a host network.allow names (github.com for git). ~/.ssh/config and known_hosts are readable; the keys are not, the agent signs outside.";
+        description = "Reach the SSH agent in $SSH_AUTH_SOCK, so git push and ssh work inside. ssh goes through the session proxy to a host network.allow names (github.com for git). ~/.ssh/config, known_hosts, and the signing key and allowed signers your git config names are readable; no other key is.";
+      };
+
+      aws = mkOption {
+        type = types.bool;
+        default = false;
+        description = "The AWS CLI and SDKs with your profiles: ~/.aws read-only, its SSO and CLI token caches writable, AWS's hosts, AWS_PROFILE and AWS_REGION passed in. aws sso login opens the portal and the OIDC page of each sso_region in ~/.aws/config, and its callback lands on a loopback port. The browser is macOS only; elsewhere use --use-device-code.";
+      };
+
+      kube = mkOption {
+        type = types.bool;
+        default = false;
+        description = "kubectl with your clusters: ~/.kube and $KUBECONFIG read-only, ~/.kube/cache writable, and the API server of every cluster they list. An EKS token comes from aws, so EKS needs isolation.aws too.";
       };
 
       nix.daemon = mkOption {

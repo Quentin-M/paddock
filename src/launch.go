@@ -145,7 +145,13 @@ func project(ctx *agents.Ctx, sb *sandbox.Sandbox) (sandbox.Project, error) {
 	if err != nil {
 		return p, fmt.Errorf("default project: %w", err)
 	}
-	return sb.Default(nixData, lockData, ctx.Cwd)
+	var local []byte
+	if f := ctx.Layers.File("devenv.local.nix"); f != "" {
+		if local, err = os.ReadFile(f); err != nil {
+			return p, err
+		}
+	}
+	return sb.Default(nixData, lockData, local, ctx.Cwd)
 }
 
 func newSandbox(env sys.Env) (*sandbox.Sandbox, error) {

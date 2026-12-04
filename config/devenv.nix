@@ -1,8 +1,14 @@
-# Paddock's default devenv.nix file. Paddock considers the first devenv.nix it finds:
-#   1. <launch dir>/devenv.nix, then each parent dir's, up to / (the project's own)
-#   2. <dir>/config/devenv.nix for each $HARNESS_LAYERS dir, last first
-#   3. <superproject>/.agents/config/devenv.nix (the repo holding paddock as a submodule, if any)
-#   4. <paddock checkout>/config/devenv.nix (this file, read at launch from the checkout, not built into the binary)
+# Paddock's default sandbox. paddock uses the first devenv.nix it finds, whole; it replaces this file:
+#   1. devenv.nix in the launch dir or a parent         the project's own
+#   2. $HARNESS_LAYERS dirs, last first: config/devenv.nix
+#   3. $XDG_CONFIG_HOME/paddock/config/devenv.nix       this machine's layer (~/.config/paddock), in no repo
+#   4. <superproject>/.agents/config/devenv.nix         the repo holding paddock as a submodule
+#   5. <paddock>/config/devenv.nix                      this file, read from the checkout at launch
+#
+# To add to it instead, without a project's own: the first config/devenv.local.nix in layers 2-4 is
+# merged on top. Lists append, so it holds only the extras, e.g.
+#   { pkgs, ... }: { packages = [ pkgs.uv ]; sandbox.network.allow = [ "mcp.corp.example" ]; }
+# A single value set in both files conflicts; lib.mkForce in devenv.local.nix wins.
 #
 # Every package comes from those flake sources, read-only in the nix store; bump it to upgrade.
 # input nixpkgs: github:NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356
@@ -17,7 +23,7 @@ in
   packages = with pkgs; [
     coreutils findutils gnugrep gnused gawk diffutils less which
     git gh ripgrep fd jq yq-go curl gnumake
-    go nodejs python3
+    go nodejs python3 awscli2 kubectl kubelogin-oidc
     qpkgs.swarm # agent rooms over the Mac's Redis, for the swarm skills
   ] ++ lib.optionals stdenv.isDarwin [ _1password-cli ]; # op for isolation."1password"
 
@@ -52,7 +58,7 @@ in
         "~/workspace"
         # Shell history and jump database, shared with your shells outside.
         "~/.local/share/atuin" "~/.local/share/zoxide" "~/.cache/starship"
-      ];
+      ] ++ lib.optionals pkgs.stdenv.isDarwin [ "~/Library/Application Support/zoxide" ];
       read = [
         "~/.gitconfig" "~/.config/git"
         # Your own zsh inside, read-only: its config, prompt and caches.
@@ -69,8 +75,11 @@ in
       clipboard = true;
       # op inside (make nix-push, op run): the 1Password app asks before it hands anything over.
       "1password" = true;
-      # git push over ssh with the keys in your SSH agent (1Password); they never enter.
-      sshAgent = true;
+      # git push over ssh with the keys in your SSH agent (1Password), and commit signing.
+      ssh = true;
+      # aws and kubectl with your profiles and clusters.
+      aws = true;
+      kube = true;
       # gh and git over https: the org's PRs, issues and Actions from any session.
       github = true;
     };

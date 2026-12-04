@@ -12,6 +12,11 @@ const getTermios, setTermios = syscall.TCGETS, syscall.TCSETS
 
 func canonical(path string) string { return path }
 
+// sessionTmp is a sandboxed session's TMPDIR: its own directory's tmp.
+func sessionTmp(dir, name string) (string, [][2]string, error) { return dir + "/tmp", nil, nil }
+
+func dropSessionTmp(name string) {}
+
 // scratchRoot is this user's private directory outside the home directory; the uid is appended.
 const scratchRoot = "/tmp/sbx-"
 

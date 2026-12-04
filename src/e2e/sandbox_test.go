@@ -36,12 +36,13 @@ func TestSandboxOnThisMachine(t *testing.T) {
 {
   imports = [ ./.devenv/sandbox.nix ];
   # input nixpkgs: github:NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356
-  packages = [ pkgs.curl ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.netcat-openbsd pkgs.openssh pkgs.perl ];
+  packages = [ pkgs.curl ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.netcat-openbsd pkgs.openssh pkgs.perl ]
+    ++ lib.optionals pkgs.stdenv.isDarwin [ pkgs.python3 ];
   sandbox = {
     enable = true;
     network.allow = [ "example.com" "github.com" ];
     filesystem.deny = [ "./secret" ];
-    isolation.sshAgent = true;
+    isolation.ssh = true;
     claude.messaging = true;
   };
 }
@@ -158,6 +159,21 @@ echo '{"peer":"sandboxed"}' > "$CLAUDE_CONFIG_DIR/sessions/2.json"
 	if exists(probe) {
 		t.Errorf("the sandbox wrote %s", probe)
 	}
+	t.Run("TMPDIR stays writable after macOS looks up the user temp dir", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("macOS only")
+		}
+		// confstr(_CS_DARWIN_USER_TEMP_DIR), as Apple's sqlite init calls it, resets a sandboxed
+		// process's TMPDIR; os.system's child sees the process environment, as git under omp does.
+		out, code := inside(`echo "dir=$TMPDIR"; f=$(python3 -c 'import os; os.confstr(65537); os.system("mktemp")') && case $f in "$TMPDIR"?*) echo tmp-ok ;; esac`)
+		if code != 0 || !strings.Contains(out, "tmp-ok") {
+			t.Fatalf("exit %d, output %q; want a file made in the session's TMPDIR", code, out)
+		}
+		dir := regexp.MustCompile(`dir=(\S+)`).FindStringSubmatch(out)
+		if len(dir) < 2 || exists(dir[1]) {
+			t.Errorf("output %q: the session's TMPDIR outlives it", out)
+		}
+	})
 	t.Run("nothing outlives the session", func(t *testing.T) {
 		// Inside a PID namespace $! means nothing outside: find the process by its odd duration.
 		if out, code := inside(`sleep 30711 &`); code != 0 {

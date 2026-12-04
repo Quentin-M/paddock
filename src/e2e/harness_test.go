@@ -637,9 +637,22 @@ func TestStandaloneWithTheRepoCatalog(t *testing.T) {
 	if strings.Contains(text, "# EXTRA") {
 		t.Error("extra layer leaked")
 	}
-	eq(t, readJSON(t, f.p("claude/settings.json"))["model"], "claude-opus-5-5[1m]", "model")
-	eq(t, readTOML(t, f.p("codex/config.toml"))["model"], "gpt-6.1-sol", "codex model")
-	eq(t, get(readYAML(t, f.p("omp/agent/config.yml")), "modelRoles", "default"), "gateway/claude-opus-5-5", "omp default")
+	// Each agent's default is the one the catalog names for it, whatever the catalog holds today.
+	catalog := readYAML(t, f.root+"/config/models.yaml")
+	def := func(agent string) string {
+		if id, ok := get(catalog, "overrides", agent, "default").(string); ok {
+			return id
+		}
+		id, _ := get(catalog, "roles", "default").(string)
+		return id
+	}
+	claude, _ := readJSON(t, f.p("claude/settings.json"))["model"].(string)
+	eq(t, strings.TrimSuffix(claude, "[1m]"), def("claude"), "claude model")
+	eq(t, readTOML(t, f.p("codex/config.toml"))["model"], def("codex"), "codex model")
+	omp, _ := get(readYAML(t, f.p("omp/agent/config.yml")), "modelRoles", "default").(string)
+	if provider, id, ok := strings.Cut(omp, "/"); !ok || provider == "" || id != def("omp") {
+		t.Errorf("omp default: got %q, want <provider>/%s", omp, def("omp"))
+	}
 }
 
 func TestSuperprojectLayer(t *testing.T) {

@@ -25,9 +25,9 @@ type Policy struct {
 	Env       struct{ Pass []string }
 	Secrets   map[string]string
 	Isolation struct {
-		Clipboard, Keychain, Ipc, SshAgent, Github bool
-		OnePassword                                bool `json:"1password"`
-		Nix                                        struct{ Daemon bool }
+		Clipboard, Keychain, Ipc, Ssh, Github, Aws, Kube bool
+		OnePassword                                      bool `json:"1password"`
+		Nix                                              struct{ Daemon bool }
 	}
 	Claude struct{ Messaging bool }
 }
@@ -35,11 +35,13 @@ type Policy struct {
 // Grants is what the command needs beyond the project's policy: the agents' binaries, state and
 // logins. Paths are absolute host paths, files or directories.
 type Grants struct {
-	Read    []string
-	Write   []string
-	Protect []string // never writable, whatever else grants them: config an agent loads at startup
-	Hosts   []string // reachable whole
-	Env     []string // host variables passed in
+	Read     []string
+	Write    []string
+	Protect  []string // never writable, whatever else grants them: config an agent loads at startup
+	Hosts    []string // reachable whole
+	Origins  []string // the browser may open, macOS
+	Loopback bool     // serve any loopback port: a browser login's callback
+	Env      []string // host variables passed in
 	// Sockets are the directories where agent sessions bind and reach each other's sockets, to
 	// message across the sandbox; $XDG_RUNTIME_DIR/ starts one under the sessions' runtime dir.
 	// Open only under claude.messaging.
@@ -53,8 +55,8 @@ var githubHosts = []string{"github.com", "api.github.com", "uploads.github.com",
 
 var (
 	hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
-	// "host", "host/path" or "METHOD host/path".
-	netRule   = regexp.MustCompile(`^(?:(\*|GET|HEAD|POST|PUT|PATCH|DELETE) )?([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(/[^"\\ ]*)?$`)
+	// "host", "host/path" or "METHOD host/path"; a host may start with "*." for its subdomains.
+	netRule   = regexp.MustCompile(`^(?:(\*|GET|HEAD|POST|PUT|PATCH|DELETE) )?((?:\*\.)?[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(/[^"\\ ]*)?$`)
 	originURL = regexp.MustCompile(`^(https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?|http://localhost)$`)
 	envName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	opRef     = regexp.MustCompile(`^op://[A-Za-z0-9 ._/-]+$`)
@@ -257,6 +259,7 @@ func taskScript(file string) (script, up string, err error) {
 type layout struct {
 	home, project, self string
 	dir                 string // the session's own directory: tmp, XDG dirs, zdot, scripts
+	tmp                 string // the session's TMPDIR, outside dir on macOS: by its /var name, as nono grants nothing for the /private/var one
 	runtime             string // devenv's runtime directory, under scratch/run
 	zdot                string // the user's zsh config directory
 	inputs              []string
@@ -274,8 +277,10 @@ type access struct {
 	whole                                      map[string]bool                // hosts opened whole
 	paths                                      map[string][]map[string]string // hosts opened by method and path
 	hosts                                      []string                       // both, sorted
-	env                                        []string                       // variables let in
+	env, sharedEnv                             []string                       // variables let in; the isolation switches' among them
 	secrets                                    map[string]string              // op:// reference -> variable
+	origins                                    []string                       // the isolation switches' browser origins
+	loopback                                   bool                           // serve any loopback port
 }
 
 // resolve checks every path and host once and sorts them for the enforcers. A path that does not
@@ -311,14 +316,12 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 		}
 		return nil
 	}
-	var doors []string
-	if p.Isolation.SshAgent {
-		// ssh's own config and the hosts it knows; the keys stay out, the agent holds them.
-		doors = []string{l.home + "/.ssh/config", l.home + "/.ssh/known_hosts"}
-	}
-	if p.Isolation.Github {
-		// gh's hosts.yml names the account; the token sits in the login Keychain (nono.go).
-		doors = append(doors, l.home+"/.config/gh")
+	var sharedRead, sharedWrite, sharedHosts []string
+	for _, s := range shares(p, l.home) {
+		sharedRead, sharedWrite = append(sharedRead, s.read...), append(sharedWrite, s.write...)
+		sharedHosts, a.origins = append(sharedHosts, s.hosts...), append(a.origins, s.origins...)
+		a.sharedEnv = append(a.sharedEnv, s.env...)
+		a.loopback = a.loopback || s.loopback
 	}
 	for _, step := range []struct {
 		paths       []string
@@ -326,7 +329,8 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 		policy      bool
 	}{
 		{p.Filesystem.Read, &a.readDirs, &a.readFiles, true}, {p.Filesystem.Write, &a.writeDirs, &a.writeFiles, true},
-		{g.Read, &a.readDirs, &a.readFiles, false}, {g.Write, &a.writeDirs, &a.writeFiles, false}, {doors, &a.readDirs, &a.readFiles, false},
+		{g.Read, &a.readDirs, &a.readFiles, false}, {g.Write, &a.writeDirs, &a.writeFiles, false},
+		{sharedRead, &a.readDirs, &a.readFiles, false}, {sharedWrite, &a.writeDirs, &a.writeFiles, false},
 	} {
 		if err := grant(step.paths, step.dirs, step.files, step.policy); err != nil {
 			return nil, err
@@ -395,9 +399,18 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 		}
 		a.whole[h] = true
 	}
-	if p.Isolation.Github {
-		for _, h := range githubHosts {
-			a.whole[h] = true
+	for _, h := range sharedHosts {
+		if !hostPattern.MatchString(h) {
+			return nil, fmt.Errorf("sandbox: bad host %q", h)
+		}
+		a.whole[h] = true
+	}
+	a.origins, a.loopback = append(a.origins, g.Origins...), a.loopback || g.Loopback
+	slices.Sort(a.origins)
+	a.origins = slices.Compact(a.origins)
+	for _, o := range a.origins {
+		if !originURL.MatchString(o) {
+			return nil, fmt.Errorf("sandbox: bad origin %q", o)
 		}
 	}
 	for h := range a.whole {
@@ -415,12 +428,6 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 	}
 	a.env = slices.Concat(p.Env.Pass, []string{"HOME", "PATH", "TMPDIR", "BROWSER", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy",
 		"https_proxy", "ALL_PROXY", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "CURL_CA_BUNDLE",
-		"GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "NIX_SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"}, g.Env)
-	if p.Isolation.SshAgent {
-		a.env = append(a.env, "SSH_AUTH_SOCK", "GIT_SSH")
-	}
-	if p.Isolation.Github {
-		a.env = append(a.env, "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST")
-	}
+		"GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "NIX_SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"}, g.Env, a.sharedEnv)
 	return a, nil
 }
