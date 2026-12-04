@@ -22,7 +22,7 @@ Claude Code · omp · Codex · opencode
 
 On top of that every agent gets:
 
-- one memory directory per project, which `paddock dream` refills from recent sessions every ~20h
+- every past session of every agent, archived byte for byte and searchable from any agent
 - Claude sessions that come back in their Herdr.app panes after a reboot
 - omp built from our fork, pinned as a submodule
 
@@ -45,7 +45,7 @@ paddock/
 │   ├── agents/         one driver per agent, behind one interface
 │   ├── sandbox/        devenv under nono or bubblewrap, approvals, policy
 │   ├── config/         layers and models
-│   ├── memory/         auto memory dir, dream, transcripts
+│   ├── memory/         session archive, index, recall, memory tools
 │   ├── herdr/          session records for reboot resume
 │   └── judge/          the opt-in local command judge
 ├── judge/              judge data: gate, corpus, fine-tune, extension
@@ -212,10 +212,37 @@ means subscription mode: each agent signs in with its own login (claude.ai, Chat
 `/login`). A model's `subscription` field names the provider that serves it there; a role whose
 model no login serves takes the model's `fallback` (DeepSeek → Sonnet), else `default`.
 
-Memory is Claude Code's per-project auto memory. codex and omp reach the same directory through
-`paddock memory path`. A launch starts `paddock dream` when the last run is over 20h old: one
-headless claude per active project distils recent sessions into that directory. Reports and the
-log live in `$HARNESS_STATE/dream/`.
+Memory is every session of every agent, kept and searchable, plus Claude Code's per-project
+memory files that point into them:
+
+```
+╭──────────────────────╮
+│ transcripts          │   claude, codex, omp
+╰──────────┬───────────╯
+           │ each launch: paddock memory sync --prune, detached
+           ▼
+╭──────────────────────╮   $HARNESS_STATE/memory/archive.db
+│ archive              │   exact bytes, zstd; only the host writes it
+╰──────────┬───────────╯
+           ▼
+╭──────────────────────╮   $HARNESS_STATE/memory/index/index.db
+│ index                │   FTS5 over turns and memory files
+╰──────────┬───────────╯
+           ▼
+ recall hook · MCP tools search, read, sql · paddock resume
+```
+
+- Every agent gets the same `memory` MCP server and a hook that adds matching past turns to each
+  prompt. Claude's own memory instructions are replaced to point at both; codex's memories and
+  omp's memory and Sharpshooter are off.
+- A sync deletes the disk copy of sessions idle 3 days, once the archive has held every file and
+  each one matches it byte for byte.
+- `--resume <id>` and `--continue` put a pruned session back first; `paddock resume [words]`
+  picks one from any agent.
+- One archive owns each session tree (`.paddock-archive` at its top): a second state dir linked
+  to the same `~/.claude/projects` never prunes it.
+- `paddock memory status` shows sizes and switches; detached syncs log to
+  `$HARNESS_STATE/memory/index/sync.log`.
 
 ## omp fork
 

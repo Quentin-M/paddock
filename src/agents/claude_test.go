@@ -53,20 +53,31 @@ func TestClaudeSyncGateway(t *testing.T) {
 		t.Errorf("allow = %v", allow)
 	}
 	hooks := s["hooks"].(map[string]any)
-	// Every source (startup, resume, clear, compact, fork) moves the pane's record to the new session.
-	bin := "'" + filepath.Join(ctx.State, "bin", "paddock") + "' herdr "
-	for e, want := range map[string]string{"SessionStart": bin + "start", "SessionEnd": bin + "end"} {
+	// Every source (startup, resume, clear, compact, fork) moves the pane's record to the new session,
+	// opens with the latest sessions, and every prompt gets its recall.
+	self := "'" + filepath.Join(ctx.State, "bin", "paddock") + "'"
+	for e, want := range map[string][]string{"SessionStart": {self + " herdr start", self + " memory context --no-index"},
+		"UserPromptSubmit": {self + " memory recall"}, "SessionEnd": {self + " herdr end"}} {
 		groups := hooks[e].([]any)
 		g := groups[0].(map[string]any)
-		h0 := g["hooks"].([]any)[0].(map[string]any)
-		if len(groups) != 1 || g["matcher"] != nil || h0["command"] != want || h0["timeout"] != 10.0 {
-			t.Errorf("%s hooks = %v, want only %s", e, groups, want)
+		var got []string
+		for _, h := range g["hooks"].([]any) {
+			h := h.(map[string]any)
+			if h["timeout"] != 10.0 {
+				t.Errorf("%s hook %v timeout", e, h)
+			}
+			got = append(got, h["command"].(string))
+		}
+		if len(groups) != 1 || g["matcher"] != nil || !slices.Equal(got, want) {
+			t.Errorf("%s hooks = %v, want %v", e, groups, want)
 		}
 	}
-	for _, e := range []string{"UserPromptSubmit", "Stop"} {
-		if _, ok := hooks[e]; ok {
-			t.Errorf("%s hook registered: %v", e, hooks[e])
-		}
+	if _, ok := hooks["Stop"]; ok {
+		t.Errorf("Stop hook registered: %v", hooks["Stop"])
+	}
+	if s["autoDreamEnabled"] != false || s["autoMemoryEnabled"] != true || s["cleanupPeriodDays"] != 365.0 {
+		t.Errorf("memory settings: dream %v, auto memory %v, cleanup %v; want claude's dream off, its memory on, "+
+			"a year of transcripts until the archive holds them", s["autoDreamEnabled"], s["autoMemoryEnabled"], s["cleanupPeriodDays"])
 	}
 	raw, _ := os.ReadFile(filepath.Join(ctx.State, "claude", "settings.json"))
 	text := string(raw)
@@ -166,6 +177,8 @@ func TestClaudeEnv(t *testing.T) {
 func TestClaudeArgv(t *testing.T) {
 	ctx := fixture(t, gateway())
 	bin := filepath.Join(ctx.Cwd, "bin", "claude")
+	mcp := `{"mcpServers":{"memory":{"alwaysLoad":true,"args":["memory","mcp"],"command":"` +
+		filepath.Join(ctx.State, "bin", "paddock") + `","env":{"HARNESS_STATE":"` + ctx.State + `"},"type":"stdio"}}}`
 	run := func(l Launch) []string {
 		t.Helper()
 		p, err := Prepare(ctx, claude{}, l)
@@ -174,17 +187,24 @@ func TestClaudeArgv(t *testing.T) {
 		}
 		return p.Argv
 	}
-	if got, want := run(Launch{Args: []string{"hello"}}), []string{bin, "--dangerously-skip-permissions", "hello"}; !slices.Equal(got, want) {
+	if got, want := run(Launch{Args: []string{"hello"}}), []string{bin, "--dangerously-skip-permissions", "--mcp-config", mcp, "hello"}; !slices.Equal(got, want) {
 		t.Errorf("argv = %v, want %v", got, want)
 	}
 	if got, want := run(Launch{Model: "review", Args: []string{"--dangerously-skip-permissions", "x"}}),
-		[]string{bin, "--model", "rev", "--dangerously-skip-permissions", "x"}; !slices.Equal(got, want) {
+		[]string{bin, "--model", "rev", "--mcp-config", mcp, "--dangerously-skip-permissions", "x"}; !slices.Equal(got, want) {
 		t.Errorf("argv = %v, want %v", got, want)
 	}
-	if got, want := run(Launch{Model: "literal-id"}), []string{bin, "--model", "literal-id", "--dangerously-skip-permissions"}; !slices.Equal(got, want) {
+	if got, want := run(Launch{Model: "literal-id"}), []string{bin, "--model", "literal-id", "--dangerously-skip-permissions", "--mcp-config", mcp}; !slices.Equal(got, want) {
 		t.Errorf("argv = %v, want %v", got, want)
 	}
-	if got, want := run(Launch{Mode: Prompted}), []string{bin, "--permission-mode", "auto"}; !slices.Equal(got, want) {
+	if got, want := run(Launch{Mode: Prompted}), []string{bin, "--permission-mode", "auto", "--mcp-config", mcp}; !slices.Equal(got, want) {
 		t.Errorf("argv = %v, want %v", got, want)
+	}
+	if got, want := run(Launch{Mode: Prompted, Args: []string{"mcp", "list"}}), []string{bin, "--permission-mode", "auto", "mcp", "list"}; !slices.Equal(got, want) {
+		t.Errorf("a subcommand: argv = %v, want %v", got, want)
+	}
+	if g := ctx.Env["CLAUDE_COWORK_MEMORY_GUIDELINES"]; !strings.Contains(g, "`"+filepath.Join(ctx.State, "claude", "projects")) ||
+		!strings.Contains(g, "mcp__memory__search") {
+		t.Errorf("memory guidelines = %q", g)
 	}
 }

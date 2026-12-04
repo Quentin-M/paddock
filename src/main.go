@@ -11,8 +11,8 @@
 //	paddock tunnel HOST PORT         (ssh's ProxyCommand inside a sandbox: through the session proxy)
 //	paddock bridge READY PAIR...     (inside a Linux sandbox: loopback ports to the launcher's sockets)
 //	paddock diagrams <file.md>...    (lint box-drawing diagrams; exit 1 on any issue)
-//	paddock memory path [dir] | memory context
-//	paddock dream [--project DIR] [--since DURATION] [--dry-run] | dream guard <dir>
+//	paddock memory path|context|recall|mcp|sync|search|read|sql|restore|status ...
+//	paddock resume [QUERY]           (pick a past session of any agent, restore it, resume it)
 //	paddock herdr start|end|resume
 //	paddock judge fetch | train [--force] | gate [--status on|off] | bench run|compare ...
 //
@@ -52,7 +52,7 @@ func main() {
 
 // commands are paddock's own; any other first word goes to the agent.
 var commands = []string{"sync", "doctor", "hook", "enter", "approve", "audit", "transcript", "replay",
-	"diagrams", "memory", "dream", "herdr", "judge", "tunnel", "bridge"}
+	"diagrams", "memory", "resume", "herdr", "judge", "tunnel", "bridge"}
 
 type args struct {
 	agent            agents.Driver
@@ -120,9 +120,7 @@ func run(argv []string) (int, error) {
 		}
 		return 1, sandbox.Bridge(a.rest[1:], a.rest[0])
 	case "memory":
-		return 0, memoryCmd(env, a.rest)
-	case "dream":
-		return dreamCmd(env, a.rest)
+		return memoryCmd(env, a.rest)
 	case "judge":
 		return 0, judgeCmd(env, a.rest)
 	case "audit", "transcript", "replay":
@@ -158,6 +156,8 @@ func run(argv []string) (int, error) {
 		return 0, approve(ctx)
 	case "herdr":
 		return herdrResume(ctx)
+	case "resume":
+		return resume(ctx, a)
 	}
 	return launch(ctx, a)
 }
@@ -177,7 +177,7 @@ func newCtx(env sys.Env) (*agents.Ctx, error) {
 	if ctx.Models, err = config.Load(ctx.Layers.File("models.yaml"), managed); err != nil {
 		return nil, err
 	}
-	// A nested paddock (inside a sandbox, or a dream) must find the same state dir whatever its XDG.
+	// A nested paddock (inside a sandbox, or a hook) must find the same state dir whatever its XDG.
 	ctx.Env.Set("HARNESS_STATE", ctx.State)
 	return ctx, nil
 }

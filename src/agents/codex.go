@@ -43,6 +43,7 @@ type codexConfig struct {
 	Projects        any                       `toml:"projects,omitempty"`
 	TUI             any                       `toml:"tui,omitempty"`
 	Features        map[string]any            `toml:"features"`
+	MCPServers      map[string]any            `toml:"mcp_servers,omitempty"`
 	Hooks           map[string]any            `toml:"hooks,omitempty"`
 }
 
@@ -72,8 +73,19 @@ func (codex) Sync(ctx *Ctx) error {
 		cfg.Features = map[string]any{}
 	}
 	cfg.Features["hooks"] = true
-	mem := memoryHook(ctx)
-	hooks := map[string]any{"SessionStart": []HookGroup{{Hooks: []Hook{mem}}}}
+	cfg.Features["memories"] = false // paddock's archive and index are the memory
+	cfg.MCPServers, _ = old["mcp_servers"].(map[string]any)
+	if cfg.MCPServers == nil {
+		cfg.MCPServers = map[string]any{}
+	}
+	// Deferred tools hide behind tool search; memory must be in the list from the first turn.
+	srv := memoryServer(ctx)
+	delete(srv, "type")
+	srv["omit_tools_from"] = []string{"deferred"}
+	cfg.MCPServers["memory"] = srv
+	mem, recall := memoryHook(ctx), recallHook(ctx)
+	hooks := map[string]any{"SessionStart": []HookGroup{{Hooks: []Hook{mem}}},
+		"UserPromptSubmit": []HookGroup{{Hooks: []Hook{recall}}}}
 	st := map[string]any{}
 	if oh, ok := old["hooks"].(map[string]any); ok {
 		if o, ok := oh["state"].(map[string]any); ok {
@@ -82,7 +94,7 @@ func (codex) Sync(ctx *Ctx) error {
 	}
 	// harness installs these hooks itself; recording their trust keeps fresh codex sessions off codex's
 	// startup hook-review prompt, which blocks an unattended session
-	owned, err := ownedHooks(d, mem)
+	owned, err := ownedHooks(d, map[string]Hook{"SessionStart": mem, "UserPromptSubmit": recall})
 	if err != nil {
 		return err
 	}
@@ -114,7 +126,12 @@ func (codex) Env(ctx *Ctx) error {
 	return herdrInstall(ctx, "codex", "codex/herdr-agent-state.sh")
 }
 
-func (codex) Args(_ *Ctx, args []string) ([]string, error) { return args, nil }
+func (codex) Args(ctx *Ctx, args []string) ([]string, error) {
+	if id := codexResume(args); id != "" {
+		revive(ctx, "codex", id, filepath.Join("codex", "sessions", "*", "*", "*", "rollout-*"+strings.ToLower(id)+"*.jsonl"))
+	}
+	return args, nil
+}
 
 // herdrInstall installs herdr's agent-state hooks into the state dir instead of $HOME. file is the
 // hook path herdr writes, relative to the state dir.
@@ -142,22 +159,29 @@ var eventKeys = map[string]string{
 	"SubagentStop": "subagent_stop", "Stop": "stop", "Interrupt": "interrupt",
 }
 
-// memoryHook injects the project's Claude auto memory index at session start.
+// memoryHook injects the project's memory index and latest sessions at session start.
 func memoryHook(ctx *Ctx) Hook {
 	return Hook{Type: "command", Command: fsx.ShellQuote(ctx.Self()) + " memory context", Timeout: 10}
 }
 
-// ownedHooks maps codex hook-state keys to trust hashes for the memory hook harness writes as the
-// only SessionStart hook in config.toml, and the herdr hooks in hooks.json that run harness' own
-// herdr script. Any other hook stays for a human to review.
-func ownedHooks(d string, memory Hook) (map[string]string, error) {
+// recallHook adds past turns and memory matching each prompt.
+func recallHook(ctx *Ctx) Hook {
+	return Hook{Type: "command", Command: fsx.ShellQuote(ctx.Self()) + " memory recall", Timeout: 10}
+}
+
+// ownedHooks maps codex hook-state keys to trust hashes for the memory hooks paddock writes as the
+// only hook of their event in config.toml, and the herdr hooks in hooks.json that run paddock's
+// own herdr script. Any other hook stays for a human to review.
+func ownedHooks(d string, memory map[string]Hook) (map[string]string, error) {
 	out := map[string]string{}
 	add := func(src, event string, gi, hi int, h Hook) {
 		if ev, ok := eventKeys[event]; ok {
 			out[fmt.Sprintf("%s:%s:%d:%d", filepath.Join(d, src), ev, gi, hi)] = hookHash(ev, h)
 		}
 	}
-	add("config.toml", "SessionStart", 0, 0, memory)
+	for event, h := range memory {
+		add("config.toml", event, 0, 0, h)
+	}
 	b, err := os.ReadFile(filepath.Join(d, "hooks.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return out, nil

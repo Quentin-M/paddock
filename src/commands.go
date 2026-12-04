@@ -1,10 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
@@ -135,7 +134,7 @@ func judgeCmd(env sys.Env, argv []string) error {
 	return errors.New("usage: judge fetch | judge train [--force] | judge gate | judge bench run|compare ...")
 }
 
-// ── diagrams, memory, dream ──────────────────────────────────────────────────
+// ── diagrams ─────────────────────────────────────────────────────────────────
 
 // diagrams lints every diagram in the named markdown files and fails when any has an issue.
 func diagrams(files []string) error {
@@ -159,111 +158,6 @@ func diagrams(files []string) error {
 	return nil
 }
 
-func memoryCmd(env sys.Env, argv []string) error {
-	usage := errors.New("usage: memory path [dir] | memory context")
-	if len(argv) == 0 {
-		return usage
-	}
-	switch argv[0] {
-	case "path":
-		cwd, err := os.Getwd()
-		if err != nil {
-			return fmt.Errorf("memory path: %w", err)
-		}
-		return memory.PathCmd(stateDir(env), argv[1:], cwd, os.Stdout)
-	case "context":
-		// a failing SessionStart hook would block the session; report and let it start
-		if err := memory.ContextHook(stateDir(env), os.Stdin, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, "paddock:", err)
-		}
-		return nil
-	}
-	return usage
-}
-
-// dreamCmd runs claude the way an interactive launch does (config dir, gateway, auth) on the fast
-// role. The launch that spawned it already synced the claude config.
-func dreamCmd(env sys.Env, argv []string) (int, error) {
-	if len(argv) == 2 && argv[0] == "guard" {
-		if err := memory.Guard(argv[1], os.Stdin); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 2, nil // claude's PreToolUse protocol: exit 2 blocks the call and shows stderr
-		}
-		return 0, nil
-	}
-	fs := flag.NewFlagSet("dream", flag.ContinueOnError)
-	project := fs.String("project", "", "dream only the project holding `dir`, now, ignoring stamps")
-	since := fs.Duration("since", 0, "dream sessions from this long ago instead of since the last dream")
-	dry := fs.Bool("dry-run", false, "list projects and prompt sizes without calling claude")
-	if err := fs.Parse(argv); err != nil {
-		return 2, err
-	}
-	if fs.NArg() > 0 {
-		return 2, fmt.Errorf("dream: unexpected argument %q", fs.Arg(0))
-	}
-	timeout := 10 * time.Minute
-	if v := env.Get("HARNESS_DREAM_TIMEOUT"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return 2, fmt.Errorf("HARNESS_DREAM_TIMEOUT: %w", err)
-		}
-		timeout = d
-	}
-	ctx, err := newCtx(env)
-	if err != nil {
-		return 1, err
-	}
-	for k := range ctx.Env {
-		if strings.HasPrefix(k, "HERDR_") || strings.HasPrefix(k, "HC_") {
-			delete(ctx.Env, k) // herdr hooks would report the dream as the launching pane's agent
-		}
-	}
-	claude, _ := agents.Named("claude")
-	pl, err := agents.Prepare(ctx, claude, agents.Launch{})
-	if err != nil && !*dry {
-		return 1, fmt.Errorf("dream: %w", err)
-	}
-	bin := ""
-	if len(pl.Argv) > 0 {
-		bin = pl.Argv[0]
-	}
-	if *project != "" {
-		if *project, err = filepath.Abs(*project); err != nil {
-			return 2, fmt.Errorf("dream --project: %w", err)
-		}
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return 1, fmt.Errorf("dream: %w", err)
-	}
-	logw, closeLog, err := dreamLog(ctx.State)
-	if err != nil {
-		return 1, err
-	}
-	defer closeLog()
-	r := &memory.Runner{State: ctx.State, Claude: bin, Self: self, Model: ctx.Models.ResolveFlag("claude", "fast"), Env: ctx.Env,
-		Timeout: timeout, Now: time.Now, Log: logw, Out: os.Stdout}
-	return 0, r.Run(memory.Options{Project: *project, Since: *since, DryRun: *dry})
-}
-
-// dreamLog writes to stderr and the dream log; a spawned dream's stderr already is the log.
-func dreamLog(state string) (io.Writer, func(), error) {
-	path := memory.LogPath(state)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, nil, fmt.Errorf("dream log: %w", err)
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return nil, nil, fmt.Errorf("dream log: %w", err)
-	}
-	fi, err1 := f.Stat()
-	si, err2 := os.Stderr.Stat()
-	if err1 == nil && err2 == nil && os.SameFile(fi, si) {
-		return os.Stderr, func() { f.Close() }, nil
-	}
-	return io.MultiWriter(os.Stderr, f), func() { f.Close() }, nil
-}
-
 // ── doctor ───────────────────────────────────────────────────────────────────
 
 func doctor(ctx *agents.Ctx) {
@@ -285,6 +179,7 @@ func doctor(ctx *agents.Ctx) {
 	}
 	rows = append(rows,
 		[2]string{"bin herdr-core", or(s.FindBin("herdr-core"), "-")},
+		[2]string{"claude memory", claudeMemoryOverride(s.FindBin("claude"))},
 		[2]string{"role default", m.Resolve("omp", "default")},
 		[2]string{"role review", m.Resolve("omp", "review")})
 	rows = append(rows, sandboxRows(ctx)...)
@@ -295,7 +190,24 @@ func doctor(ctx *agents.Ctx) {
 	fmt.Println("\nnotes")
 	fmt.Println("  claude: managed settings in " + config.ManagedSettings + " still apply inside Claude Code; paddock reads only their gateway.")
 	fmt.Println("  codex: also reads ~/.agents/skills (no CODEX_HOME-relative override).")
-	fmt.Println("  memory: launches spawn `paddock dream` once the last is over 20h old, at most hourly; log in " + memory.LogPath(ctx.State) + ".")
+	fmt.Println("  memory: launches spawn `paddock memory sync --prune` at most every " + memory.SpawnGap.String() + "; log in " + memory.SyncLog(ctx.State) + ".")
+}
+
+// claudeMemoryOverride says whether this claude still reads the variable paddock replaces its
+// memory instructions with. It is undocumented: a release may drop it, and claude then falls back
+// to its stock instructions, without the memory tools in them.
+func claudeMemoryOverride(bin string) string {
+	if bin == "" {
+		return "-"
+	}
+	b, err := os.ReadFile(bin)
+	if err != nil {
+		return "unreadable: " + err.Error()
+	}
+	if bytes.Contains(b, []byte("CLAUDE_COWORK_MEMORY_GUIDELINES")) {
+		return "instructions point at the memory tools"
+	}
+	return "MISSING: this claude ignores CLAUDE_COWORK_MEMORY_GUIDELINES and keeps its stock memory instructions"
 }
 
 func sandboxRows(ctx *agents.Ctx) [][2]string {
