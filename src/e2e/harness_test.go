@@ -105,7 +105,7 @@ func newFixture(t *testing.T) *fixture {
 	h, extra := root, filepath.Join(tmp, "extra")
 	md(t, h+"/AGENTS.md", "# BASE\n", nil)
 	md(t, h+"/rules/a.md", "RULE-A\n", kv{"paths": []string{"**/*.go"}})
-	md(t, h+"/config/output-style.md", "STYLE-BODY\n", kv{"name": "i-have-adhd"})
+	md(t, h+"/rules/communication.md", "STYLE-BODY\n", kv{"name": "i-have-adhd"})
 	write(t, h+"/config/omp.yml", read(t, filepath.Join(code, "config", "omp.yml")))
 	write(t, h+"/config/devenv.nix", "{ ... }: { }\n")
 	write(t, h+"/config/devenv.lock", "{}\n")
@@ -403,9 +403,7 @@ func TestInstructionOrderAndPstackSheet(t *testing.T) {
 	}
 	contains(t, text, "judgment and prose: gw/big", "sheet")
 	contains(t, text, "interrogate reviewers: gw/big, gw/rev", "sheet")
-	if strings.Contains(text, "STYLE-BODY") {
-		t.Error("style in omp AGENTS.md")
-	}
+	contains(t, text, "STYLE-BODY", "omp style")
 	cx := read(t, f.p("codex/AGENTS.md"))
 	contains(t, cx, "STYLE-BODY", "codex style")
 	contains(t, cx, "interrogate reviewers: rev, rev", "codex sheet")
@@ -625,7 +623,7 @@ func TestNothingWrittenOutsideState(t *testing.T) {
 		}
 		return nil
 	})
-	want := []string{"AGENTS.md", "a.md", "output-style.md", "omp.yml", "devenv.nix", "devenv.lock", "models.yaml",
+	want := []string{"AGENTS.md", "a.md", "communication.md", "omp.yml", "devenv.nix", "devenv.lock", "models.yaml",
 		"SKILL.md", "SKILL.md", "SKILL.md", "pstack-sheet.yaml"}
 	sort.Strings(files)
 	sort.Strings(want)

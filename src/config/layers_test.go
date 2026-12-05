@@ -38,7 +38,7 @@ func layerFixture(t *testing.T) fx {
 	md(t, h+"/AGENTS.md", "# BASE\n", "")
 	md(t, h+"/rules/a.md", "RULE-A\n", "paths:\n- '**/*.go'\n")
 	md(t, h+"/rules/b.md", "RULE-B\n", "")
-	md(t, h+"/config/output-style.md", "STYLE-BODY\n", "name: i-have-adhd\n")
+	md(t, h+"/rules/communication.md", "STYLE-BODY\n", "name: i-have-adhd\n")
 	md(t, h+"/skills/trace/SKILL.md", "harness trace\n", "name: trace\n")
 	md(t, h+"/skills/only-base/SKILL.md", "x\n", "name: only-base\n")
 	md(t, h+"/skills/not-a-skill/README.md", "x\n", "")
@@ -144,7 +144,7 @@ func TestInstructionsExact(t *testing.T) {
 	f := layerFixture(t)
 	sheet := "## pstack models\n\npstack per-role model choices (override the skill defaults), one line per role:\n\n```\n"
 	omp := "# BASE\n\n# EXTRA\n\nRULE-A\n\nRULE-B\n\nRULE-EXTRA\n\n" + sheet +
-		"judgment and prose: gw/big\ninterrogate reviewers: gw/big, gw/rev\n```\n"
+		"judgment and prose: gw/big\ninterrogate reviewers: gw/big, gw/rev\n```\n\nSTYLE-BODY\n"
 	if got := f.set.Instructions(f.gw, "omp"); got != omp {
 		t.Fatalf("got\n%s\nwant\n%s", got, omp)
 	}

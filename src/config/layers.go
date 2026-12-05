@@ -101,19 +101,25 @@ func (s *Layers) Skills() map[string]string {
 	return out
 }
 
+// StyleRule is the rule that ships as the output style: the last layer's copy wins, and it
+// reaches each agent through its style slot and its AGENTS.md, which subagents read too.
+const StyleRule = "communication.md"
+
 // File is the path of the last layer's config/<name>, "" when no layer has one.
-func (s *Layers) File(name string) string {
+func (s *Layers) File(name string) string { return s.last("config", name) }
+
+func (s *Layers) last(dir, name string) string {
 	for i := len(s.Dirs) - 1; i >= 0; i-- {
-		if p := filepath.Join(s.Dirs[i], "config", name); isFile(p) {
+		if p := filepath.Join(s.Dirs[i], dir, name); isFile(p) {
 			return p
 		}
 	}
 	return ""
 }
 
-// Style is the output style file (frontmatter included), "" when no layer has one.
+// Style is the style rule (frontmatter included), "" when no layer has one.
 func (s *Layers) Style() string {
-	if p := s.File("output-style.md"); p != "" {
+	if p := s.last("rules", StyleRule); p != "" {
 		return read(p)
 	}
 	return ""
@@ -141,8 +147,8 @@ func toString(v any) string {
 	return strings.TrimSpace(string(fsx.DumpYAML(v)))
 }
 
-// Instructions is the agent's AGENTS.md: every layer's AGENTS.md, then every layer's rules,
-// then the pstack model sheet; codex also gets the style body, having no output-style slot.
+// Instructions is the agent's AGENTS.md: every layer's AGENTS.md, then every layer's rules but
+// the style rule, then the pstack model sheet, then the style body.
 func (s *Layers) Instructions(m *Models, agent string) string {
 	var parts []string
 	for _, d := range s.Dirs {
@@ -152,6 +158,9 @@ func (s *Layers) Instructions(m *Models, agent string) string {
 	}
 	for _, d := range s.Dirs {
 		for _, f := range glob(filepath.Join(d, "rules", "*.md")) {
+			if filepath.Base(f) == StyleRule {
+				continue
+			}
 			_, body := fsx.SplitFrontmatter(read(f))
 			parts = append(parts, body)
 		}
@@ -177,9 +186,7 @@ func (s *Layers) Instructions(m *Models, agent string) string {
 		parts = append(parts, "## pstack models\n\npstack per-role model choices (override the skill defaults), "+
 			"one line per role:\n\n```\n"+strings.Join(rows, "\n")+"\n```")
 	}
-	if agent == "codex" {
-		parts = append(parts, s.StyleBody())
-	}
+	parts = append(parts, s.StyleBody())
 	var kept []string
 	for _, part := range parts {
 		if t := strings.TrimSpace(part); t != "" {

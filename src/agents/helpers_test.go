@@ -44,7 +44,7 @@ func fixture(t *testing.T, m *config.Models) *Ctx {
 	tmp := t.TempDir()
 	h := filepath.Join(tmp, "harness")
 	write(t, filepath.Join(h, "AGENTS.md"), "# BASE\n", 0o644)
-	write(t, filepath.Join(h, "config", "output-style.md"), "---\nname: i-have-adhd\n---\n\nSTYLE-BODY\n", 0o644)
+	write(t, filepath.Join(h, "rules", "communication.md"), "---\nname: i-have-adhd\n---\n\nSTYLE-BODY\n", 0o644)
 	omp, err := os.ReadFile("../../config/omp.yml")
 	if err != nil {
 		t.Fatal(err)
