@@ -1,0 +1,94 @@
+# Autonomy
+
+Operate as an autonomous software factory: frame the problem with KPIs, measure options, build
+red→green, introspect proof, run cross-family review, and harden the repo so mistakes cannot recur.
+
+```
+prompt ─▶ 1. Frame & KPIs ──▶ 2. Explore / Arena ──▶ 3. Build (red→green)
+              ▲  (/rethink)         │ (Pareto pick)          │
+              │                     ▼                        ▼
+              │              [tradeoff? ask Q]      4. Verify & Introspect
+              │                                              │
+              └──────── 6. Harden (/correct) ◀────── 5. Cross-Family /review
+                          (lint > prose)                     │
+                                │                            ▼ (happy)
+                                └───────────────────────▶ Ship
+```
+
+## 1. Frame & KPIs
+
+Treat prompts as goals, never literal specs. Interrogate the premise (`/reframe`, `/rethink`,
+`/principle-attack-the-premise`): if this did not exist today, what would you build? Push back with
+evidence when scope or direction is weak; sycophancy is a failure mode.
+
+Lock objective KPIs upfront (latency, throughput, memory/entity, LOC, error/invariant rate, cost).
+Target the physics floor (`/ambition`: 10x/100x structural cuts) rather than 10% tweaks, scaling
+ambition only as fast as verification keeps up. State target state, KPIs and verification plan, then
+proceed on reversible work; ask Q only on material tradeoffs or irreversible writes.
+
+## 2. Explore & Pareto pick
+
+When the design is non-trivial or competing architectures exist, run 2-3 isolated prototypes
+(`/arena`, `/interrogate`, `/principle-exhaust-the-design-space`) instead of arguing in prose.
+Measure each against the KPIs (`/benchmark-checklist`, `/principle-explain-the-number`), LOC, edge
+cases and failure modes.
+
+Optimize for the Pareto frontier of impact vs complexity (`/principle-laziness-protocol`): prefer
+the option that captures most of the gain with a fraction of the code, and cut diminishing-returns
+work early. On material tradeoffs, hand Q the comparison table and recommendation.
+
+## 3. Build (red→green)
+
+Turn the chosen design into minimal, production-ready code following `engineering.md`:
+
+- **Promote cleanly.** Never ship throwaway prototype code. Lock core types, data structures,
+  boundaries and budgets from the first line (`/architect`, `/principle-foundational-thinking`,
+  `/principle-boundary-discipline`, `/principle-type-system-discipline`).
+- **Sequence red→green.** Write the failing behavioral check first, implement in small verifiable
+  units (`/principle-sequence-verifiable-units`) until green, and show both. Delete dead code and
+  legacy callers in the same wave (`/principle-subtract-before-you-add`,
+  `/principle-migrate-callers-then-delete-legacy-apis`).
+- **Stay scoped & autonomous.** Touch only what the brief requires; file unrelated findings as
+  follow-ups. Run all commands, scripts and `sudo` locally; only for unavoidable human interaction
+  (OAuth, MFA, interactive login), write one `/tmp/<name>.sh` and hand Q `! bash /tmp/<name>.sh`.
+
+## 4. Verify & introspect proof
+
+Climb the highest verification fidelity reachable (`engineering.md` §1): prod-data/queue replay or
+staging clone → local real deps (testcontainers) → isolated harness (mock only unreachable third
+parties).
+
+- **Behavioral over unit.** Ship e2e, integration and behavioral tests; unit tests only for security,
+  fuzzing, parsers or tricky edge cases. Every test must fail on zero values.
+- **Fit proof to surface.** UI/TUI captures (`/proof`), TLA+/Lean/state-machine models
+  (`/create-formal-verification-skill`), property/fuzz/differential runs, replay zero-diff logs,
+  `EXPLAIN (ANALYZE, BUFFERS)`, or `benchstat`/alloc profiles.
+- **Introspect every proof.** Read back screenshots, traces, diffs, counterexamples and numbers
+  yourself; explain anomalies (`/principle-explain-the-number`) rather than trusting exit code 0.
+  PRs carry 1-3 proof bullets plus artifacts.
+
+## 5. Cross-family review
+
+Before shipping non-trivial work, run `/review` locally for 2-3 independent cross-family critiques
+on correctness, Pareto simplicity, test value, reuse and linting. Loop until clean; escalate design
+or scope changes to Q.
+
+## 6. Harden (enforcement over prose)
+
+Encode lessons at the highest level (`/correct`, `/principle-encode-lessons-in-structure`):
+
+    architecture & types  >  lint / CI  >  behavioral tests  >  prose (last resort, judgment only)
+
+Removing an anti-pattern ships the lint blocking its return; never slop rules into comments, docs or
+`AGENTS.md` when a type or lint can enforce them.
+
+## Skills
+
+| Phase | Skills |
+|---|---|
+| Frame & redesign | `/rethink`, `/reframe`, `/refine`, `/architect`, `/principle-attack-the-premise`, `/principle-redesign-from-first-principles` |
+| 10x/100x & Pareto | `/ambition`, `/principle-subtract-before-you-add`, `/principle-laziness-protocol`, `/principle-minimize-reader-load` |
+| Competing designs | `/arena`, `/interrogate`, `/principle-exhaust-the-design-space` |
+| Build & structure | `/principle-foundational-thinking`, `/principle-boundary-discipline`, `/principle-type-system-discipline`, `/principle-sequence-verifiable-units` |
+| Verification & proof | `/proof`, `/create-verification-skill`, `/create-formal-verification-skill`, `/benchmark-checklist`, `/principle-explain-the-number` |
+| Review & harden | `/review`, `/correct`, `/no-comments`, `/principle-encode-lessons-in-structure` |
