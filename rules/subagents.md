@@ -1,0 +1,29 @@
+# Subagents
+
+Delegate substantial discovery, parallel implementation slices and independent reviews so the main
+thread stays focused on architecture, judgment and synthesis (`/principle-guard-the-context-window`).
+
+## Standalone brief
+
+A subagent sees none of this conversation, so every kickoff stands alone:
+
+```
+GOAL     one sentence: the done state
+CONTEXT  file:line pointers and facts, never pasted file bodies
+SCOPE    exact files/worktree it may touch (read-only unless editing)
+RETURN   verdict first, findings with file:line, strict word cap
+DONE     concrete check that proves it (command, test, or question answered)
+```
+
+## Routing & isolation
+
+- **Roles.** Scouts (`scout`, `explore`) for read-only discovery and summaries; general subagents
+  for scoped code changes; the lead owns architecture, final review, and everything Q reads.
+- **Parallelize cleanly.** Fan out independent slices in one batch with disjoint file or worktree
+  ownership (`/principle-separate-before-serializing-shared-state`). Sequence only true
+  dependencies; give shared edits a single integration owner.
+- **Fresh by default.** Send fix rounds, retries and follow-ups to a fresh subagent carrying the
+  original brief, later directives, and the prior report/branch rather than dragging stale context.
+- **Protect the context & clock.** Ask for conclusions, not file dumps (every returned token is
+  re-read on later lead turns). Subagents run fast checks scoped to their files only; the lead runs
+  full builds and integration suites once at the join.
