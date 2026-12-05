@@ -31,12 +31,12 @@ On top of that every agent gets:
 ```
 paddock/
 ├── AGENTS.md           persona and layer precedence
-├── rules/              always-on rules, one topic per file
+├── rules/              always-on rules, one topic per file; communication.md
+│                       is the reply style, also sent through each agent's style slot
 ├── skills/             ours + pstack + STRML (vendor.sh pins)
 ├── config/             base layer config; a later layer's file replaces it
 │   ├── models.yaml     model ids, roles, the gateway
 │   ├── devenv.nix      the sandbox where a project has none (+ devenv.lock)
-│   ├── output-style.md the reply style every agent ships
 │   ├── omp.yml         omp config defaults
 │   ├── swarm.yaml      swarm seats: each worker launches through paddock
 │   └── herdr/          herdr TUI and Herdr.app config
