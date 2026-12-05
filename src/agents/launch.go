@@ -1,7 +1,10 @@
 package agents
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,19 +31,41 @@ type Plan struct {
 	Env  sys.Env
 }
 
-// Sync renders the given agents' config. Sync rewrites shared state (settings.json
-// read-modify-write, skill links), so launchers take turns. An agent without a Home renders
-// nothing and leaves the state dir alone.
-func Sync(ctx *Ctx, ds ...Driver) error {
-	ds = slices.DeleteFunc(slices.Clone(ds), func(d Driver) bool { return d.Spec().Home == "" })
+// syncOutputs are the files a driver's Sync renders under its Home; a stamp is only trusted
+// while they exist.
+var syncOutputs = map[string][]string{
+	"claude": {"settings.json", "CLAUDE.md"},
+	"omp":    {"config.yml", "models.yml", "AGENTS.md"},
+}
+
+// Sync renders the given agents' config unless nothing it reads changed since the last render
+// (see syncStamp). Sync rewrites shared state (settings.json read-modify-write, skill links), so
+// launchers take turns. An agent without a Home renders nothing.
+func Sync(ctx *Ctx, ds ...Driver) error { return runSync(ctx, false, ds) }
+
+// SyncForce renders regardless of the stamp, then records it.
+func SyncForce(ctx *Ctx, ds ...Driver) error { return runSync(ctx, true, ds) }
+
+func runSync(ctx *Ctx, force bool, ds []Driver) error {
+	ds = slices.DeleteFunc(slices.Clone(ds), func(d Driver) bool { return d.Home(ctx) == "" })
 	if len(ds) == 0 {
 		return nil
+	}
+	if err := os.MkdirAll(ctx.State, 0o700); err != nil {
+		return err
 	}
 	unlock, err := fsx.Lock(filepath.Join(ctx.State, "sync.lock"))
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	stampPath := filepath.Join(ctx.State, "sync.stamp")
+	stamp := syncStamp(ctx, ds)
+	if !force {
+		if have, err := os.ReadFile(stampPath); err == nil && string(have) == stamp && outputsExist(ctx, ds) {
+			return nil
+		}
+	}
 	// The sandbox grants these, and skips a path that does not exist.
 	if err := os.MkdirAll(memory.IndexDir(ctx.State), 0o700); err != nil {
 		return err
@@ -50,7 +75,82 @@ func Sync(ctx *Ctx, ds ...Driver) error {
 			return fmt.Errorf("%s: %w", d.Spec().Name, err)
 		}
 	}
-	return nil
+	return fsx.Write(stampPath, []byte(stamp))
+}
+
+func outputsExist(ctx *Ctx, ds []Driver) bool {
+	for _, d := range ds {
+		for _, f := range syncOutputs[d.Spec().Name] {
+			if !exists(filepath.Join(d.Home(ctx), f)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// syncStamp hashes everything a render reads: the paddock binary, every layer file, the managed
+// settings, the env that picks the output paths and the gateway, and the agents synced.
+func syncStamp(ctx *Ctx, ds []Driver) string {
+	h := sha256.New()
+	fileSig := func(label, path string, st os.FileInfo) {
+		fmt.Fprintf(h, "%s\x00%s\x00%d\x00%d\n", label, path, st.Size(), st.ModTime().UnixNano())
+	}
+	if exe, err := os.Executable(); err == nil {
+		if st, err := os.Stat(exe); err == nil {
+			fileSig("exe", exe, st)
+		}
+	}
+	walkSub := func(label, root string) {
+		_ = filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if e.IsDir() && e.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if st, err := e.Info(); err == nil {
+				rel, _ := filepath.Rel(root, p)
+				fileSig(label, rel, st)
+			}
+			return nil
+		})
+	}
+	for _, dir := range ctx.Layers.Dirs {
+		if st, err := os.Stat(filepath.Join(dir, "AGENTS.md")); err == nil {
+			fileSig("layer:"+dir, "AGENTS.md", st)
+		}
+		for _, sub := range []string{"rules", "skills", "config"} {
+			walkSub("layer:"+dir+"/"+sub, filepath.Join(dir, sub))
+		}
+	}
+	managed := ctx.Sys.Env.Get("HARNESS_MANAGED_SETTINGS")
+	if managed == "" {
+		managed = config.ManagedSettings
+	}
+	if st, err := os.Stat(managed); err == nil {
+		if st.IsDir() {
+			matches, _ := filepath.Glob(filepath.Join(managed, "*.json"))
+			slices.Sort(matches)
+			for _, p := range matches {
+				if fst, err := os.Stat(p); err == nil {
+					fileSig("managed", p, fst)
+				}
+			}
+		} else {
+			fileSig("managed", managed, st)
+		}
+	}
+	for _, k := range append([]string{"HOME", "XDG_DATA_HOME", "HARNESS_STATE", "HERDR_ENV"}, config.GatewayVars...) {
+		fmt.Fprintf(h, "env\x00%s\x00%s\n", k, ctx.Sys.Env.Get(k))
+	}
+	names := make([]string, len(ds))
+	for i, d := range ds {
+		names[i] = d.Spec().Name
+	}
+	slices.Sort(names)
+	fmt.Fprintf(h, "agents\x00%s\n", strings.Join(names, ","))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Prepare builds d's command line: the gateway env, the agent's own env, its model and mode
@@ -122,7 +222,7 @@ func Grants(ctx *Ctx) sandbox.Grants {
 		Read:  append(slices.Clone(ctx.Layers.Dirs), ctx.Self(), filepath.Join(ctx.State, "memory")),
 		Write: []string{memory.IndexDir(ctx.State)},
 		Hosts: ctx.Models.Gateway.Hosts(),
-		Env:   append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_LAYERS", "HARNESS_DEFAULT", "REVIEW_AUTHOR_MODEL"}, config.GatewayVars...),
+		Env:   append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_DEFAULT", "REVIEW_AUTHOR_MODEL"}, config.GatewayVars...),
 	}
 	for _, d := range drivers {
 		sp := d.Spec()
@@ -132,23 +232,20 @@ func Grants(ctx *Ctx) sandbox.Grants {
 				g.Read = append(g.Read, filepath.Dir(real))
 			}
 		}
-		if sp.Home != "" {
-			home := filepath.Join(ctx.State, sp.Home)
+		if home := d.Home(ctx); home != "" {
 			g.Write = append(g.Write, home)
 			for _, p := range sp.Protected {
-				g.Protect = append(g.Protect, filepath.Join(home, p))
-			}
-			for _, s := range sp.Shared {
-				if real, err := filepath.EvalSymlinks(filepath.Join(home, s)); err == nil {
-					g.Write = append(g.Write, real)
+				if rest, ok := strings.CutPrefix(p, "~/"); ok {
+					g.Protect = append(g.Protect, filepath.Join(ctx.Sys.Home, rest))
+				} else {
+					g.Protect = append(g.Protect, filepath.Join(home, p))
 				}
 			}
 		}
-		for _, w := range sp.Write {
-			if rest, ok := strings.CutPrefix(w, "~/"); ok {
-				w = filepath.Join(ctx.Sys.Home, rest)
-			}
-			g.Write = append(g.Write, w)
+		if sp.Name == "omp" {
+			// Natives unpacked outside stay read-only: a planted addon never runs in a host omp.
+			g.Read = append(g.Read, ompNatives(ctx.State))
+			g.Protect = append(g.Protect, ompNatives(ctx.State))
 		}
 		g.Hosts = append(g.Hosts, sp.Hosts...)
 		g.Env = append(g.Env, sp.Env...)
@@ -156,7 +253,7 @@ func Grants(ctx *Ctx) sandbox.Grants {
 	}
 	// Claude's MCP servers and their OAuth logins, whose callback lands on a random loopback port,
 	// and the local marketplaces its plugins run from.
-	g.Read = append(g.Read, claudeLocalMarketplaces(filepath.Join(ctx.State, "claude"))...)
+	g.Read = append(g.Read, claudeLocalMarketplaces(filepath.Join(ctx.Sys.Home, ".claude"))...)
 	hosts, origins := claudeMCP(ctx)
 	g.Hosts, g.Origins, g.Loopback = append(g.Hosts, hosts...), origins, len(hosts) > 0
 	slices.Sort(g.Hosts)

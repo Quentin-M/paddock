@@ -2,7 +2,7 @@
 // agent's config from the layers into one state dir, then runs the agent in the project's devenv
 // sandbox (config/devenv.nix where the project has no devenv.nix).
 //
-//	paddock [--claude|--omp|--codex|--opencode|--oc] [--model ROLE_OR_ID] [--no-sandbox|--judge] [agent args...]
+//	paddock [--claude|--omp] [--model ROLE_OR_ID] [--no-sandbox|--judge] [agent args...]
 //	paddock sync | doctor
 //	paddock hook zsh                 (print the zsh hook: cd into a devenv project enters it)
 //	paddock enter [--hook] [cmd...]  (the project's environment: sandboxed when it says so)
@@ -140,7 +140,7 @@ func run(argv []string) (int, error) {
 	}
 	switch a.cmd {
 	case "sync":
-		if err := agents.Sync(ctx, agents.All()...); err != nil {
+		if err := agents.SyncForce(ctx, agents.All()...); err != nil {
 			return 1, err
 		}
 		fmt.Println(ctx.State)

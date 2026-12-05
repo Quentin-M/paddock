@@ -4,7 +4,7 @@ package memory
 // transcript can leave the disk once its session sits idle and come back byte for byte on resume.
 //
 //	claude/projects/**       ─┐                          ┌─ Restore ─▶ the same paths
-//	codex/sessions/**        ─┼─ Sync ─▶ archive.db ─────┤
+//	                         ─┼─ Sync ─▶ archive.db ─────┤
 //	omp/agent/sessions/**    ─┘   appends new bytes      └─ Prune: idle, verified, deleted
 //
 // A file row maps the disk file onto archive offsets: disk byte 0 is archive byte base, so a file
@@ -58,7 +58,6 @@ type root struct {
 
 var roots = []root{
 	{"claude", "claude/projects", claudeSession},
-	{"codex", "codex/sessions", codexSession},
 	{"omp", "omp/agent/sessions", ompSessionOf},
 }
 
@@ -72,18 +71,6 @@ func claudeSession(p []string) (string, bool) {
 		return p[1], false
 	}
 	return "", false
-}
-
-// codexSession: YYYY/MM/DD/rollout-<timestamp>-<uuid>.jsonl.
-func codexSession(p []string) (string, bool) {
-	if len(p) != 4 || !strings.HasPrefix(p[3], "rollout-") || !strings.HasSuffix(p[3], ".jsonl") {
-		return "", false
-	}
-	name := strings.TrimSuffix(p[3], ".jsonl")
-	if len(name) < 36 {
-		return "", false
-	}
-	return name[len(name)-36:], true
 }
 
 // ompSessionOf: <cwd>/<timestamp>_<id>.jsonl is the session, <cwd>/<timestamp>_<id>/** its
@@ -203,7 +190,7 @@ func (a *Archive) claims() (map[string]bool, error) {
 		return nil, err
 	}
 	for _, r := range roots {
-		dir, err := filepath.EvalSymlinks(filepath.Join(a.state, r.dir))
+		dir, err := filepath.EvalSymlinks(DiskPath(r.dir))
 		if err != nil {
 			continue
 		}
@@ -230,7 +217,7 @@ func Claimant(state, harness string) string {
 		if r.harness != harness {
 			continue
 		}
-		dir, err := filepath.EvalSymlinks(filepath.Join(state, r.dir))
+		dir, err := filepath.EvalSymlinks(DiskPath(r.dir))
 		if err != nil {
 			return ""
 		}
@@ -310,7 +297,7 @@ func (a *Archive) walk() ([]diskFile, error) { return sessionFiles(a.state, fals
 func sessionFiles(state string, mainOnly bool) ([]diskFile, error) {
 	var out []diskFile
 	for _, r := range roots {
-		dir, err := filepath.EvalSymlinks(filepath.Join(state, r.dir))
+		dir, err := filepath.EvalSymlinks(DiskPath(r.dir))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
@@ -566,7 +553,7 @@ func (a *Archive) markGone(ctx context.Context, seen map[string]bool) (int, erro
 	}
 	n := 0
 	for _, rel := range gone {
-		if _, err := os.Lstat(filepath.Join(a.state, rel)); !errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(DiskPath(rel)); !errors.Is(err, fs.ErrNotExist) {
 			continue // written since the walk
 		}
 		unlock, err := a.lock()
@@ -595,7 +582,7 @@ func (a *Archive) sweep(ctx context.Context, own map[string]bool) error {
 		if !own[r.dir] {
 			continue
 		}
-		dir, err := filepath.EvalSymlinks(filepath.Join(a.state, r.dir))
+		dir, err := filepath.EvalSymlinks(DiskPath(r.dir))
 		if err != nil {
 			continue
 		}
@@ -873,7 +860,7 @@ func (a *Archive) pruneSession(ctx context.Context, harness, id string, files []
 		if err := os.Remove(f.path + pruneMark); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return total, err // committed: the next sweep deletes it
 		}
-		removeEmptyParents(filepath.Dir(f.path), filepath.Join(a.state, rootOf(f.rel)))
+		removeEmptyParents(filepath.Dir(f.path), DiskPath(rootOf(f.rel)))
 	}
 	return total, nil
 }
@@ -1018,7 +1005,7 @@ func (a *Archive) restore(ctx context.Context, harness, session string, record b
 		if !r.pruned.Valid {
 			continue
 		}
-		path := filepath.Join(a.state, r.rel)
+		path := DiskPath(r.rel)
 		if _, err := os.Lstat(path); err == nil {
 			continue
 		}

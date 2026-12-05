@@ -18,23 +18,25 @@ var ctx = context.Background()
 type tree struct {
 	t     *testing.T
 	state string
+	home  string
 }
 
 func newTree(t *testing.T) *tree {
 	t.Helper()
-	tr := &tree{t: t, state: t.TempDir()}
+	tr := &tree{t: t, state: t.TempDir(), home: t.TempDir()}
+	t.Setenv("HOME", tr.home)
+	t.Setenv("XDG_DATA_HOME", "")
 	tr.put("claude/projects/-w-gg/s1.jsonl", "{\"a\":1}\n{\"a\":2}\n")
 	tr.put("claude/projects/-w-gg/s1/subagents/agent-x.jsonl", "{\"sub\":1}\n")
 	tr.put("claude/projects/-w-gg/s1/tool-results/r1.txt", "big output\n")
 	tr.put("claude/projects/-w-gg/memory/prefers-go.md", "---\nname: prefers-go\n---\nGo\n")
-	tr.put("codex/sessions/2026/11/10/rollout-2026-11-10T12-00-00-0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl", "{\"c\":1}\n")
 	tr.put("omp/agent/sessions/--w-gg--/2026-11-03T19-55-00-768Z_01a1a2fa.jsonl", "{\"o\":1}\n")
 	tr.put("omp/agent/sessions/--w-gg--/2026-11-03T19-55-00-768Z_01a1a2fa/1.task.jsonl", "{\"o\":2}\n")
 	tr.put("omp/agent/sessions/--w-gg--/2026-11-03T19-55-00-768Z_01a1a2fa/.lock", "")
 	return tr
 }
 
-func (tr *tree) p(rel string) string { return filepath.Join(tr.state, rel) }
+func (tr *tree) p(rel string) string { return DiskPath(rel) }
 
 func (tr *tree) put(rel, body string) {
 	tr.t.Helper()
@@ -113,8 +115,8 @@ func TestArchiveSyncPruneRestore(t *testing.T) {
 	tr := newTree(t)
 	a := tr.archive()
 	st := syncArchive(t, a)
-	if st.Files != 6 || st.Sessions != 3 || len(st.Failed) > 0 {
-		t.Fatalf("first sync: %+v, want 6 files with bytes in 3 sessions, an empty one, the memory dir left out", st)
+	if st.Files != 5 || st.Sessions != 2 || len(st.Failed) > 0 {
+		t.Fatalf("first sync: %+v, want 5 files with bytes in 2 sessions, an empty one, the memory dir left out", st)
 	}
 	if fi, err := os.Stat(ArchivePath(tr.state)); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("archive mode %v %v, want 0600", fi.Mode(), err)
@@ -129,10 +131,10 @@ func TestArchiveSyncPruneRestore(t *testing.T) {
 	want := tr.read("claude/projects/-w-gg/s1.jsonl")
 
 	tr.age(Idle + time.Hour)
-	if st := prune(t, a); st.Sessions != 3 || st.Files != 7 || len(st.Failed) > 0 {
+	if st := prune(t, a); st.Sessions != 2 || st.Files != 6 || len(st.Failed) > 0 {
 		t.Fatalf("prune: %+v", st)
 	}
-	for _, rel := range []string{"claude/projects/-w-gg/s1.jsonl", "claude/projects/-w-gg/s1", "codex/sessions/2026",
+	for _, rel := range []string{"claude/projects/-w-gg/s1.jsonl", "claude/projects/-w-gg/s1",
 		"omp/agent/sessions/--w-gg--"} {
 		if exists(tr.p(rel)) {
 			t.Errorf("%s still on disk", rel)
@@ -165,21 +167,21 @@ func TestPruneArchivesFirstAndLeavesLiveSessions(t *testing.T) {
 	tr := newTree(t)
 	a := tr.archive()
 	syncArchive(t, a)
-	codex := "codex/sessions/2026/11/10/rollout-2026-11-10T12-00-00-0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl"
-	tr.add(codex, "{\"c\":2}\n") // never synced
+	sid := "claude/projects/-w-gg/s1.jsonl"
+	tr.add(sid, "{\"a\":3}\n") // never synced
 	tr.age(Idle + time.Hour)
 	tr.add("omp/agent/sessions/--w-gg--/2026-11-03T19-55-00-768Z_01a1a2fa/1.task.jsonl", "{\"o\":3}\n") // written now
 
 	st := prune(t, a)
-	if st.Sessions != 2 {
-		t.Fatalf("prune: %+v, want claude and codex", st)
+	if st.Sessions != 1 {
+		t.Fatalf("prune: %+v, want claude", st)
 	}
 	if !exists(tr.p("omp/agent/sessions/--w-gg--/2026-11-03T19-55-00-768Z_01a1a2fa.jsonl")) {
 		t.Fatal("pruned a session with a file written just now")
 	}
-	_, err := a.Restore(ctx, "codex", "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+	_, err := a.Restore(ctx, "claude", "s1")
 	must(t, err)
-	if got := tr.read(codex); got != "{\"c\":1}\n{\"c\":2}\n" {
+	if got := tr.read(sid); got != "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n" {
 		t.Fatalf("restored %q: prune deleted bytes it had not archived", got)
 	}
 }
@@ -339,6 +341,8 @@ func TestBigFileCompactsAndRoundTrips(t *testing.T) {
 }
 
 func TestFailedChunkWriteLeavesNothingHalfArchived(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", "")
 	tr := &tree{t: t, state: t.TempDir()}
 	rel := "claude/projects/-w-gg/big.jsonl"
 	tr.put(rel, strings.Repeat("{\"x\":1}\n", chunkRaw/4))
@@ -401,9 +405,7 @@ func TestFindAndNewest(t *testing.T) {
 func TestOneArchivePerTree(t *testing.T) {
 	a := newTree(t)
 	b := &tree{t: t, state: t.TempDir()}
-	// b's claude tree is a's, as paddock links every state dir's to bare claude's.
-	must(t, os.MkdirAll(b.p("claude"), 0o755))
-	must(t, os.Symlink(a.p("claude/projects"), b.p("claude/projects")))
+	// a and b share the same native $HOME session trees.
 	arcA, arcB := a.archive(), b.archive()
 	syncArchive(t, arcA)
 	syncArchive(t, arcB)
@@ -412,14 +414,14 @@ func TestOneArchivePerTree(t *testing.T) {
 	must(t, os.WriteFile(a.p(rel)+pruneMark, []byte("aside"), 0o644)) // a prune of a's in flight
 	st, err := arcB.Prune(ctx, Idle, false, nil)
 	must(t, err)
-	if st.Sessions != 0 || len(st.Failed) != 1 || !strings.Contains(st.Failed[0], "owned by "+ArchivePath(a.state)) {
-		t.Fatalf("b's prune: %+v, want a's tree left alone", st)
+	if st.Sessions != 0 || len(st.Failed) != 2 || !strings.Contains(st.Failed[0], "owned by "+ArchivePath(a.state)) {
+		t.Fatalf("b's prune: %+v, want a's trees left alone", st)
 	}
 	if !exists(a.p(rel)) || !exists(a.p(rel)+pruneMark) {
 		t.Fatal("b deleted or swept files in a tree a owns")
 	}
 	must(t, os.Remove(a.p(rel)+pruneMark))
-	if st := prune(t, arcA); st.Sessions != 3 {
+	if st := prune(t, arcA); st.Sessions != 2 {
 		t.Fatalf("a's prune: %+v", st)
 	}
 	// The owner gone, the next archive to sync takes the tree over.

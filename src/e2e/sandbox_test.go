@@ -27,10 +27,10 @@ func TestSandboxOnThisMachine(t *testing.T) {
 	if !sandbox.Supported || os.Getenv("PADDOCK_E2E_SANDBOX") != "1" {
 		t.Skip("set PADDOCK_E2E_SANDBOX=1 on a Mac or Linux machine with Nix")
 	}
-	home, err := os.UserHomeDir()
-	must(t, err)
 	tmp := realpath(t, t.TempDir())
 	proj, state := filepath.Join(tmp, "proj"), filepath.Join(tmp, "state")
+	home := filepath.Join(tmp, "home") // the agents' native homes live here, not in the real one
+	must(t, os.MkdirAll(home, 0o755))
 	write(t, proj+"/devenv.lock", read(t, filepath.Join(code, "config", "devenv.lock")))
 	write(t, proj+"/devenv.nix", `{ pkgs, lib, ... }:
 {
@@ -51,11 +51,11 @@ func TestSandboxOnThisMachine(t *testing.T) {
 	claude := filepath.Join(tmp, "bin", "claude")
 	write(t, claude, `#!/bin/sh
 echo "argv: $*"
-echo x > "$CLAUDE_CONFIG_DIR/settings.json" 2>/dev/null && echo settings=writable || echo settings=protected
-echo t > "$CLAUDE_CONFIG_DIR/note" && echo state=writable
-cat "$CLAUDE_CONFIG_DIR"/projects/-bare/*.jsonl "$CLAUDE_CONFIG_DIR"/sessions/1.json 2>&1
-mkdir -p "$CLAUDE_CONFIG_DIR/projects/-sbx" && echo '{"sandboxed":true}' > "$CLAUDE_CONFIG_DIR/projects/-sbx/66666666-7777-4888-9999-aaaaaaaaaaaa.jsonl"
-echo '{"peer":"sandboxed"}' > "$CLAUDE_CONFIG_DIR/sessions/2.json"
+echo x > "$HOME/.claude/settings.json" 2>/dev/null && echo settings=writable || echo settings=protected
+echo t > "$HOME/.claude/note" && echo state=writable
+cat "$HOME"/.claude/projects/-bare/*.jsonl "$HOME"/.claude/sessions/1.json 2>&1
+mkdir -p "$HOME/.claude/projects/-sbx" && echo '{"sandboxed":true}' > "$HOME/.claude/projects/-sbx/66666666-7777-4888-9999-aaaaaaaaaaaa.jsonl"
+echo '{"peer":"sandboxed"}' > "$HOME/.claude/sessions/2.json"
 `)
 	must(t, os.Chmod(claude, 0o755))
 	// A throwaway agent with a throwaway key: the sandbox must reach the agent, never a key file.
@@ -79,12 +79,12 @@ echo '{"peer":"sandboxed"}' > "$CLAUDE_CONFIG_DIR/sessions/2.json"
 	if out, err := add.CombinedOutput(); err != nil {
 		t.Fatalf("ssh-add: %v %s", err, out)
 	}
-	// Bare claude's config dir, with one session and one running peer: the sandboxed claude must
-	// see both, and what it writes is bare claude's too.
-	bareClaude := filepath.Join(tmp, "bare-claude")
+	// Bare claude's config dir is the agent's own: one session and one running peer, which the
+	// sandboxed claude must see, and what it writes lands there.
+	bareClaude := filepath.Join(home, ".claude")
 	write(t, bareClaude+"/projects/-bare/11111111-2222-4333-8444-555555555555.jsonl", `{"bare":true}`+"\n")
 	write(t, bareClaude+"/sessions/1.json", `{"peer":"bare"}`+"\n")
-	env := append(os.Environ(), "CLAUDE_CONFIG_DIR="+bareClaude, "SSH_AUTH_SOCK="+agent, "HARNESS_STATE="+state, "HARNESS_ROOT="+code, "HARNESS_CLAUDE_BIN="+claude,
+	env := append(os.Environ(), "HOME="+home, "SSH_AUTH_SOCK="+agent, "HARNESS_STATE="+state, "HARNESS_ROOT="+code, "HARNESS_CLAUDE_BIN="+claude,
 		"HARNESS_MANAGED_SETTINGS="+filepath.Join(tmp, "no-managed"))
 	paddock := func(args ...string) (string, int) {
 		t.Helper()

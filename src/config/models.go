@@ -27,7 +27,7 @@ type Gateway struct {
 	URL    string // no /v1, no trailing slash
 	KeyCmd string // prints the key; "" for a keyless gateway
 	// Env is what KeyCmd reads to pick its gateway. Claude Code hands managed env to its key
-	// helper; omp and codex run it with the launch env, so every launch sets these.
+	// helper; omp runs it with the launch env, so every launch sets these.
 	Env    map[string]string
 	Source string // models.yaml, or the managed settings files it came from
 }
@@ -185,8 +185,6 @@ func (c *Models) serves(agent, id string) bool {
 		return sub != ""
 	case "claude":
 		return sub == "anthropic"
-	case "codex":
-		return sub == "openai-codex"
 	}
 	return true
 }

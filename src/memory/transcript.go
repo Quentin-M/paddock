@@ -1,4 +1,4 @@
-// Transcripts are Claude, Codex and omp session files read line by line into turns: what a person
+// Transcripts are Claude and omp session files read line by line into turns: what a person
 // said, what the agent answered, the tools it ran and what they returned. Harness-injected context
 // is dropped on the way in.
 //
@@ -79,8 +79,6 @@ func (p *parser) line(b []byte) {
 	switch p.harness {
 	case "claude":
 		p.claude(b)
-	case "codex":
-		p.codex(b)
 	case "omp":
 		p.omp(b)
 	}
@@ -300,105 +298,6 @@ func resultText(raw json.RawMessage) string {
 		}
 	}
 	return b.String()
-}
-
-// ── codex ───────────────────────────────────────────────────────────────────
-
-type codexRecord struct {
-	Type      string    `json:"type"`
-	Timestamp time.Time `json:"timestamp"`
-	Payload   struct {
-		Type       string          `json:"type"`
-		ID         string          `json:"id"`
-		Cwd        string          `json:"cwd"`
-		Originator string          `json:"originator"`
-		Source     json.RawMessage `json:"source"`
-		Role       string          `json:"role"`
-		Phase      string          `json:"phase"`
-		Name       string          `json:"name"`
-		CallID     string          `json:"call_id"`
-		Arguments  string          `json:"arguments"`
-		Input      string          `json:"input"`
-		Action     json.RawMessage `json:"action"`
-		Output     json.RawMessage `json:"output"`
-		Content    []struct {
-			Type, Text string
-		} `json:"content"`
-		Summary []struct {
-			Type, Text string
-		} `json:"summary"`
-	} `json:"payload"`
-}
-
-func (p *parser) codex(b []byte) {
-	var r codexRecord
-	if json.Unmarshal(b, &r) != nil {
-		return
-	}
-	p.stamp(r.Timestamp)
-	pl := &r.Payload
-	switch r.Type {
-	case "session_meta":
-		if pl.ID != "" {
-			p.ID = pl.ID
-		}
-		p.setCwd(pl.Cwd)
-		p.Entry = pl.Originator
-		// A thread codex spawned itself: a subagent, a review, a memory or title job.
-		if src := string(pl.Source); src != "" && src != `"cli"` && src != `"vscode"` && src != `"exec"` && src != `"mcp"` {
-			p.hide("codex " + strings.Trim(src, `"{}`))
-		}
-	case "turn_context":
-		p.setCwd(pl.Cwd)
-	case "response_item":
-		switch pl.Type {
-		case "message":
-			if pl.Role != "user" && pl.Role != "assistant" || pl.Phase == "commentary" {
-				return
-			}
-			for _, c := range pl.Content {
-				if c.Type == "input_text" || c.Type == "output_text" || c.Type == "text" {
-					p.add(pl.Role, "", c.Text)
-				}
-			}
-		case "reasoning":
-			for _, s := range pl.Summary {
-				p.add("thinking", "", s.Text)
-			}
-		case "function_call":
-			p.toolName(pl.CallID, pl.Name)
-			p.add("tool_use", pl.Name, pl.Arguments)
-		case "custom_tool_call":
-			p.toolName(pl.CallID, pl.Name)
-			p.add("tool_use", pl.Name, pl.Input)
-		case "local_shell_call":
-			p.toolName(pl.CallID, "local_shell")
-			p.add("tool_use", "local_shell", string(pl.Action))
-		case "web_search_call":
-			p.add("tool_use", "web_search", string(pl.Action))
-		case "function_call_output", "custom_tool_call_output", "local_shell_call_output":
-			p.add("tool_result", p.tools[pl.CallID], codexOutput(pl.Output))
-		}
-	}
-}
-
-func codexOutput(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	if raw[0] == '"' {
-		var s string
-		json.Unmarshal(raw, &s)
-		return s
-	}
-	var o struct {
-		Output string `json:"output"`
-		Text   string `json:"text"`
-	}
-	if json.Unmarshal(raw, &o) == nil && (o.Output != "" || o.Text != "") {
-		return o.Output + o.Text
-	}
-	return string(raw)
 }
 
 // ── omp ─────────────────────────────────────────────────────────────────────

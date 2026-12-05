@@ -3,7 +3,7 @@
 // its flags and the sandbox grants all come from the registry, so adding an agent touches
 // nothing else.
 //
-//	claude.go codex.go omp.go opencode.go ─▶ Register ─▶ Flagged("--omp") ─▶ Prepare ─▶ Plan
+//	claude.go omp.go ─▶ Register ─▶ Flagged("--omp") ─▶ Prepare ─▶ Plan
 package agents
 
 import (
@@ -52,16 +52,12 @@ type Spec struct {
 	// adds nothing; Judged takes the gate extension from Judge.
 	Modes map[Mode][]string
 	Judge func(extension string) []string // nil: the agent cannot load the judge
-	Home  string                          // dir under the state dir it owns; "" for none
-	// Protected are Home entries the agent loads at startup. They stay read-only in the sandbox,
-	// so nothing inside plants a hook, setting or key command that runs outside later.
+	// Protected are entries the agent loads at startup: relative to its Home, or ~/ for the
+	// user's home. They stay read-only in the sandbox, so nothing inside plants a hook, setting
+	// or key command that runs outside later.
 	Protected []string
-	Write     []string // more writable host paths in the sandbox; ~ is the home dir
-	// Shared are Home entries Sync may link to the agent's own dir outside paddock. The sandbox
-	// writes where they lead.
-	Shared []string
-	Env    []string // variables Env sets, let into the sandbox
-	Hosts  []string // what its own logins reach, beside the gateway
+	Env       []string // variables Env sets, let into the sandbox
+	Hosts     []string // what its own logins reach, beside the gateway
 	// Sockets are the directories its sessions message each other through, opened to a sandbox
 	// whose policy sets claude.messaging.
 	Sockets []string
@@ -70,7 +66,9 @@ type Spec struct {
 // Driver is one agent. Embed Base for the steps an agent does not need.
 type Driver interface {
 	Spec() Spec
-	// Sync renders config under State/Home. Idempotent; launches take turns on a lock.
+	// Home is the agent's own config dir, where Sync renders; "" for an agent with none.
+	Home(ctx *Ctx) string
+	// Sync renders config under Home. Idempotent; launches take turns on a lock.
 	Sync(ctx *Ctx) error
 	// Env points the launch env at the rendered config.
 	Env(ctx *Ctx) error
@@ -81,6 +79,7 @@ type Driver interface {
 // Base is a driver with nothing to render, no env and args passed as given.
 type Base struct{}
 
+func (Base) Home(*Ctx) string                             { return "" }
 func (Base) Sync(*Ctx) error                              { return nil }
 func (Base) Env(*Ctx) error                               { return nil }
 func (Base) Args(_ *Ctx, args []string) ([]string, error) { return args, nil }

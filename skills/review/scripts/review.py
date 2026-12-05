@@ -166,7 +166,7 @@ def format_report(rep: dict) -> str:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    os.environ.setdefault("PI_CODING_AGENT_DIR", str(Path.home() / ".local/state/harness/omp/agent"))
+    os.environ.pop("PI_CODING_AGENT_DIR", None)
     if args.pr:
         scope, ref = "pr", args.pr
     elif args.branch:

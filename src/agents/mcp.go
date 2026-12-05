@@ -38,7 +38,7 @@ const (
 
 // claudeMCP returns the hosts and browser origins of the remote MCP servers Claude is set up with.
 func claudeMCP(ctx *Ctx) (hosts, origins []string) {
-	servers := claudeMCPServers(filepath.Join(ctx.State, "claude"), ctx.Cwd)
+	servers := claudeMCPServers(filepath.Join(ctx.Sys.Home, ".claude"), ctx.Sys.Home, ctx.Cwd)
 	oauth := discoverMCPOAuth(filepath.Join(ctx.State, "mcp-oauth.json"), servers, time.Now())
 	for _, s := range servers {
 		u, _ := url.Parse(s)
@@ -50,9 +50,9 @@ func claudeMCP(ctx *Ctx) (hosts, origins []string) {
 	return slices.Compact(hosts), slices.Compact(origins)
 }
 
-// claudeMCPServers lists the https URLs of the remote MCP servers in Claude's config dir and in
+// claudeMCPServers lists the https URLs of the remote MCP servers in Claude's config (~/.claude.json and its plugins) and in
 // the .mcp.json of dir or the nearest parent with one.
-func claudeMCPServers(configDir, dir string) []string {
+func claudeMCPServers(configDir, home, dir string) []string {
 	type servers struct {
 		MCPServers map[string]struct{ URL string } `json:"mcpServers"`
 	}
@@ -67,7 +67,7 @@ func claudeMCPServers(configDir, dir string) []string {
 		servers
 		Projects map[string]servers `json:"projects"`
 	}
-	if b, err := os.ReadFile(filepath.Join(configDir, ".claude.json")); err == nil && json.Unmarshal(b, &cfg) == nil {
+	if b, err := os.ReadFile(filepath.Join(home, ".claude.json")); err == nil && json.Unmarshal(b, &cfg) == nil {
 		files = append(files, cfg.servers, cfg.Projects[dir])
 	}
 	for d := dir; ; d = filepath.Dir(d) {

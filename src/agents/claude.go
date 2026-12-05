@@ -3,17 +3,17 @@ package agents
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/fsx"
 	"github.com/Quentin-M/paddock/memory"
 )
 
-// claude is Claude Code, its config dir rendered under the state dir.
+// claude is Claude Code, its config rendered into ~/.claude.
 type claude struct{ Base }
 
 func init() { Register(claude{}) }
@@ -25,9 +25,8 @@ func (claude) Spec() Spec {
 			Sandboxed: {"--dangerously-skip-permissions"},
 			Prompted:  {"--permission-mode", "auto"},
 		},
-		Home: "claude", Env: []string{"CLAUDE_CONFIG_DIR"}, Shared: claudeShared,
 		// Plugin code and the lists that point at it; plugins/data, each plugin's own state, stays writable.
-		Protected: []string{"settings.json", "settings.local.json", "CLAUDE.md", ".claude.json",
+		Protected: []string{"settings.json", "settings.local.json", "CLAUDE.md", "~/.claude.json",
 			"agents", "commands", "skills", "hooks", "output-styles", "plugins/cache", "plugins/marketplaces",
 			"plugins/store", "plugins/installed_plugins.json", "plugins/known_marketplaces.json"},
 		Hosts: []string{"api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com"},
@@ -74,8 +73,10 @@ func claudeEnv(m *config.Models) map[string]string {
 	}
 }
 
-func (claude) Sync(ctx *Ctx) error {
-	d := filepath.Join(ctx.State, "claude")
+func (claude) Home(ctx *Ctx) string { return filepath.Join(ctx.Sys.Home, ".claude") }
+
+func (c claude) Sync(ctx *Ctx) error {
+	d := c.Home(ctx)
 	m := ctx.Models
 	// herdr start/end keep the pane's session for `paddock herdr resume` after a reboot.
 	self := fsx.ShellQuote(ctx.Self())
@@ -100,7 +101,7 @@ func (claude) Sync(ctx *Ctx) error {
 		IdleCompact: true,
 		Env:         claudeEnv(m),
 	}
-	if err := writeSettings(filepath.Join(d, "settings.json"), s); err != nil {
+	if err := writeSettings(filepath.Join(d, "settings.json"), s, ctx.Self()); err != nil {
 		return err
 	}
 	if err := fsx.Write(filepath.Join(d, "CLAUDE.md"), []byte(ctx.Layers.Instructions(m, "claude"))); err != nil {
@@ -112,19 +113,14 @@ func (claude) Sync(ctx *Ctx) error {
 	if err := ctx.Layers.LinkSkills(filepath.Join(d, "skills")); err != nil {
 		return err
 	}
-	// An entry that cannot be shared yet never blocks a launch.
-	if bare := bareClaude(ctx); bare != "" {
-		if err := shareSessions(d, bare); err != nil {
-			fmt.Fprintln(os.Stderr, "paddock: claude:", err)
-		}
-	}
 	return nil
 }
 
-// writeSettings sets the launcher's top-level keys over the existing settings.json, so keys
-// claude writes itself (enabledPlugins from `claude plugin install`) survive a relaunch.
-// Launcher keys replace whole values: a deep merge would keep hooks a previous launch wrote.
-func writeSettings(path string, s claudeSettings) error {
+// writeSettings sets the launcher's keys over the existing settings.json, so keys claude and other
+// tools write (enabledPlugins, herdr's hook, autoMode) survive a relaunch. hooks keeps every group
+// that does not call self and appends paddock's; env and permissions.allow are unions with
+// paddock's values winning. Every other launcher key replaces its value whole.
+func writeSettings(path string, s claudeSettings, self string) error {
 	have, err := fsx.ReadJSON(path)
 	if err != nil {
 		return err
@@ -138,12 +134,78 @@ func writeSettings(path string, s claudeSettings) error {
 		return err
 	}
 	for _, k := range fsx.Keys(ours) {
-		fsx.Put(have, k, ours[k])
+		v := ours[k]
+		switch k {
+		case "hooks":
+			v = mergeHooks(have[k], v.(map[string]any), self)
+		case "env":
+			v = fsx.Merge(asMap(have[k]), v.(map[string]any))
+		case "permissions":
+			v = mergePermissions(asMap(have[k]), v.(map[string]any))
+		}
+		fsx.Put(have, k, v)
 	}
 	if s.APIKeyHelper == "" {
 		delete(have, "apiKeyHelper") // a gateway helper left from a previous launch would hijack auth
 	}
 	return fsx.Write(path, fsx.DumpJSON(have))
+}
+
+func asMap(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return fsx.OMap()
+}
+
+// mergeHooks keeps the existing groups none of whose hooks run self, then adds ours per event.
+func mergeHooks(have any, ours map[string]any, self string) map[string]any {
+	out := fsx.OMap()
+	prev := asMap(have)
+	add := func(event string, groups []any) {
+		cur, _ := out[event].([]any)
+		fsx.Put(out, event, append(cur, groups...))
+	}
+	for _, event := range fsx.Keys(prev) {
+		groups, _ := prev[event].([]any)
+		var kept []any
+		for _, g := range groups {
+			if !callsSelf(g, self) {
+				kept = append(kept, g)
+			}
+		}
+		if len(kept) > 0 {
+			add(event, kept)
+		}
+	}
+	for _, event := range fsx.Keys(ours) {
+		groups, _ := ours[event].([]any)
+		add(event, groups)
+	}
+	return out
+}
+
+func callsSelf(group any, self string) bool {
+	hooks, _ := asMap(group)["hooks"].([]any)
+	for _, h := range hooks {
+		if cmd, _ := asMap(h)["command"].(string); strings.Contains(cmd, self) {
+			return true
+		}
+	}
+	return false
+}
+
+// mergePermissions adds our allow rules to the existing ones, keeping every other key.
+func mergePermissions(have, ours map[string]any) map[string]any {
+	out := fsx.Merge(have, fsx.OMap())
+	allow, _ := have["allow"].([]any)
+	for _, r := range ours["allow"].([]any) {
+		if !slices.Contains(allow, r) {
+			allow = append(allow, r)
+		}
+	}
+	fsx.Put(out, "allow", allow)
+	return out
 }
 
 // claudeCleanup is how long claude keeps transcripts: its default of 30 days once the archive holds
@@ -158,7 +220,7 @@ func claudeCleanup(state string) int {
 // claudeMemory replaces the auto memory section of claude's system prompt: claude keeps writing
 // memory files on its own, and learns that every past session is searchable.
 func claudeMemory(dir string) string {
-	return "\n\nYou have a persistent memory directory at `" + dir + "`. Every agent (Claude, Codex, omp) and every " +
+	return "\n\nYou have a persistent memory directory at `" + dir + "`. Every agent (Claude, omp) and every " +
 		"worktree of this project shares it, and its MEMORY.md index is loaded into this conversation. Save, update and " +
 		"delete memories there on your own, as the Memory rule in your instructions describes: when the user asks you " +
 		"to remember something, corrects you or states a preference, and when you learn something that cost real effort.\n\n" +
@@ -170,7 +232,7 @@ func claudeMemory(dir string) string {
 }
 
 func (claude) Env(ctx *Ctx) error {
-	ctx.Env.Set("CLAUDE_CONFIG_DIR", filepath.Join(ctx.State, "claude"))
+	ctx.Env.Unset("CLAUDE_CONFIG_DIR") // an inherited one would shadow ~/.claude
 	ctx.Env.Set("CLAUDE_COWORK_MEMORY_GUIDELINES", claudeMemory(memory.Dir(ctx.State, ctx.Cwd)))
 	for _, k := range []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"} {
 		ctx.Env.Unset(k)
@@ -221,18 +283,18 @@ func (o orderedHooks) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Hook is one command hook, shared by claude settings.json and codex config.toml.
+// Hook is one command hook, in claude settings.json.
 type Hook struct {
-	Type    string `json:"type" toml:"type"`
-	Command string `json:"command" toml:"command"`
-	Timeout int    `json:"timeout" toml:"timeout"`
-	Async   bool   `json:"async,omitempty" toml:"async,omitempty"`
+	Type    string `json:"type"`
+	Command string `json:"command"`
+	Timeout int    `json:"timeout"`
+	Async   bool   `json:"async,omitempty"`
 }
 
 // HookGroup is a matcher plus its hooks.
 type HookGroup struct {
-	Matcher string `json:"matcher,omitempty" toml:"matcher,omitempty"`
-	Hooks   []Hook `json:"hooks" toml:"hooks"`
+	Matcher string `json:"matcher,omitempty"`
+	Hooks   []Hook `json:"hooks"`
 }
 
 func num(v any) float64 {

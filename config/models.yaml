@@ -55,9 +55,8 @@ roles:
   tiny: gpt-6-luna
 
 overrides:
-  codex: {default: gpt-6.1-sol}
   # omp runs on Gemini 4 Neon, with Hydrogen (the cheap one) for the read-only and small roles.
-  # Fable 5.2 thinks for slow and Opus advises; claude and codex fall back to default for slow.
+  # Fable 5.2 thinks for slow and Opus advises; claude falls back to default for slow.
   omp:
     default: gemini-4-neon
     smol: gemini-4-hydrogen

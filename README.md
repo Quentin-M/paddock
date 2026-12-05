@@ -1,23 +1,23 @@
 # paddock
 
-`paddock` starts a coding agent (Claude Code, omp, Codex, opencode) inside the sandbox of the
+`paddock` starts a coding agent (Claude Code, or omp with `--omp`) inside the sandbox of the
 project it runs in. One shared config renders into each agent's native format: a rule, skill or
 model is written once.
 
 ```
 rules/ · skills/ · AGENTS.md · config/
-+ the superproject's .agents/ and HARNESS_LAYERS
++ the same shape in ~/.paddock/ on this machine
 │
 ▼
 ╭──────────────────────╮
-│ agents/              │   render native config into $HARNESS_STATE
+│ agents/              │   render into each agent's native home
 ╰──────────┬───────────╯
            ▼
 ╭──────────────────────╮
 │ sandbox/             │   devenv + nono (macOS) or bubblewrap (Linux):
 ╰──────────┬───────────╯   the project's devenv.nix, else config/devenv.nix
            ▼
-Claude Code · omp · Codex · opencode
+Claude Code · omp
 ```
 
 On top of that every agent gets:
@@ -31,8 +31,9 @@ On top of that every agent gets:
 ```
 paddock/
 ├── AGENTS.md           persona and layer precedence
-├── rules/              always-on rules, one topic per file; communication.md
-│                       is the reply style, also sent through each agent's style slot
+├── rules/              always-on rules, one topic per file
+│                       communication.md is the reply style, also sent
+│                       through each agent's style slot
 ├── skills/             ours + pstack + STRML (vendor.sh pins)
 ├── config/             base layer config; a later layer's file replaces it
 │   ├── models.yaml     model ids, roles, the gateway
@@ -52,40 +53,38 @@ paddock/
 └── vendors/omp/        submodule: our oh-my-pi fork, branch qmachu
 ```
 
-Generated config goes to the state dir (`$HARNESS_STATE`, default `~/.local/state/harness`).
-Nothing is written into `~/.codex`, `~/.omp` or `~/.agents`; `--resume <id>` still finds the
-sessions bare omp wrote.
-
-Paddock's claude keeps its own config and shares its sessions with a bare `claude`:
+Paddock renders straight into each agent's native home. There are no shadow config dirs and no
+symlinks, so a bare `claude` or `omp` and paddock's share their sessions, plugins and history:
 
 ```
-$HARNESS_STATE/claude/
-├── settings.json  CLAUDE.md  skills/ ...   paddock's own, rendered each launch
-├── projects/      ─▶ ~/.claude/projects/   transcripts, memory
-├── file-history/  ─▶ ~/.claude/...         rewind
-├── tasks/         ─▶ ~/.claude/...         task lists
-├── paste-cache/   ─▶ ~/.claude/...         pastes
-└── sessions/      ─▶ ~/.claude/...         running sessions, for messaging
+~/.claude/          settings.json  CLAUDE.md  output-styles/  skills/
+~/.claude.json      read-only inside the sandbox
+~/.omp/agent/       config.yml  models.yml  AGENTS.md  APPEND_SYSTEM.md
+│                   skills/  extensions/
+│                   (or $XDG_DATA_HOME/omp/agent when $XDG_DATA_HOME/omp exists)
+$HARNESS_STATE/     bin/paddock  sync.stamp  sandbox/  memory/  herdr/
+                    judge/  omp/natives  mcp-oauth.json
 ```
 
-Either claude resumes, continues, rewinds and lists the other's sessions, and with
-`claude.messaging` they message each other. The first launch moves what paddock's store holds
-into `~/.claude`. A file both hold with different content keeps that entry paddock's own, and
-every launch names the file until the two agree. A sandbox writes these folders, so a sandboxed
-agent reads bare claude's transcripts and writes the memory it loads.
+`settings.json` keeps other tools' hooks, env and allow rules and replaces only paddock's own
+hooks. `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `PI_CONFIG_DIR` are not set: paddock unsets
+them. `$HARNESS_STATE` (default `~/.local/state/harness`) holds only paddock's own state; omp's
+native addon there is read-only in the sandbox.
+
+A launch re-renders only when an input changed. `sync.stamp` hashes the paddock binary, each
+layer's `AGENTS.md`, `rules/`, `skills/` and `config/`, the `managed-settings.d/*.json` files, and
+`HOME`, `XDG_DATA_HOME`, `HERDR_ENV` and the gateway env. `paddock sync` always re-renders.
 
 ## Start
 
 ```
 paddock ─┬─ (default)          Claude Code
-         ├─ --omp              omp: inline images, /goal, task agents
-         ├─ --codex            Codex
-         └─ --opencode | --oc  opencode, its own config
+         └─ --omp              omp: inline images, /goal, task agents
 ```
 
 | Flag | Where it runs | Approvals |
 |---|---|---|
-| (none) | the project's sandbox | none: claude `--dangerously-skip-permissions`, omp `--approval-mode=yolo`, codex `--dangerously-bypass-approvals-and-sandbox` |
+| (none) | the project's sandbox | none: claude `--dangerously-skip-permissions`, omp `--approval-mode=yolo` |
 | `--no-sandbox` | the host | the agent's own: claude `--permission-mode auto` |
 | `--judge` | the host | omp only: the local judge gates every command ([judge/README.md](judge/README.md)) |
 
@@ -99,7 +98,7 @@ A flag the user passes wins over the launcher's. `$HARNESS_DEFAULT` picks the ag
 │ paddock in a dir  │
 ╰─────────┬─────────╯
           ▼
-╭───────────────────╮   nearest devenv.nix at or above the dir,
+╭───────────────────╮   nearest devenv.nix from the dir up to the git root,
 │ project           │   else config/devenv.nix copied into the state dir
 ╰─────────┬─────────╯
           ▼
@@ -118,7 +117,7 @@ A flag the user passes wins over the launcher's. `$HARNESS_DEFAULT` picks the ag
 
 A project's `devenv.nix` holds its packages and its `sandbox` block: readable and writable paths,
 reachable hosts, browser origins, ports, 1Password secrets, Keychain and clipboard. `paddock`
-adds what the agents need: each agent's binary and state dir, the layers its skills link into,
+adds what the agents need: each agent's binary and state dir, the layers its skills come from,
 the gateway and login hosts, omp's keyless web search engines, and Claude's remote MCP servers
 with the OAuth hosts each advertises (read from Claude's config at launch, the discovery cached a
 day) and the local marketplaces its plugins run from. What an agent loads at startup
@@ -189,9 +188,7 @@ it runs on; on a Mac, an OrbStack NixOS machine runs the Linux side.
 
 ## Add an agent
 
-1. Add `src/agents/<name>.go`: a type with `Spec()` (flags, binary, mode flags, state dir,
-   protected files, hosts) plus `Sync`, `Env` and `Args`. Embed `agents.Base` for the steps
-   it does not need.
+1. Add `src/agents/<name>.go`: a Driver with `Spec`, `Home`, `Sync`, `Env` and `Args`.
 2. Register it from `init()`. Flags, `doctor`, `sync` and the sandbox grants pick it up.
 
 ## Add a rule
@@ -200,15 +197,16 @@ it runs on; on a Mac, an OrbStack NixOS machine runs the Linux side.
 2. Relaunch. Every agent picks it up.
 
 A correction given twice belongs in structure: `/correct` turns it into a lint, test or script.
-Machine-private rules go in a layer outside any repo: `~/.config/paddock`, always read, or a dir listed in
-`HARNESS_LAYERS`. Its `config/devenv.local.nix` adds to the default sandbox.
+Machine-private rules go in `~/.paddock/`, outside any repo, in the same shape as this checkout. A
+later layer's config file replaces the earlier one; its `config/devenv.local.nix` merges into the
+default sandbox.
 
 ## Models and memory
 
 `config/models.yaml` holds model ids, context sizes and roles. The gateway is its `gateway:`
 block, else ANTHROPIC_BASE_URL, LITELLM_URL and apiKeyHelper from Claude Code's managed
 settings. Nothing else there is read, though Claude Code still applies them itself. No gateway
-means subscription mode: each agent signs in with its own login (claude.ai, ChatGPT, omp
+means subscription mode: each agent signs in with its own login (claude.ai, omp
 `/login`). A model's `subscription` field names the provider that serves it there; a role whose
 model no login serves takes the model's `fallback` (DeepSeek → Sonnet), else `default`.
 
@@ -217,7 +215,7 @@ memory files that point into them:
 
 ```
 ╭──────────────────────╮
-│ transcripts          │   claude, codex, omp
+│ transcripts          │   claude, omp
 ╰──────────┬───────────╯
            │ each launch: paddock memory sync --prune, detached
            ▼
@@ -233,14 +231,12 @@ memory files that point into them:
 ```
 
 - Every agent gets the same `memory` MCP server and a hook that adds matching past turns to each
-  prompt. Claude's own memory instructions are replaced to point at both; codex's memories and
-  omp's memory and Sharpshooter are off.
+  prompt. Claude's own memory instructions are replaced to point at both; omp's memory and
+  Sharpshooter are off.
 - A sync deletes the disk copy of sessions idle 3 days, once the archive has held every file and
   each one matches it byte for byte.
 - `--resume <id>` and `--continue` put a pruned session back first; `paddock resume [words]`
   picks one from any agent.
-- One archive owns each session tree (`.paddock-archive` at its top): a second state dir linked
-  to the same `~/.claude/projects` never prunes it.
 - `paddock memory status` shows sizes and switches; detached syncs log to
   `$HARNESS_STATE/memory/index/sync.log`.
 
@@ -256,7 +252,7 @@ qmachu
 ~/.local/bin/omp
 ```
 
-The superproject's `tools/omp-fork.sh` drives the submodule:
+The q workspace's `tools/omp-fork.sh` drives the submodule:
 
 | Command | Does |
 |---|---|

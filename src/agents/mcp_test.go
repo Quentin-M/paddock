@@ -25,10 +25,11 @@ func writeFile(t *testing.T, path, body string) {
 // Every scope Claude reads MCP servers from, remote https servers only.
 func TestClaudeMCPServersReadsEveryScope(t *testing.T) {
 	root := t.TempDir()
-	cfg, repo := filepath.Join(root, "claude"), filepath.Join(root, "repo")
+	home := filepath.Join(root, "home")
+	cfg, repo := filepath.Join(home, ".claude"), filepath.Join(root, "repo")
 	dir := filepath.Join(repo, "sub")
 	plugin := filepath.Join(cfg, "plugins", "cache", "m", "p", "1.0.0")
-	writeFile(t, cfg+"/.claude.json", `{"mcpServers": {
+	writeFile(t, home+"/.claude.json", `{"mcpServers": {
 	  "user": {"type": "http", "url": "https://user.example.com/mcp"},
 	  "stdio": {"command": "uv", "args": ["run", "x"]},
 	  "plain": {"type": "http", "url": "http://insecure.example.com/mcp"}},
@@ -41,7 +42,7 @@ func TestClaudeMCPServersReadsEveryScope(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	got := claudeMCPServers(cfg, dir)
+	got := claudeMCPServers(cfg, home, dir)
 	want := []string{"https://local.example.com/mcp", "https://manifest.example.com/mcp", "https://plugin.example.com/mcp",
 		"https://project.example.com/mcp", "https://user.example.com/mcp"}
 	if !slices.Equal(got, want) {

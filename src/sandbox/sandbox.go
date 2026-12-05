@@ -82,7 +82,7 @@ func Locate(start string) (p Project, ok bool, err error) {
 		if exists(filepath.Join(d, "devenv.nix")) {
 			return Project{Dir: d, Start: start}, true, unquotable(d, start)
 		}
-		if filepath.Dir(d) == d {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil || filepath.Dir(d) == d {
 			return Project{Start: start}, false, nil
 		}
 	}

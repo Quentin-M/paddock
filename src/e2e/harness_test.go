@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"gopkg.in/yaml.v3"
 
 	"github.com/Quentin-M/paddock/judge/judgetest"
@@ -37,7 +36,7 @@ var models = map[string]any{
 	"models": map[string]any{"big": map[string]any{"api": "anthropic", "context": 1000000, "subscription": "anthropic"},
 		"rev": map[string]any{"context": 500000, "subscription": "openai-codex"}, "small": map[string]any{"fallback": "rev"}},
 	"roles":     map[string]any{"default": "big", "review": "rev", "fast": "small", "vision": "rev", "tiny": "small"},
-	"overrides": map[string]any{"codex": map[string]any{"default": "rev"}, "omp": map[string]any{"smol": "small"}},
+	"overrides": map[string]any{"omp": map[string]any{"smol": "small"}},
 }
 
 func TestMain(m *testing.M) {
@@ -102,7 +101,8 @@ type kv = map[string]any
 func newFixture(t *testing.T) *fixture {
 	tmp := realpath(t, t.TempDir()) // like pytest's tmp_path; harness resolves HARNESS_STATE and HARNESS_ROOT
 	root := filepath.Join(tmp, "harness")
-	h, extra := root, filepath.Join(tmp, "extra")
+	home := filepath.Join(tmp, "home")
+	h, extra := root, filepath.Join(home, ".paddock")
 	md(t, h+"/AGENTS.md", "# BASE\n", nil)
 	md(t, h+"/rules/a.md", "RULE-A\n", kv{"paths": []string{"**/*.go"}})
 	md(t, h+"/rules/communication.md", "STYLE-BODY\n", kv{"name": "i-have-adhd"})
@@ -121,13 +121,13 @@ func newFixture(t *testing.T) *fixture {
 	write(t, managed+"/00-env.json", `{"env": {"ANTHROPIC_BASE_URL": "https://gw.example"}}`)
 	write(t, managed+"/05-auth.json", `{"apiKeyHelper": "gw-key"}`)
 
-	bins, shims, home := filepath.Join(tmp, "bin"), filepath.Join(tmp, "shims"), filepath.Join(tmp, "home")
+	bins, shims := filepath.Join(tmp, "bin"), filepath.Join(tmp, "shims")
 	for _, d := range []string{bins, shims, home} {
 		must(t, os.MkdirAll(d, 0o755))
 	}
 	// A shim dir ahead of the real binaries: each name links to a paddock.sh, which FindBin skips.
 	write(t, filepath.Join(tmp, "src", "paddock.sh"), "#!/bin/sh\nexit 9\n")
-	for _, name := range []string{"omp", "claude", "codex", "opencode"} {
+	for _, name := range []string{"omp", "claude"} {
 		write(t, filepath.Join(bins, name), "#!/bin/sh\necho real\n")
 		must(t, os.Symlink(filepath.Join(tmp, "src", "paddock.sh"), filepath.Join(shims, name)))
 	}
@@ -142,13 +142,17 @@ func newFixture(t *testing.T) *fixture {
 	}
 	env := map[string]string{
 		"PATH": shims + ":" + bins + ":/usr/bin:/bin", "HOME": home, "HARNESS_ROOT": root,
-		"HARNESS_STATE": filepath.Join(tmp, "state"), "HARNESS_LAYERS": extra,
+		"HARNESS_STATE":            filepath.Join(tmp, "state"),
 		"HARNESS_MANAGED_SETTINGS": managed, "HARNESS_DRY_RUN": "1",
 	}
 	return &fixture{t: t, env: env, tmp: tmp, state: filepath.Join(tmp, "state"), root: root, home: home, managed: managed, host: true}
 }
 
 func (f *fixture) p(rel string) string { return filepath.Join(f.state, rel) }
+
+// claude and omp are paths in the agents' native homes.
+func (f *fixture) claude(rel string) string { return filepath.Join(f.home, ".claude", rel) }
+func (f *fixture) omp(rel string) string    { return filepath.Join(f.home, ".omp", "agent", rel) }
 
 func (f *fixture) run(args ...string) string { return f.runEnv(nil, args...) }
 
@@ -220,14 +224,6 @@ func readYAML(t *testing.T, path string) map[string]any {
 	t.Helper()
 	var m map[string]any
 	must(t, yaml.Unmarshal([]byte(read(t, path)), &m))
-	return m
-}
-
-func readTOML(t *testing.T, path string) map[string]any {
-	t.Helper()
-	var m map[string]any
-	_, err := toml.Decode(read(t, path), &m)
-	must(t, err)
 	return m
 }
 
@@ -345,20 +341,19 @@ func git(t *testing.T, cwd string, args ...string) {
 func TestSyncGeneratesEveryHarness(t *testing.T) {
 	f := newFixture(t)
 	f.run("sync")
-	for _, rel := range []string{"omp/agent/config.yml", "omp/agent/models.yml", "omp/agent/AGENTS.md", "omp/agent/APPEND_SYSTEM.md",
-		"claude/CLAUDE.md", "claude/settings.json", "claude/output-styles/i-have-adhd.md",
-		"codex/config.toml", "codex/AGENTS.md"} {
-		if st, err := os.Stat(f.p(rel)); err != nil || !st.Mode().IsRegular() {
-			t.Errorf("missing %s", rel)
+	for _, path := range []string{f.omp("config.yml"), f.omp("models.yml"), f.omp("AGENTS.md"), f.omp("APPEND_SYSTEM.md"),
+		f.claude("CLAUDE.md"), f.claude("settings.json"), f.claude("output-styles/i-have-adhd.md")} {
+		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+			t.Errorf("missing %s", path)
 		}
 	}
-	for _, rel := range []string{"omp/agent/agents", "claude/agents", "codex/agents"} {
-		if exists(f.p(rel)) {
-			t.Errorf("%s generated", rel)
+	for _, path := range []string{f.omp("agents"), f.claude("agents")} {
+		if exists(path) {
+			t.Errorf("%s generated", path)
 		}
 	}
-	for _, h := range []string{"omp/agent", "claude", "codex"} {
-		eq(t, names(t, f.p(h+"/skills")), []string{"only-base", "tdd", "trace"}, h+" skills")
+	for _, dir := range []string{f.omp("skills"), f.claude("skills")} {
+		eq(t, names(t, dir), []string{"only-base", "tdd", "trace"}, dir+" skills")
 	}
 }
 
@@ -386,17 +381,17 @@ func TestConcurrentSyncs(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	readJSON(t, f.p("claude/settings.json"))
-	readYAML(t, f.p("omp/agent/config.yml"))
-	for _, h := range []string{"omp/agent", "claude", "codex"} {
-		eq(t, names(t, f.p(h+"/skills")), []string{"only-base", "tdd", "trace"}, h+" skills")
+	readJSON(t, f.claude("settings.json"))
+	readYAML(t, f.omp("config.yml"))
+	for _, dir := range []string{f.omp("skills"), f.claude("skills")} {
+		eq(t, names(t, dir), []string{"only-base", "tdd", "trace"}, dir+" skills")
 	}
 }
 
 func TestInstructionOrderAndPstackSheet(t *testing.T) {
 	f := newFixture(t)
 	f.run("sync")
-	text := read(t, f.p("omp/agent/AGENTS.md"))
+	text := read(t, f.omp("AGENTS.md"))
 	inOrder(t, text, "# BASE", "# EXTRA", "RULE-A", "RULE-EXTRA", "## pstack models")
 	if strings.Contains(text, "paths:") {
 		t.Error("rule frontmatter leaked")
@@ -404,16 +399,13 @@ func TestInstructionOrderAndPstackSheet(t *testing.T) {
 	contains(t, text, "judgment and prose: gw/big", "sheet")
 	contains(t, text, "interrogate reviewers: gw/big, gw/rev", "sheet")
 	contains(t, text, "STYLE-BODY", "omp style")
-	cx := read(t, f.p("codex/AGENTS.md"))
-	contains(t, cx, "STYLE-BODY", "codex style")
-	contains(t, cx, "interrogate reviewers: rev, rev", "codex sheet")
-	eq(t, strings.TrimSpace(read(t, f.p("omp/agent/APPEND_SYSTEM.md"))), "STYLE-BODY", "APPEND_SYSTEM")
+	eq(t, strings.TrimSpace(read(t, f.omp("APPEND_SYSTEM.md"))), "STYLE-BODY", "APPEND_SYSTEM")
 }
 
 func TestLaterLayerWins(t *testing.T) {
 	f := newFixture(t)
 	f.run("sync")
-	if !strings.HasSuffix(read(t, f.p("claude/skills/trace/SKILL.md")), "extra trace\n") {
+	if !strings.HasSuffix(read(t, f.claude("skills/trace/SKILL.md")), "extra trace\n") {
 		t.Error("extra trace skill should win")
 	}
 }
@@ -421,7 +413,7 @@ func TestLaterLayerWins(t *testing.T) {
 func TestOmpRoles(t *testing.T) {
 	f := newFixture(t)
 	f.run("sync")
-	cfg := readYAML(t, f.p("omp/agent/config.yml"))
+	cfg := readYAML(t, f.omp("config.yml"))
 	roles := cfg["modelRoles"].(map[string]any)
 	eq(t, roles["review"], "gw/rev", "review")
 	eq(t, roles["slow"], "gw/big", "slow falls back to default")
@@ -434,21 +426,13 @@ func TestOmpRoles(t *testing.T) {
 func TestGatewayConfigs(t *testing.T) {
 	f := newFixture(t)
 	f.run("sync")
-	p := get(readYAML(t, f.p("omp/agent/models.yml")), "providers", "gw").(map[string]any)
+	p := get(readYAML(t, f.omp("models.yml")), "providers", "gw").(map[string]any)
 	eq(t, p["apiKey"], "!/usr/bin/env -u LITELLM_URL ANTHROPIC_BASE_URL='https://gw.example' gw-key", "apiKey")
 	eq(t, p["api"], "openai-responses", "api")
 	eq(t, p["disableStrictTools"], true, "disableStrictTools")
 	eq(t, p["baseUrl"], "https://gw.example/v1", "baseUrl")
 	hasBig(t, p)
-	cx := readTOML(t, f.p("codex/config.toml"))
-	eq(t, cx["model_provider"], "gw", "model_provider")
-	eq(t, cx["model"], "rev", "codex model")
-	eq(t, cx["model_reasoning_effort"], "high", "effort")
-	eq(t, get(cx, "model_providers", "gw", "auth", "command"), "gw-key", "codex auth")
-	eq(t, get(cx, "model_providers", "gw", "wire_api"), "responses", "wire_api")
-	eq(t, get(cx, "model_providers", "gw", "base_url"), "https://gw.example/v1", "codex base_url")
-	eq(t, get(cx, "mcp_servers", "memory", "command"), f.p("bin/paddock"), "codex memory server")
-	cl := readJSON(t, f.p("claude/settings.json"))
+	cl := readJSON(t, f.claude("settings.json"))
 	eq(t, cl["model"], "big[1m]", "claude model")
 	eq(t, cl["apiKeyHelper"], "gw-key", "apiKeyHelper")
 	eq(t, cl["outputStyle"], "i-have-adhd", "outputStyle")
@@ -469,28 +453,22 @@ func TestSubscriptionWithoutGateway(t *testing.T) {
 	must(t, os.MkdirAll(f.managed, 0o755))
 	f.run("sync")
 
-	eq(t, fmt.Sprint(get(readYAML(t, f.p("omp/agent/models.yml")), "providers")), "map[]", "omp providers")
-	roles := get(readYAML(t, f.p("omp/agent/config.yml")), "modelRoles").(map[string]any)
+	eq(t, fmt.Sprint(get(readYAML(t, f.omp("models.yml")), "providers")), "map[]", "omp providers")
+	roles := get(readYAML(t, f.omp("config.yml")), "modelRoles").(map[string]any)
 	eq(t, roles["default"], "anthropic/big", "omp default")
 	eq(t, roles["review"], "openai-codex/rev", "omp review")
 	eq(t, roles["fast"], "openai-codex/rev", "omp fast: small falls back to rev")
 	eq(t, roles["smol"], "openai-codex/rev", "omp smol: small falls back to rev")
 
-	cl := readJSON(t, f.p("claude/settings.json"))
+	cl := readJSON(t, f.claude("settings.json"))
 	if _, ok := cl["apiKeyHelper"]; ok {
 		t.Errorf("apiKeyHelper left from the gateway launch: %v", cl["apiKeyHelper"])
 	}
 	eq(t, cl["model"], "big[1m]", "claude model")
 	eq(t, get(cl, "env", "CLAUDE_CODE_SUBAGENT_MODEL"), "big", "claude subagents: no claude login serves rev")
 
-	cx := readTOML(t, f.p("codex/config.toml"))
-	eq(t, cx["model"], "rev", "codex model")
-	if _, ok := cx["model_provider"]; ok {
-		t.Errorf("codex model_provider = %v", cx["model_provider"])
-	}
-
 	shell := map[string]string{"ANTHROPIC_BASE_URL": "https://old.example", "LITELLM_URL": "https://old-mint.example"}
-	for _, h := range []string{"--claude", "--omp", "--codex"} {
+	for _, h := range []string{"--claude", "--omp"} {
 		out := f.launchEnv(shell, h)
 		for _, k := range []string{"ANTHROPIC_BASE_URL", "LITELLM_URL"} {
 			eq(t, envVal(out, k), "<nil>", h+" "+k)
@@ -509,15 +487,14 @@ func TestPersonalGatewayWithoutKeyHelper(t *testing.T) {
 	must(t, os.MkdirAll(f.managed, 0o755))
 	withGateway(t, f, kv{"url": "https://home.example/"})
 	f.run("sync")
-	p := get(readYAML(t, f.p("omp/agent/models.yml")), "providers", "gw").(map[string]any)
+	p := get(readYAML(t, f.omp("models.yml")), "providers", "gw").(map[string]any)
 	eq(t, p["apiKey"], "not-required", "omp apiKey")
 	eq(t, p["baseUrl"], "https://home.example/v1", "omp baseUrl")
-	eq(t, get(readYAML(t, f.p("omp/agent/config.yml")), "modelRoles", "fast"), "gw/small", "gateway serves every model")
-	if _, ok := readJSON(t, f.p("claude/settings.json"))["apiKeyHelper"]; ok {
+	eq(t, get(readYAML(t, f.omp("config.yml")), "modelRoles", "fast"), "gw/small", "gateway serves every model")
+	if _, ok := readJSON(t, f.claude("settings.json"))["apiKeyHelper"]; ok {
 		t.Error("apiKeyHelper set without a helper")
 	}
 	eq(t, envVal(f.launch("--claude"), "ANTHROPIC_BASE_URL"), "https://home.example", "claude gateway")
-	eq(t, get(readTOML(t, f.p("codex/config.toml")), "model_providers", "gw", "base_url"), "https://home.example/v1", "codex base_url")
 	doc := f.run("doctor")
 	contains(t, doc, "https://home.example ("+f.root+"/config/models.yaml)", "doctor gateway")
 	contains(t, doc, "key cmd        none", "doctor key")
@@ -552,25 +529,19 @@ func TestOmpEnvAndModelFlag(t *testing.T) {
 	f := newFixture(t)
 	out := f.launchEnv(map[string]string{"HERDR_ENV": "1"}, "--omp", "--model", "review", "hello")
 	eq(t, out.Argv, []string{filepath.Join(f.tmp, "bin/omp"), "--model", "gw/rev", "hello"}, "argv")
-	eq(t, envVal(out, "PI_CODING_AGENT_DIR"), f.p("omp/agent"), "PI_CODING_AGENT_DIR")
-	eq(t, realpath(t, filepath.Join(f.home, envVal(out, "PI_CONFIG_DIR"))), realpath(t, f.p("omp")), "PI_CONFIG_DIR")
 	eq(t, envVal(out, "PI_FORCE_IMAGE_PROTOCOL"), "kitty", "image protocol")
-	eq(t, f.launch("--codex", "exec", "x").Argv[1:], []string{"exec", "x"}, "codex argv")
-	eq(t, envVal(f.launch("--codex"), "CODEX_HOME"), f.p("codex"), "CODEX_HOME")
 }
 
 // The key helper picks its gateway from ANTHROPIC_BASE_URL and LITELLM_URL. Claude Code passes
-// managed env to it; omp and codex don't, so a key from the wrong gateway would 401. The shell's
+// managed env to it; omp doesn't, so a key from the wrong gateway would 401. The shell's
 // own pair never wins: the gateway is models.yaml's or managed settings'.
 func TestKeyHelperGetsTheGatewayEnv(t *testing.T) {
 	f := newFixture(t)
 	write(t, f.managed+"/90-canary.json", `{"env": {"ANTHROPIC_BASE_URL": "https://gw2.example", "LITELLM_URL": "https://mint.example"}}`)
-	for _, h := range []string{"--omp", "--codex"} {
-		out := f.launch(h)
-		eq(t, envVal(out, "ANTHROPIC_BASE_URL"), "https://gw2.example", h+" ANTHROPIC_BASE_URL")
-		eq(t, envVal(out, "LITELLM_URL"), "https://mint.example", h+" LITELLM_URL")
-	}
-	out := f.launchEnv(map[string]string{"ANTHROPIC_BASE_URL": "https://mine.example", "LITELLM_URL": "https://mine-mint.example"}, "--omp")
+	out := f.launch("--omp")
+	eq(t, envVal(out, "ANTHROPIC_BASE_URL"), "https://gw2.example", "ANTHROPIC_BASE_URL")
+	eq(t, envVal(out, "LITELLM_URL"), "https://mint.example", "LITELLM_URL")
+	out = f.launchEnv(map[string]string{"ANTHROPIC_BASE_URL": "https://mine.example", "LITELLM_URL": "https://mine-mint.example"}, "--omp")
 	eq(t, envVal(out, "ANTHROPIC_BASE_URL"), "https://gw2.example", "managed base beats the shell's")
 	eq(t, envVal(out, "LITELLM_URL"), "https://mint.example", "managed mint beats the shell's")
 	eq(t, envVal(out, "HARNESS_KEY_ENV"), "<nil>", "no tag")
@@ -578,7 +549,7 @@ func TestKeyHelperGetsTheGatewayEnv(t *testing.T) {
 
 func TestBinaryResolutionSkipsHarnessShims(t *testing.T) {
 	f := newFixture(t)
-	for _, h := range []string{"omp", "claude", "codex"} {
+	for _, h := range []string{"omp", "claude"} {
 		eq(t, f.launch("--" + h).Argv[0], filepath.Join(f.tmp, "bin", h), h)
 	}
 }
@@ -590,8 +561,8 @@ func TestModelsGatewayOverridesManagedSettings(t *testing.T) {
 	eq(t, envVal(out, "ANTHROPIC_BASE_URL"), "https://mine.example", "models.yaml base wins")
 	eq(t, envVal(out, "LITELLM_URL"), "https://my-mint.example", "models.yaml mint")
 	f.run("sync")
-	eq(t, readJSON(t, f.p("claude/settings.json"))["apiKeyHelper"], "my-key", "models.yaml key cmd")
-	eq(t, get(readYAML(t, f.p("omp/agent/models.yml")), "providers", "gw", "baseUrl"), "https://mine.example/v1", "omp base")
+	eq(t, readJSON(t, f.claude("settings.json"))["apiKeyHelper"], "my-key", "models.yaml key cmd")
+	eq(t, get(readYAML(t, f.omp("models.yml")), "providers", "gw", "baseUrl"), "https://mine.example/v1", "omp base")
 	contains(t, f.run("doctor"), "key cmd        my-key", "doctor key")
 }
 
@@ -602,20 +573,27 @@ func TestDoctorShowsManagedSources(t *testing.T) {
 	contains(t, doc, "key cmd        gw-key", "key")
 }
 
-func TestNothingWrittenOutsideState(t *testing.T) {
+// Launching renders into the agents' native homes and nothing else: the home holds only those
+// dirs and the machine's own ~/.paddock, which is read, never written.
+func TestNothingWrittenOutsideNativeHomes(t *testing.T) {
 	f := newFixture(t)
-	snap := func() []string {
+	snap := func(dir string) []string {
 		var out []string
-		filepath.WalkDir(f.home, func(p string, _ fs.DirEntry, _ error) error { out = append(out, p); return nil })
+		filepath.WalkDir(dir, func(p string, _ fs.DirEntry, _ error) error { out = append(out, p); return nil })
 		return out
 	}
-	before := snap()
+	layer := snap(filepath.Join(f.home, ".paddock"))
 	f.run("sync")
-	for _, h := range []string{"omp", "claude", "codex"} {
+	for _, h := range []string{"omp", "claude"} {
 		f.launchEnv(map[string]string{"HERDR_ENV": "1"}, "--"+h)
 	}
 	f.run("doctor")
-	eq(t, snap(), before, "home untouched")
+	for _, name := range names(t, f.home) {
+		if !slices.Contains([]string{".claude", ".claude.json", ".omp", ".paddock"}, name) {
+			t.Errorf("stray %s in home", name)
+		}
+	}
+	eq(t, snap(filepath.Join(f.home, ".paddock")), layer, "~/.paddock untouched")
 	var files []string
 	filepath.WalkDir(f.root, func(p string, d fs.DirEntry, _ error) error {
 		if d != nil && d.Type().IsRegular() {
@@ -632,14 +610,14 @@ func TestNothingWrittenOutsideState(t *testing.T) {
 
 func TestStandaloneWithTheRepoCatalog(t *testing.T) {
 	f := newFixture(t)
-	delete(f.env, "HARNESS_LAYERS")
+	must(t, os.RemoveAll(f.home+"/.paddock"))
 	write(t, f.root+"/config/models.yaml", read(t, filepath.Join(code, "config", "models.yaml")))
 	f.run("sync")
-	eq(t, names(t, f.p("claude/skills")), []string{"only-base", "tdd", "trace"}, "skills")
-	if !strings.HasSuffix(read(t, f.p("claude/skills/trace/SKILL.md")), "harness trace\n") {
+	eq(t, names(t, f.claude("skills")), []string{"only-base", "tdd", "trace"}, "skills")
+	if !strings.HasSuffix(read(t, f.claude("skills/trace/SKILL.md")), "harness trace\n") {
 		t.Error("harness trace should be used")
 	}
-	text := read(t, f.p("claude/CLAUDE.md"))
+	text := read(t, f.claude("CLAUDE.md"))
 	contains(t, text, "# BASE", "base")
 	if strings.Contains(text, "# EXTRA") {
 		t.Error("extra layer leaked")
@@ -653,38 +631,33 @@ func TestStandaloneWithTheRepoCatalog(t *testing.T) {
 		id, _ := get(catalog, "roles", "default").(string)
 		return id
 	}
-	claude, _ := readJSON(t, f.p("claude/settings.json"))["model"].(string)
+	claude, _ := readJSON(t, f.claude("settings.json"))["model"].(string)
 	eq(t, strings.TrimSuffix(claude, "[1m]"), def("claude"), "claude model")
-	eq(t, readTOML(t, f.p("codex/config.toml"))["model"], def("codex"), "codex model")
-	omp, _ := get(readYAML(t, f.p("omp/agent/config.yml")), "modelRoles", "default").(string)
+	omp, _ := get(readYAML(t, f.omp("config.yml")), "modelRoles", "default").(string)
 	if provider, id, ok := strings.Cut(omp, "/"); !ok || provider == "" || id != def("omp") {
 		t.Errorf("omp default: got %q, want <provider>/%s", omp, def("omp"))
 	}
 }
 
-func TestSuperprojectLayer(t *testing.T) {
+// ~/.paddock layers over the checkout: its instructions and skills come after the root's, and its
+// config file replaces the root's.
+func TestHomeLayerOverlaysRoot(t *testing.T) {
 	f := newFixture(t)
-	sup, root := f.tmp, f.root
-	git(t, root, "init", "-q")
-	git(t, root, "commit", "-q", "--allow-empty", "-m", "x")
-	git(t, sup, "init", "-q")
-	git(t, sup, "add", "harness")
-	agents := filepath.Join(sup, ".agents")
-	md(t, agents+"/AGENTS.md", "# SUPER\n", nil)
-	md(t, agents+"/rules/s.md", "RULE-SUPER\n", nil)
-	md(t, agents+"/skills/x/SKILL.md", "super x\n", kv{"name": "x"})
+	write(t, f.home+"/.paddock/config/omp.yml", "personality: terse\n")
+	md(t, f.home+"/.paddock/skills/x/SKILL.md", "home x\n", kv{"name": "x"})
 	f.run("sync")
-	if !strings.HasSuffix(read(t, f.p("claude/skills/x/SKILL.md")), "super x\n") {
-		t.Error("super skill missing")
+	if !strings.HasSuffix(read(t, f.claude("skills/x/SKILL.md")), "home x\n") {
+		t.Error("home skill missing")
 	}
-	inOrder(t, read(t, f.p("claude/CLAUDE.md")), "# BASE", "# SUPER", "# EXTRA", "RULE-A", "RULE-SUPER", "RULE-EXTRA")
+	inOrder(t, read(t, f.claude("CLAUDE.md")), "# BASE", "# EXTRA", "RULE-A", "RULE-EXTRA")
+	eq(t, readYAML(t, f.omp("config.yml"))["personality"], "terse", "home omp.yml replaces the root's")
 }
 
 func TestEveryAgentReachesTheSameMemory(t *testing.T) {
 	f := newFixture(t)
 	f.run("sync")
 	self := "'" + f.p("bin/paddock") + "'"
-	cl := readJSON(t, f.p("claude/settings.json"))
+	cl := readJSON(t, f.claude("settings.json"))
 	eq(t, cl["autoMemoryEnabled"], true, "claude writes memory files")
 	eq(t, cl["autoDreamEnabled"], false, "claude's own dream off")
 	eq(t, get(cl, "hooks", "UserPromptSubmit", 0, "hooks", 0, "command"), self+" memory recall", "claude recall hook")
@@ -692,66 +665,17 @@ func TestEveryAgentReachesTheSameMemory(t *testing.T) {
 	if get(cl, "hooks", "Stop") != nil {
 		t.Error("claude Stop hook registered")
 	}
-	cx := readTOML(t, f.p("codex/config.toml"))
-	eq(t, get(cx, "hooks", "SessionStart", 0, "hooks", 0, "command"), self+" memory context", "codex opening hook")
-	eq(t, get(cx, "hooks", "UserPromptSubmit", 0, "hooks", 0, "command"), self+" memory recall", "codex recall hook")
-	for _, ev := range []string{"session_start", "user_prompt_submit"} {
-		key := f.p("codex/config.toml") + ":" + ev + ":0:0"
-		if h, _ := get(cx, "hooks", "state", key, "trusted_hash").(string); len(h) != len("sha256:")+64 {
-			t.Errorf("codex %s hook untrusted: %v", ev, get(cx, "hooks", "state"))
-		}
-	}
-	eq(t, get(cx, "features", "memories"), false, "codex memories off")
-	eq(t, get(cx, "mcp_servers", "memory", "omit_tools_from"), []any{"deferred"}, "codex memory tools never deferred")
-	eq(t, get(cx, "mcp_servers", "memory", "env", "HARNESS_STATE"), f.state, "codex scrubs MCP env: the state dir is given")
-	cfg := readYAML(t, f.p("omp/agent/config.yml"))
+	cfg := readYAML(t, f.omp("config.yml"))
 	eq(t, cfg["memory"], map[string]any{"backend": "off"}, "omp memory")
 	eq(t, get(cfg, "sharpshooter", "enabled"), false, "omp sharpshooter")
-	eq(t, get(readJSON(t, f.p("omp/agent/mcp.json")), "mcpServers", "memory", "command"), f.p("bin/paddock"), "omp memory server")
-	contains(t, read(t, f.p("omp/agent/extensions/paddock-memory.ts")), `"before_agent_start"`, "omp recall extension")
-}
-
-func TestCodexHookTrustSurvivesRegeneration(t *testing.T) {
-	f := newFixture(t)
-	f.run("sync")
-	cfg := f.p("codex/config.toml")
-	write(t, cfg, read(t, cfg)+"\n[hooks.state.\"x:session_start:0:0\"]\ntrusted_hash = \"sha256:abc\"\n")
-	f.run("sync")
-	cx := readTOML(t, cfg)
-	eq(t, get(cx, "hooks", "state", "x:session_start:0:0", "trusted_hash"), "sha256:abc", "trust kept")
-}
-
-func TestOpencodeRunsVanilla(t *testing.T) {
-	f := newFixture(t)
-	for _, flag := range []string{"--opencode", "--oc"} {
-		eq(t, f.launch(flag, "run", "x").Argv, []string{filepath.Join(f.tmp, "bin/opencode"), "run", "x"}, flag)
-	}
-	if exists(f.p("opencode")) {
-		t.Error("opencode state written")
-	}
-}
-
-// ── new features ─────────────────────────────────────────────────────────────
-
-func TestOpencodeVanillaIgnoresModelAndConfig(t *testing.T) {
-	f := newFixture(t)
-	for _, flag := range []string{"--opencode", "--oc"} {
-		out := f.launch(flag, "--model", "review", "--", "run", "--model", "x")
-		eq(t, out.Argv, []string{filepath.Join(f.tmp, "bin/opencode"), "run", "--model", "x"}, flag+" argv")
-		for _, k := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"} {
-			eq(t, out.Env[k], (*string)(nil), flag+" "+k)
-		}
-	}
-	if exists(f.state) && len(names(t, f.state)) > 0 {
-		t.Errorf("opencode wrote state: %v", names(t, f.state))
-	}
+	eq(t, get(readJSON(t, f.omp("mcp.json")), "mcpServers", "memory", "command"), f.p("bin/paddock"), "omp memory server")
+	contains(t, read(t, f.omp("extensions/paddock-memory.ts")), `"before_agent_start"`, "omp recall extension")
 }
 
 func TestHarnessDefaultPicksHarness(t *testing.T) {
 	f := newFixture(t)
 	out := f.launchEnv(map[string]string{"HARNESS_DEFAULT": "omp"}, "hello")
 	eq(t, out.Argv, []string{filepath.Join(f.tmp, "bin/omp"), "hello"}, "argv")
-	eq(t, envVal(out, "PI_CODING_AGENT_DIR"), f.p("omp/agent"), "omp env")
 	eq(t, f.launchEnv(map[string]string{"HARNESS_DEFAULT": "omp"}, "--claude").Argv[0], filepath.Join(f.tmp, "bin/claude"), "flag wins")
 }
 
@@ -794,8 +718,8 @@ func memoryFixture(t *testing.T) (*fixture, string, string) {
 			"timestamp": time.Now().Add(-time.Hour).Format(time.RFC3339Nano), "message": map[string]any{"role": role, "content": content}})
 		lines = append(lines, string(rec))
 	}
-	rel := "claude/projects/" + claudeKey(proj) + "/0b1c2d3e-0000-4000-8000-00000000000a.jsonl"
-	write(t, f.p(rel), strings.Join(lines, "\n")+"\n")
+	rel := f.claude("projects/" + claudeKey(proj) + "/0b1c2d3e-0000-4000-8000-00000000000a.jsonl")
+	write(t, rel, strings.Join(lines, "\n")+"\n")
 	return f, proj, rel
 }
 
@@ -813,18 +737,18 @@ func TestLaunchesSpawnOneMemorySyncAndDoNotWait(t *testing.T) {
 	f, _, _ := memoryFixture(t)
 	real := map[string]string{"HARNESS_DRY_RUN": "0"}
 	start := time.Now()
-	for _, h := range []string{"--claude", "--codex", "--omp"} {
+	for _, h := range []string{"--claude", "--omp"} {
 		eq(t, strings.TrimSpace(f.runEnv(real, "--no-sandbox", h)), "real", h+" execs")
 	}
 	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("three launches took %s", d)
+		t.Errorf("two launches took %s", d)
 	}
 	if !waitFor(func() bool { return strings.Contains(read(t, f.p("memory/index/sync.log")), "index: ") }) {
 		t.Fatalf("sync never indexed: %s", read(t, f.p("memory/index/sync.log")))
 	}
 	log := read(t, f.p("memory/index/sync.log"))
 	if n := strings.Count(log, "archive: "); n != 1 {
-		t.Errorf("%d syncs across three launches, want one:\n%s", n, log)
+		t.Errorf("%d syncs across two launches, want one:\n%s", n, log)
 	}
 	contains(t, log, "archive: 1 files of 1 sessions", "the transcript archived")
 	contains(t, log, "prune: pruned 0 files", "nothing idle pruned")
@@ -906,17 +830,17 @@ func TestMemoryHooksAndToolsThroughTheBinary(t *testing.T) {
 func TestIdleSessionIsPrunedAndResumeBringsItBack(t *testing.T) {
 	f, proj, rel := memoryFixture(t)
 	old := time.Now().Add(-80 * time.Hour)
-	must(t, os.Chtimes(f.p(rel), old, old))
+	must(t, os.Chtimes(rel, old, old))
 	out, stderr, err := f.memory(f.tmp, "", "sync", "--prune", "--dry-run")
 	must(t, err)
 	contains(t, out, "would prune 1 files of 1 sessions", "dry run "+stderr)
-	if !exists(f.p(rel)) {
+	if !exists(rel) {
 		t.Fatal("a dry run pruned")
 	}
 	out, _, err = f.memory(f.tmp, "", "sync", "--prune")
 	must(t, err)
 	contains(t, out, "prune: pruned 1 files of 1 sessions", "prune")
-	if exists(f.p(rel)) {
+	if exists(rel) {
 		t.Fatal("the idle transcript is still on disk")
 	}
 	// Still searchable once off disk.
@@ -926,10 +850,10 @@ func TestIdleSessionIsPrunedAndResumeBringsItBack(t *testing.T) {
 
 	got := f.runEnv(map[string]string{"HARNESS_DRY_RUN": "0"}, "--no-sandbox", "--claude", "--resume", "0b1c2d3e-0000-4000-8000-00000000000a")
 	eq(t, strings.TrimSpace(got), "real", "claude resumes")
-	if !exists(f.p(rel)) {
+	if !exists(rel) {
 		t.Fatal("resume did not restore the transcript")
 	}
-	contains(t, read(t, f.p(rel)), "always use make up", "restored bytes")
+	contains(t, read(t, rel), "always use make up", "restored bytes")
 }
 
 func TestMemoryCLIWithoutRoot(t *testing.T) {
@@ -937,7 +861,7 @@ func TestMemoryCLIWithoutRoot(t *testing.T) {
 	proj := filepath.Join(f.tmp, "proj")
 	must(t, os.MkdirAll(filepath.Join(proj, "sub"), 0o755))
 	git(t, proj, "init", "-q")
-	memdir := f.p("claude/projects/" + claudeKey(proj) + "/memory")
+	memdir := f.claude("projects/" + claudeKey(proj) + "/memory")
 	run := func(dir, stdin string, args ...string) (string, string, error) {
 		cmd := exec.Command(harnessBin, args...)
 		cmd.Dir, cmd.Env = dir, []string{"HOME=" + f.home, "HARNESS_STATE=" + f.state, "PATH=/usr/bin:/bin"}
@@ -1025,7 +949,6 @@ func TestJudgeIsRejectedWhereItCannotRun(t *testing.T) {
 		want string
 	}{
 		{[]string{"--claude", "--judge", "hi"}, "claude cannot load the judge"},
-		{[]string{"--codex", "--judge", "hi"}, "codex cannot load the judge"},
 		{[]string{"--omp", "--judge", "--no-sandbox", "hi"}, "drop --no-sandbox"},
 	} {
 		cmd := exec.Command(harnessBin, c.args...)
@@ -1080,8 +1003,6 @@ func TestSandboxedByDefaultInTheDefaultProject(t *testing.T) {
 	for agent, flags := range map[string][]string{
 		"--claude": {"--dangerously-skip-permissions"},
 		"--omp":    {"--approval-mode=yolo"},
-		"--codex":  {"--dangerously-bypass-approvals-and-sandbox"},
-		"--oc":     nil,
 	} {
 		out := f.launch(agent, "hi")
 		if want := realpath(t, f.p("sandbox/default")); out.Sandbox == nil || *out.Sandbox != want {
@@ -1135,23 +1056,4 @@ func TestInsideASandboxTheAgentStartsInPlace(t *testing.T) {
 	// a plain devenv shell is the host: the agent keeps its approvals
 	out = f.launchEnv(map[string]string{"SBX_SESSION": "abc"}, "--claude", "hi")
 	eq(t, out.Argv[1:], []string{"--permission-mode", "auto", "hi"}, "plain session argv")
-}
-
-// A session bare claude wrote in ~/.claude resumes under paddock, and one paddock's claude wrote
-// resumes under bare claude: paddock's store links its session entries to ~/.claude's.
-func TestClaudeSessionsResumeEitherWay(t *testing.T) {
-	f := newFixture(t)
-	const bareID, paddockID = "11111111-2222-4333-8444-555555555555", "66666666-7777-4888-9999-aaaaaaaaaaaa"
-	bare := filepath.Join(f.home, ".claude")
-	write(t, bare+"/projects/-w-api/"+bareID+".jsonl", `{"type":"user","bare":true}`+"\n")
-	write(t, f.p("claude/projects/-w-q/"+paddockID+".jsonl"), `{"type":"user","paddock":true}`+"\n")
-	f.run("sync")
-	for _, rel := range []string{"projects/-w-api/" + bareID + ".jsonl", "projects/-w-q/" + paddockID + ".jsonl"} {
-		if b, p := read(t, filepath.Join(bare, rel)), read(t, f.p("claude/"+rel)); b == "" || b != p {
-			t.Errorf("%s: bare %q, paddock %q", rel, b, p)
-		}
-	}
-	if dst, _ := os.Readlink(f.p("claude/projects")); dst != filepath.Join(bare, "projects") {
-		t.Errorf("paddock's projects lead to %q", dst)
-	}
 }

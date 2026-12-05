@@ -24,7 +24,7 @@ Report each hit as `file:line - what - why it leaks`. No hits: say `clean` and n
 | Local-only network detail | private and CGNAT IPs, internal hostnames and domains, tailnet names, ports of personal services |
 | Personal detail | home paths (`/Users/<name>`, `/home/<name>`), usernames, emails, machine names, phone numbers |
 | Employer or customer detail | internal repo, ticket, channel or customer names, data samples |
-| Wrong place | machine-specific values in tracked files; they belong in a layer outside the repo (`HARNESS_LAYERS`) |
+| Wrong place | machine-specific values in tracked files; they belong in a layer outside the repo (`~/.paddock`) |
 | Commit messages and metadata | the same classes, plus author email |
 
 ## Judge, do not pattern-match

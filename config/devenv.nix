@@ -1,12 +1,9 @@
 # Paddock's default sandbox. paddock uses the first devenv.nix it finds, whole; it replaces this file:
-#   1. devenv.nix in the launch dir or a parent         the project's own
-#   2. $HARNESS_LAYERS dirs, last first: config/devenv.nix
-#   3. $XDG_CONFIG_HOME/paddock/config/devenv.nix       this machine's layer (~/.config/paddock), in no repo
-#   4. <superproject>/.agents/config/devenv.nix         the repo holding paddock as a submodule
-#   5. <paddock>/config/devenv.nix                      this file, read from the checkout at launch
+#   1. devenv.nix in the launch dir or a parent, up to the git root   the project's own
+#   2. <paddock>/config/devenv.nix                                    this file, read at launch
 #
-# To add to it instead, without a project's own: the first config/devenv.local.nix in layers 2-4 is
-# merged on top. Lists append, so it holds only the extras, e.g.
+# To add to it instead, without a project's own: ~/.paddock/config/devenv.local.nix is merged on
+# top. Lists append, so it holds only the extras, e.g.
 #   { pkgs, ... }: { packages = [ pkgs.uv ]; sandbox.network.allow = [ "mcp.corp.example" ]; }
 # A single value set in both files conflicts; lib.mkForce in devenv.local.nix wins.
 #
