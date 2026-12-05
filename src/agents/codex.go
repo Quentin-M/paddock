@@ -123,6 +123,9 @@ func (codex) Sync(ctx *Ctx) error {
 
 func (codex) Env(ctx *Ctx) error {
 	ctx.Env.Set("CODEX_HOME", filepath.Join(ctx.State, "codex"))
+	if m := ctx.Models.RoleModel("codex", "default"); m != "" {
+		ctx.Env.Set("REVIEW_AUTHOR_MODEL", m)
+	}
 	return herdrInstall(ctx, "codex", "codex/herdr-agent-state.sh")
 }
 

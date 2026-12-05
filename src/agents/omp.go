@@ -245,6 +245,9 @@ func (omp) Env(ctx *Ctx) error {
 	}
 	ctx.Env.Set("PI_CONFIG_DIR", rel)
 	ctx.Env.Set("PI_NATIVES_DIR", ompNatives(ctx.State))
+	if m := ctx.Models.RoleModel("omp", "default"); m != "" {
+		ctx.Env.Set("REVIEW_AUTHOR_MODEL", m)
+	}
 	if ctx.Env["HERDR_ENV"] == "1" || ctx.Env["TERM_PROGRAM"] == "herdr" {
 		ctx.Env.SetDefault("PI_FORCE_IMAGE_PROTOCOL", "kitty")
 	}

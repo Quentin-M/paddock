@@ -72,7 +72,9 @@ func Prepare(ctx *Ctx, d Driver, l Launch) (Plan, error) {
 	}
 	argv := []string{bin}
 	if l.Model != "" && sp.ModelFlag != "" {
-		argv = append(argv, sp.ModelFlag, ctx.Models.ResolveFlag(sp.Name, l.Model))
+		resolved := ctx.Models.ResolveFlag(sp.Name, l.Model)
+		argv = append(argv, sp.ModelFlag, resolved)
+		ctx.Env.Set("REVIEW_AUTHOR_MODEL", resolved)
 	}
 	mode := sp.Modes[l.Mode]
 	if l.Mode == Judged {
@@ -120,7 +122,7 @@ func Grants(ctx *Ctx) sandbox.Grants {
 		Read:  append(slices.Clone(ctx.Layers.Dirs), ctx.Self(), filepath.Join(ctx.State, "memory")),
 		Write: []string{memory.IndexDir(ctx.State)},
 		Hosts: ctx.Models.Gateway.Hosts(),
-		Env:   append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_LAYERS", "HARNESS_DEFAULT"}, config.GatewayVars...),
+		Env:   append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_LAYERS", "HARNESS_DEFAULT", "REVIEW_AUTHOR_MODEL"}, config.GatewayVars...),
 	}
 	for _, d := range drivers {
 		sp := d.Spec()

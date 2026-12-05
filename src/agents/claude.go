@@ -175,6 +175,11 @@ func (claude) Env(ctx *Ctx) error {
 	for _, k := range []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"} {
 		ctx.Env.Unset(k)
 	}
+	if m := ClaudeModel(ctx.Models); m != "" {
+		ctx.Env.Set("REVIEW_AUTHOR_MODEL", m)
+	} else {
+		ctx.Env.Unset("REVIEW_AUTHOR_MODEL")
+	}
 	return nil
 }
 
