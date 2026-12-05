@@ -170,6 +170,9 @@ func TestClaudeEnv(t *testing.T) {
 					t.Errorf("%s not unset", k)
 				}
 			}
+			if got, want := ctx.Env["REVIEW_AUTHOR_MODEL"], ClaudeModel(m); got != want {
+				t.Errorf("REVIEW_AUTHOR_MODEL = %q, want %q", got, want)
+			}
 		})
 	}
 }

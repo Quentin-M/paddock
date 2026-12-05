@@ -356,6 +356,9 @@ func TestOmpEnv(t *testing.T) {
 	if ctx.Env["PI_CODING_AGENT_DIR"] != filepath.Join(ctx.State, "omp", "agent") {
 		t.Errorf("PI_CODING_AGENT_DIR = %s", ctx.Env["PI_CODING_AGENT_DIR"])
 	}
+	if got, want := ctx.Env["REVIEW_AUTHOR_MODEL"], ctx.Models.RoleModel("omp", "default"); got != want {
+		t.Errorf("REVIEW_AUTHOR_MODEL = %q, want %q", got, want)
+	}
 	rel := ctx.Env["PI_CONFIG_DIR"]
 	if filepath.IsAbs(rel) || filepath.Join(ctx.Sys.Home, rel) != filepath.Join(ctx.State, "omp") {
 		t.Errorf("PI_CONFIG_DIR = %s", rel)

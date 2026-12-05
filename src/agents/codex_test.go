@@ -116,6 +116,9 @@ func TestCodexEnvArgv(t *testing.T) {
 	if got := ctx.Env["CODEX_HOME"]; got != filepath.Join(ctx.State, "codex") {
 		t.Errorf("CODEX_HOME = %q", got)
 	}
+	if got, want := ctx.Env["REVIEW_AUTHOR_MODEL"], ctx.Models.RoleModel("codex", "default"); got != want {
+		t.Errorf("REVIEW_AUTHOR_MODEL = %q, want %q", got, want)
+	}
 	if got, want := run(Launch{Model: "review", Mode: Prompted}), []string{bin, "--model", "rev"}; !slices.Equal(got, want) {
 		t.Errorf("argv = %v, want %v", got, want)
 	}
