@@ -7,7 +7,7 @@ composer:
   shape: field
   tokenRate: true
 display:
-  toolActivity: concise # one row per tool call; Ctrl+O opens the card
+  toolActivity: grouped # back-to-back tool calls fold into one row; Ctrl+O opens the cards
   cacheMissMarker: true
   showTokenUsage: true
   showTurnTime: true
