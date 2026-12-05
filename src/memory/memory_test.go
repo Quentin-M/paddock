@@ -110,8 +110,10 @@ func TestKey(t *testing.T) {
 }
 
 func TestDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	_, main, wt := repo(t)
-	want := filepath.Join("/st", "claude", "projects", Key(main), "memory")
+	want := filepath.Join(home, ".claude", "projects", Key(main), "memory")
 	for _, cwd := range []string{main, wt, filepath.Join(main, "sub")} {
 		if got := Dir("/st", cwd); got != want {
 			t.Errorf("Dir(%s) = %q, want %q", cwd, got, want)
@@ -192,6 +194,8 @@ func TestPathCmd(t *testing.T) {
 func TestOpeningAndHookOutput(t *testing.T) {
 	_, main, wt := repo(t)
 	state := repoTmp(t)
+	t.Setenv("HOME", repoTmp(t))
+	t.Setenv("XDG_DATA_HOME", "")
 	payload := func(cwd string) HookInput {
 		b, _ := json.Marshal(map[string]any{"cwd": cwd, "hook_event_name": "SessionStart", "source": "startup", "session_id": "now"})
 		in, err := ReadHook(strings.NewReader(string(b)))

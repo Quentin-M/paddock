@@ -378,7 +378,7 @@ func memoryStatus(ctx context.Context, state string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "full     %v (prune waits for it)\nprune    sessions idle %s leave the disk once verified\n", memory.Archived(state), memory.Idle)
 	me, _ := filepath.Abs(memory.ArchivePath(state))
-	for _, h := range []string{"claude", "codex", "omp"} {
+	for _, h := range []string{"claude", "omp"} {
 		if c := memory.Claimant(state, h); c != "" && c != me {
 			fmt.Fprintf(out, "owner    %s sessions belong to %s: this archive never prunes them\n", h, c)
 		}
@@ -457,7 +457,7 @@ func resume(ctx *agents.Ctx, a args) (int, error) {
 		return 2, fmt.Errorf("resume: pick 1 to %d", len(list))
 	}
 	s := list[n-1]
-	if _, err := os.Stat(filepath.Join(ctx.State, s.Rel)); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(memory.DiskPath(s.Rel)); errors.Is(err, os.ErrNotExist) {
 		if _, _, err := memory.Revive(c, ctx.State, s.Harness, s.Session); err != nil {
 			return 1, err
 		}
@@ -473,12 +473,7 @@ func resume(ctx *agents.Ctx, a args) (int, error) {
 		ctx.Cwd = s.Cwd
 	}
 	a.agent, a.cmd = d, ""
-	switch s.Harness {
-	case "codex":
-		a.rest = []string{"resume", s.Session}
-	default:
-		a.rest = []string{"--resume", s.Session}
-	}
+	a.rest = []string{"--resume", s.Session}
 	return launch(ctx, a)
 }
 

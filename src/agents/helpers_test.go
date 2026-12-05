@@ -32,8 +32,7 @@ func gateway() *config.Models {
 			"roles": map[string]any{"default": "big", "review": "rev", "fast": "small", "vision": "rev", "tiny": "small",
 				"extra": "rev"},
 			"overrides": map[string]any{
-				"codex": map[string]any{"default": "rev"},
-				"omp":   map[string]any{"advisor": "rev:high", "smol": "small:low", "slow": "big:high"},
+				"omp": map[string]any{"advisor": "rev:high", "smol": "small:low", "slow": "big:high"},
 			},
 		}}
 }
@@ -52,17 +51,26 @@ func fixture(t *testing.T, m *config.Models) *Ctx {
 	write(t, filepath.Join(h, "config", "omp.yml"), string(omp), 0o644)
 	write(t, filepath.Join(h, "skills", "trace", "SKILL.md"), "---\nname: trace\n---\nx\n", 0o644)
 	bins := filepath.Join(tmp, "bin")
-	for _, b := range []string{"claude", "codex", "omp", "opencode"} {
+	for _, b := range []string{"claude", "omp"} {
 		write(t, filepath.Join(bins, b), "#!/bin/sh\necho real\n", 0o755)
 	}
 	home := filepath.Join(tmp, "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := sys.Env{"PATH": bins + ":/usr/bin:/bin", "HOME": home}
+	t.Setenv("HOME", home) // internal/memory reads $HOME
+	t.Setenv("XDG_DATA_HOME", "")
+	env := sys.Env{"PATH": bins + ":/usr/bin:/bin", "HOME": home, "XDG_DATA_HOME": ""}
 	return &Ctx{
 		Root: h, State: filepath.Join(tmp, "state"), Cwd: tmp,
 		Layers: &config.Layers{Root: h, Dirs: []string{h}},
 		Models: m, Env: env, Sys: &sys.Sys{Env: env, Home: home},
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

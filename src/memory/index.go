@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 // visible keeps the sessions a person worked in.
 const visible = `s.hidden IS NULL AND s.human > 0 AND NOT (s.probe AND s.human <= 2)
-	AND NOT (coalesce(s.entry, '') IN ('sdk-cli', 'codex_exec') AND s.human < 3)`
+	AND NOT (coalesce(s.entry, '') IN ('sdk-cli') AND s.human < 3)`
 
 // Index is index.db.
 type Index struct {
@@ -526,7 +526,7 @@ var frontmatter = regexp.MustCompile(`(?s)^---\n(.*?)\n---\n?(.*)$`)
 
 // syncNotes indexes every project's memory files and drops the ones deleted.
 func (x *Index) syncNotes(ctx context.Context) (int, error) {
-	dir, err := filepath.EvalSymlinks(filepath.Join(x.state, "claude", "projects"))
+	dir, err := filepath.EvalSymlinks(filepath.Join(ClaudeDir(), "projects"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	} else if err != nil {

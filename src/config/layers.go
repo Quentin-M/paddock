@@ -3,7 +3,6 @@ package config
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,49 +18,20 @@ type Layers struct {
 	Dirs []string
 }
 
-// Discover resolves the layers: the harness checkout itself, the superproject's .agents, the
-// machine's own $XDG_CONFIG_HOME/paddock (what no repo should hold), then HARNESS_LAYERS.
+// Discover resolves the layers: the harness checkout itself, then the machine's own ~/.paddock.
 // Missing dirs are dropped.
 func Discover(root string, env sys.Env) *Layers {
-	cands := []string{root}
-	if sp := superproject(root, env); sp != "" {
-		cands = append(cands, filepath.Join(sp, ".agents"))
-	}
-	xdg := env.Get("XDG_CONFIG_HOME")
-	if xdg == "" {
-		xdg = expandHome("~/.config", env)
-	}
-	cands = append(cands, filepath.Join(xdg, "paddock"))
-	for _, p := range strings.Split(env.Get("HARNESS_LAYERS"), ":") {
-		if p != "" {
-			cands = append(cands, expandHome(p, env))
-		}
+	home := env.Get("HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
 	}
 	s := &Layers{Root: root}
-	for _, c := range cands {
+	for _, c := range []string{root, filepath.Join(home, ".paddock")} {
 		if fi, err := os.Stat(c); err == nil && fi.IsDir() {
 			s.Dirs = append(s.Dirs, resolve(c))
 		}
 	}
 	return s
-}
-
-func superproject(root string, env sys.Env) string {
-	cmd := exec.Command("git", "-C", root, "rev-parse", "--show-superproject-working-tree")
-	cmd.Env = env.Environ()
-	out, _ := cmd.Output()
-	return strings.TrimSpace(string(out))
-}
-
-func expandHome(p string, env sys.Env) string {
-	if p != "~" && !strings.HasPrefix(p, "~/") {
-		return p
-	}
-	home := env.Get("HOME")
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	return home + p[1:]
 }
 
 func resolve(p string) string {
@@ -213,7 +183,7 @@ func (s *Layers) LinkSkills(dest string) error {
 	return nil
 }
 
-// clearLinks removes only the symlinks LinkSkills made; real dirs (codex's .system) belong to the agent.
+// clearLinks removes only the symlinks LinkSkills made; real dirs belong to the agent.
 func clearLinks(dest string) error {
 	ents, err := os.ReadDir(dest)
 	if os.IsNotExist(err) {

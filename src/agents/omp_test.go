@@ -28,7 +28,7 @@ func readYAML(t *testing.T, path string) map[string]any {
 
 func TestOmpSyncGateway(t *testing.T) {
 	ctx := fixture(t, gateway())
-	d := OmpAgentDir(ctx.State)
+	d := (omp{}).Home(ctx)
 	if err := (omp{}).Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestKeyCmdRunsWithTheProviderPair(t *testing.T) {
 // /advisor configure owns WATCHDOG.yml once it exists.
 func TestOmpSyncKeepsAnEditedWatchdog(t *testing.T) {
 	ctx := fixture(t, gateway())
-	path := filepath.Join(OmpAgentDir(ctx.State), "WATCHDOG.yml")
+	path := filepath.Join((omp{}).Home(ctx), "WATCHDOG.yml")
 	write(t, path, "advisors:\n  - name: Mine\n", 0o644)
 	if err := (omp{}).Sync(ctx); err != nil {
 		t.Fatal(err)
@@ -148,18 +148,18 @@ func TestSyncWithoutGatewayHasNoProviders(t *testing.T) {
 	if err := (omp{}).Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	m := readYAML(t, filepath.Join(OmpAgentDir(ctx.State), "models.yml"))
+	m := readYAML(t, filepath.Join((omp{}).Home(ctx), "models.yml"))
 	if p, ok := m["providers"].(map[string]any); !ok || len(p) != 0 {
 		t.Errorf("providers = %v", m["providers"])
 	}
-	if r := readYAML(t, filepath.Join(OmpAgentDir(ctx.State), "config.yml"))["modelRoles"].(map[string]any); r["default"] != "anthropic/big" {
+	if r := readYAML(t, filepath.Join((omp{}).Home(ctx), "config.yml"))["modelRoles"].(map[string]any); r["default"] != "anthropic/big" {
 		t.Errorf("default = %v", r["default"])
 	}
 }
 
 func TestSyncSeedsReviewerRoutingAndRoleTags(t *testing.T) {
 	ctx := fixture(t, gateway())
-	cfgPath := filepath.Join(OmpAgentDir(ctx.State), "config.yml")
+	cfgPath := filepath.Join((omp{}).Home(ctx), "config.yml")
 	write(t, cfgPath, "task:\n  agentModelOverrides:\n    custom: '@fast'\nmodelTags:\n  fast:\n    name: Mine\n", 0o644)
 	if err := (omp{}).Sync(ctx); err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestRealCatalogReviewIsTheOnlySolRole(t *testing.T) {
 	if err := (omp{}).Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	roles := readYAML(t, filepath.Join(OmpAgentDir(ctx.State), "config.yml"))["modelRoles"].(map[string]any)
+	roles := readYAML(t, filepath.Join((omp{}).Home(ctx), "config.yml"))["modelRoles"].(map[string]any)
 	review := m.Resolve("omp", "review")
 	for role, ref := range roles {
 		if (ref == review) != (role == "review") {
@@ -209,7 +209,7 @@ func TestRealCatalogReviewIsTheOnlySolRole(t *testing.T) {
 
 func TestOmpSyncKeepsUserSettings(t *testing.T) {
 	ctx := fixture(t, gateway())
-	cfgPath := filepath.Join(OmpAgentDir(ctx.State), "config.yml")
+	cfgPath := filepath.Join((omp{}).Home(ctx), "config.yml")
 	write(t, cfgPath, "prewalk:\n  enabled: true\ncomposer:\n  tokenRate: true\nmemory:\n  backend: local\n"+
 		"modelRoles:\n  stale: gw/gone\n", 0o644)
 	if err := (omp{}).Sync(ctx); err != nil {
@@ -228,122 +228,10 @@ func TestOmpSyncKeepsUserSettings(t *testing.T) {
 	}
 }
 
-// The split layout Q hit: a harness store with its own sessions and a bare ~/.omp store.
-func TestArgvResumesBareOmpSession(t *testing.T) {
-	ctx := fixture(t, gateway())
-	local := filepath.Join(OmpAgentDir(ctx.State), "sessions", "-p")
-	bare := filepath.Join(ctx.Sys.Home, ".omp", "agent", "sessions", "-q")
-	write(t, filepath.Join(local, "2026-10-22T03-10-29-351Z_01a16196-b5e7-77e8-b31e-f43f1df436fb.jsonl"), "h", 0o644)
-	bareFile := filepath.Join(bare, "2026-10-21T03-57-35-876Z_01a15c9b-7b04-700a-9703-1cf3ac2cae2b.jsonl")
-	write(t, bareFile, "b", 0o644)
-	write(t, filepath.Join(bare, "2026-10-21T04-00-02-742Z_01a15c9d-b8b6-7009-a604-48fc24b25443.jsonl"), "b", 0o644)
-	write(t, filepath.Join(bare, "2026-10-21T03-59-47-509Z_01a15c9d-7d35-77a2-b25b-19bc4bb2b0ac.jsonl"), "b", 0o644)
-	for _, c := range []struct{ in, want []string }{
-		{[]string{"--resume", "01a15c9b-7b04-700a-9703-1cf3ac2cae2b"}, []string{"--resume", bareFile}},
-		{[]string{"-r", "01A15C9B", "hi"}, []string{"-r", bareFile, "hi"}},
-		{[]string{"--resume=01a15c9b"}, []string{"--resume=" + bareFile}},
-		{[]string{"--resume", "01a16196"}, []string{"--resume", "01a16196"}},
-		{[]string{"--resume", "01a15c9d"}, []string{"--resume", "01a15c9d"}},
-		{[]string{"--resume", "ffffffff"}, []string{"--resume", "ffffffff"}},
-		{[]string{"--resume", "../-q/*"}, []string{"--resume", "../-q/*"}},
-		{[]string{"01a15c9b"}, []string{"01a15c9b"}},
-	} {
-		got := prepare(t, ctx, Launch{Mode: Prompted, Args: c.in})
-		if !slices.Equal(got[1:], c.want) {
-			t.Errorf("%v: argv = %v, want %v", c.in, got[1:], c.want)
-		}
-	}
-}
-
-func TestArgvResumeBareLinksItsBlobs(t *testing.T) {
-	ctx := fixture(t, gateway())
-	hash := strings.Repeat("ab", 32)
-	bare := filepath.Join(ctx.Sys.Home, ".omp", "agent")
-	session := filepath.Join(bare, "sessions", "-q", "2026-10-21T03-57-35-876Z_01a15c9b-7b04-700a-9703-1cf3ac2cae2b.jsonl")
-	write(t, session, `{"image":"blob:sha256:`+hash+`"}`+"\n", 0o644)
-	write(t, filepath.Join(bare, "blobs", hash), "PNGDATA", 0o644)
-	write(t, filepath.Join(bare, "blobs", hash+".png"), "PNGDATA", 0o644)
-	write(t, filepath.Join(bare, "blobs", strings.Repeat("cd", 32)), "other", 0o644)
-	prepare(t, ctx, Launch{Mode: Prompted, Args: []string{"--resume", "01a15c9b"}})
-	local := filepath.Join(OmpAgentDir(ctx.State), "blobs")
-	for _, name := range []string{hash, hash + ".png"} {
-		if got, err := os.ReadFile(filepath.Join(local, name)); string(got) != "PNGDATA" {
-			t.Errorf("blob %s = %q, %v", name, got, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(local, strings.Repeat("cd", 32))); err == nil {
-		t.Error("unreferenced blob linked")
-	}
-	if got, _ := os.ReadFile(filepath.Join(bare, "blobs", hash)); string(got) != "PNGDATA" {
-		t.Errorf("bare blob changed: %q", got)
-	}
-}
-
-func TestArgvResumeBareRespectsExplicitStore(t *testing.T) {
-	ctx := fixture(t, gateway())
-	write(t, filepath.Join(ctx.Sys.Home, ".omp", "agent", "sessions", "-q",
-		"2026-10-21T03-57-35-876Z_01a15c9b-7b04-700a-9703-1cf3ac2cae2b.jsonl"), "b", 0o644)
-	for _, in := range [][]string{
-		{"--profile", "work", "--resume", "01a15c9b"},
-		{"--resume", "01a15c9b", "--profile=work"},
-		{"--session-dir", "/s", "-r", "01a15c9b"},
-		{"--session-dir=/s", "--resume=01a15c9b"},
-		{"--", "--resume", "01a15c9b"},
-	} {
-		got := prepare(t, ctx, Launch{Mode: Prompted, Args: in})
-		if !slices.Equal(got[1:], in) {
-			t.Errorf("%v rewritten to %v", in, got[1:])
-		}
-	}
-	xdg := filepath.Join(ctx.Sys.Home, "xdg")
-	xdgFile := filepath.Join(xdg, "omp", "sessions", "-q", "2026-10-22T00-00-00-000Z_01a15c9b-0000-7000-8000-000000000000.jsonl")
-	write(t, xdgFile, "x", 0o644)
-	ctx.Env["XDG_DATA_HOME"] = xdg
-	if got := prepare(t, ctx, Launch{Mode: Prompted, Args: []string{"--resume", "01a15c9b"}}); !slices.Equal(got[1:], []string{"--resume", "01a15c9b"}) {
-		t.Errorf("XDG store is shared, omp resolves it: argv = %v", got[1:])
-	}
-}
-
-func TestCopyBlobConcurrentAndFailedPublish(t *testing.T) {
-	d := t.TempDir()
-	from, to := filepath.Join(d, "src"), filepath.Join(d, "dst", "blob")
-	data := strings.Repeat("x", 1<<20)
-	write(t, from, data, 0o644)
-	os.MkdirAll(filepath.Dir(to), 0o755)
-	errs := make(chan error, 8)
-	for range 8 {
-		go func() { errs <- copyBlob(from, to) }()
-	}
-	for range 8 {
-		if err := <-errs; err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got, _ := os.ReadFile(to); string(got) != data {
-		t.Errorf("published blob has %d bytes, want %d", len(got), len(data))
-	}
-	if err := copyBlob(filepath.Join(d, "missing"), filepath.Join(d, "dst", "other")); err == nil {
-		t.Error("missing source published")
-	}
-	if err := copyBlob(from, filepath.Join(to, "under-a-file")); err == nil {
-		t.Error("publish into a file succeeded")
-	}
-	busy := filepath.Join(filepath.Dir(to), "busy")
-	write(t, filepath.Join(busy, "keep"), "k", 0o644)
-	if err := copyBlob(from, busy); err == nil {
-		t.Error("publish over a non-empty directory succeeded")
-	}
-	if _, err := os.Stat(filepath.Join(busy, "keep")); err != nil {
-		t.Errorf("directory damaged: %v", err)
-	}
-	if ents, _ := os.ReadDir(filepath.Dir(to)); len(ents) != 2 {
-		t.Errorf("temp files left: %v", ents)
-	}
-}
-
 func TestOmpEnv(t *testing.T) {
 	ctx := fixture(t, gateway())
 	ctx.Env["OMP_PROFILE"], ctx.Env["PI_PROFILE"], ctx.Env["HERDR_ENV"] = "x", "y", "1"
+	ctx.Env["PI_CODING_AGENT_DIR"], ctx.Env["PI_CONFIG_DIR"] = "/a", "b"
 	if err := (omp{}).Env(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -353,15 +241,13 @@ func TestOmpEnv(t *testing.T) {
 	if _, ok := ctx.Env["PI_PROFILE"]; ok {
 		t.Error("PI_PROFILE kept")
 	}
-	if ctx.Env["PI_CODING_AGENT_DIR"] != filepath.Join(ctx.State, "omp", "agent") {
-		t.Errorf("PI_CODING_AGENT_DIR = %s", ctx.Env["PI_CODING_AGENT_DIR"])
+	for _, k := range []string{"PI_CODING_AGENT_DIR", "PI_CONFIG_DIR"} {
+		if v, ok := ctx.Env[k]; ok {
+			t.Errorf("%s = %s, want unset", k, v)
+		}
 	}
 	if got, want := ctx.Env["REVIEW_AUTHOR_MODEL"], ctx.Models.RoleModel("omp", "default"); got != want {
 		t.Errorf("REVIEW_AUTHOR_MODEL = %q, want %q", got, want)
-	}
-	rel := ctx.Env["PI_CONFIG_DIR"]
-	if filepath.IsAbs(rel) || filepath.Join(ctx.Sys.Home, rel) != filepath.Join(ctx.State, "omp") {
-		t.Errorf("PI_CONFIG_DIR = %s", rel)
 	}
 	if ctx.Env["PI_FORCE_IMAGE_PROTOCOL"] != "kitty" {
 		t.Error("kitty not defaulted under herdr")
@@ -407,25 +293,6 @@ func TestOmpArgv(t *testing.T) {
 	}
 }
 
-// A store whose sessions and blobs link to bare omp's, left by an earlier merge of the two,
-// has the sandbox write where they lead: else omp fails to persist a session (EPERM).
-func TestSandboxWritesWhereOmpStoreLinksLead(t *testing.T) {
-	ctx := fixture(t, gateway())
-	bare, store := filepath.Join(ctx.Sys.Home, ".omp", "agent"), filepath.Join(ctx.State, "omp", "agent")
-	must(t, os.MkdirAll(store, 0o700))
-	for _, name := range []string{"sessions", "blobs"} {
-		must(t, os.MkdirAll(filepath.Join(bare, name), 0o700))
-		must(t, os.Symlink(filepath.Join(bare, name), filepath.Join(store, name)))
-	}
-	w := Grants(ctx).Write
-	for _, name := range []string{"sessions", "blobs"} {
-		real, err := filepath.EvalSymlinks(filepath.Join(bare, name))
-		if err != nil || !slices.Contains(w, real) {
-			t.Errorf("%s (%v) is not writable in the sandbox: %v", name, err, w)
-		}
-	}
-}
-
 // omp 19 loads its native addon lazily: --help and --version exit before unpacking it, so the
 // host unpack must start a real subcommand. Otherwise a sandboxed omp cannot load the addon.
 func TestOmpSyncUnpacksNativesOnTheHost(t *testing.T) {
@@ -438,5 +305,39 @@ mkdir -p "$PI_NATIVES_DIR/19.4.1" && : >"$PI_NATIVES_DIR/19.4.1/pi_natives.node"
 	must(t, (omp{}).Sync(ctx))
 	if _, err := os.Stat(filepath.Join(ompNatives(ctx.State), "19.4.1", "pi_natives.node")); err != nil {
 		t.Fatalf("addon not unpacked on the host: %v", err)
+	}
+}
+
+func TestOmpAgentDir(t *testing.T) {
+	home, xdg := t.TempDir(), t.TempDir()
+	if got := OmpAgentDir(home, xdg); got != filepath.Join(home, ".omp", "agent") {
+		t.Errorf("no xdg omp dir: %s", got)
+	}
+	must(t, os.MkdirAll(filepath.Join(xdg, "omp"), 0o755))
+	if got := OmpAgentDir(home, xdg); got != filepath.Join(xdg, "omp", "agent") {
+		t.Errorf("xdg omp dir: %s", got)
+	}
+	if got := OmpAgentDir(home, ""); got != filepath.Join(home, ".omp", "agent") {
+		t.Errorf("empty xdg: %s", got)
+	}
+}
+
+func TestGrantsProtectNativeHomes(t *testing.T) {
+	ctx := fixture(t, gateway())
+	g := Grants(ctx)
+	for _, p := range []string{
+		filepath.Join(ctx.Sys.Home, ".claude.json"), filepath.Join(ctx.Sys.Home, ".claude", "settings.json"),
+		filepath.Join(ctx.Sys.Home, ".omp", "agent", "config.yml"), ompNatives(ctx.State)} {
+		if !slices.Contains(g.Protect, p) {
+			t.Errorf("%s not protected: %v", p, g.Protect)
+		}
+	}
+	for _, p := range []string{filepath.Join(ctx.Sys.Home, ".claude"), filepath.Join(ctx.Sys.Home, ".omp", "agent")} {
+		if !slices.Contains(g.Write, p) {
+			t.Errorf("%s not writable: %v", p, g.Write)
+		}
+	}
+	if slices.Contains(g.Env, "HARNESS_LAYERS") {
+		t.Error("HARNESS_LAYERS still let in")
 	}
 }

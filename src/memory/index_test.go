@@ -103,7 +103,12 @@ func contextTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, d)
 }
 
-func emptyTree(t *testing.T) *tree { return &tree{t: t, state: t.TempDir()} }
+func emptyTree(t *testing.T) *tree {
+	tr := &tree{t: t, state: t.TempDir(), home: t.TempDir()}
+	t.Setenv("HOME", tr.home)
+	t.Setenv("XDG_DATA_HOME", "")
+	return tr
+}
 
 func TestIndexClaudeKeepsWorkDropsHarnessText(t *testing.T) {
 	tr := emptyTree(t)
@@ -130,17 +135,8 @@ func TestIndexClaudeKeepsWorkDropsHarnessText(t *testing.T) {
 	}
 }
 
-func TestIndexCodexAndOmp(t *testing.T) {
+func TestIndexOmp(t *testing.T) {
 	tr := emptyTree(t)
-	tr.put("codex/sessions/2026/11/12/rollout-2026-11-12T09-00-00-0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl", jsonl(t,
-		m{"type": "session_meta", "timestamp": at(0), "payload": m{"id": "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "cwd": "/w/gg", "source": "cli", "originator": "codex-tui"}},
-		m{"type": "response_item", "timestamp": at(0), "payload": m{"type": "message", "role": "user", "content": []m{{"type": "input_text", "text": "<environment_context>x</environment_context>"}}}},
-		m{"type": "response_item", "timestamp": at(1), "payload": m{"type": "message", "role": "user", "content": []m{{"type": "input_text", "text": "bump the gateway timeout"}}}},
-		m{"type": "response_item", "timestamp": at(2), "payload": m{"type": "function_call", "name": "shell", "call_id": "k1", "arguments": `{"cmd":"rg timeout"}`}},
-		m{"type": "response_item", "timestamp": at(3), "payload": m{"type": "function_call_output", "call_id": "k1", "output": m{"output": "gateway.go:12 timeout = 30s"}}},
-		m{"type": "response_item", "timestamp": at(4), "payload": m{"type": "message", "role": "assistant", "phase": "commentary", "content": []m{{"type": "output_text", "text": "looking"}}}},
-		m{"type": "response_item", "timestamp": at(5), "payload": m{"type": "message", "role": "assistant", "content": []m{{"type": "output_text", "text": "Raised to 60s."}}}},
-	))
 	tr.put("omp/agent/sessions/--w-gg--/2026-11-12T09-00-00-000Z_01aa.jsonl", jsonl(t,
 		m{"type": "session", "id": "01aa", "cwd": "/w/gg", "timestamp": at(0)},
 		m{"type": "title", "title": "Herdr pane", "timestamp": at(0)},
@@ -153,11 +149,6 @@ func TestIndexCodexAndOmp(t *testing.T) {
 	))
 	x := tr.index()
 	syncIndex(t, x, nil)
-	if got, want := turns(t, x, "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), []string{
-		"user: bump the gateway timeout", `tool_use/shell: {"cmd":"rg timeout"}`, "tool_result/shell: gateway.go:12 timeout = 30s",
-		"assistant: Raised to 60s."}; !slices.Equal(got, want) {
-		t.Fatalf("codex turns %q", got)
-	}
 	if got, want := turns(t, x, "01aa"), []string{
 		"user: why is the pane title wrong", "thinking: prefix", `tool_use/read: {"path":"herdr.go"}`,
 		`tool_result/read: title := "π > " + t`, "tool_result/user_bash: $ ls\na b"}; !slices.Equal(got, want) {
@@ -359,16 +350,18 @@ func TestFTSQuery(t *testing.T) {
 }
 
 func BenchmarkSearch(b *testing.B) {
-	tr := &tree{t: &testing.T{}, state: b.TempDir()}
-	words := strings.Fields("lease gateway timeout retry budget herdr pane sandbox archive prune index recall memory claude codex omp")
+	tr := &tree{t: &testing.T{}, state: b.TempDir(), home: b.TempDir()}
+	b.Setenv("HOME", tr.home)
+	b.Setenv("XDG_DATA_HOME", "")
+	words := strings.Fields("lease gateway timeout retry budget herdr pane sandbox archive prune index recall memory claude omp")
 	for s := 0; s < 200; s++ {
 		var recs []any
 		for i := 0; i < 250; i++ {
 			text := fmt.Sprintf("%s %s %s turn %d of %d", words[(s+i)%len(words)], words[(s*7+i)%len(words)], words[i%len(words)], i, s)
 			recs = append(recs, cl([]string{"user", "assistant"}[i%2], i, []m{txt(text)}, m{"sessionId": fmt.Sprintf("s%03d", s)}))
 		}
-		must(b, os.MkdirAll(filepath.Join(tr.state, "claude/projects/-w-gg"), 0o755))
-		must(b, os.WriteFile(filepath.Join(tr.state, "claude/projects/-w-gg", fmt.Sprintf("s%03d.jsonl", s)), []byte(jsonl(b, recs...)), 0o644))
+		must(b, os.MkdirAll(tr.p("claude/projects/-w-gg"), 0o755))
+		must(b, os.WriteFile(filepath.Join(tr.p("claude/projects/-w-gg"), fmt.Sprintf("s%03d.jsonl", s)), []byte(jsonl(b, recs...)), 0o644))
 	}
 	x, err := OpenIndex(tr.state)
 	must(b, err)

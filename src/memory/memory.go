@@ -117,8 +117,40 @@ func Key(root string) string {
 }
 
 // Dir is the auto memory directory Claude uses for a session started in cwd.
-func Dir(state, cwd string) string {
-	return filepath.Join(state, "claude", "projects", Key(Root(cwd)), "memory")
+func Dir(_, cwd string) string {
+	return filepath.Join(ClaudeDir(), "projects", Key(Root(cwd)), "memory")
+}
+
+func userHome() string {
+	if h := os.Getenv("HOME"); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// ClaudeDir is Claude Code's native home.
+func ClaudeDir() string { return filepath.Join(userHome(), ".claude") }
+
+// OmpAgentDir is omp's agent dir: $XDG_DATA_HOME/omp/agent when that omp dir exists, else ~/.omp/agent.
+func OmpAgentDir() string {
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		if st, err := os.Stat(filepath.Join(xdg, "omp")); err == nil && st.IsDir() {
+			return filepath.Join(xdg, "omp", "agent")
+		}
+	}
+	return filepath.Join(userHome(), ".omp", "agent")
+}
+
+// DiskPath maps a logical rel ("claude/...", "omp/agent/...") onto its native location.
+func DiskPath(rel string) string {
+	if rest, ok := strings.CutPrefix(rel, "claude/"); ok {
+		return filepath.Join(ClaudeDir(), rest)
+	}
+	if rest, ok := strings.CutPrefix(rel, "omp/agent/"); ok {
+		return filepath.Join(OmpAgentDir(), rest)
+	}
+	return rel
 }
 
 // LoadIndex is dir's MEMORY.md as Claude loads it: trimmed, capped at 200 lines and 25KB, with Claude's

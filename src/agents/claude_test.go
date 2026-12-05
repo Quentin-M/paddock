@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"github.com/Quentin-M/paddock/config"
+	"github.com/Quentin-M/paddock/fsx"
 )
 
 func settingsOf(t *testing.T, ctx *Ctx) map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(ctx.State, "claude", "settings.json"))
+	data, err := os.ReadFile(filepath.Join(ctx.Sys.Home, ".claude", "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,20 +80,20 @@ func TestClaudeSyncGateway(t *testing.T) {
 		t.Errorf("memory settings: dream %v, auto memory %v, cleanup %v; want claude's dream off, its memory on, "+
 			"a year of transcripts until the archive holds them", s["autoDreamEnabled"], s["autoMemoryEnabled"], s["cleanupPeriodDays"])
 	}
-	raw, _ := os.ReadFile(filepath.Join(ctx.State, "claude", "settings.json"))
+	raw, _ := os.ReadFile(filepath.Join(ctx.Sys.Home, ".claude", "settings.json"))
 	text := string(raw)
 	if !strings.HasSuffix(text, "}\n") || !strings.Contains(text, "\n  \"model\"") {
 		t.Errorf("settings.json not 2-space indented with trailing newline")
 	}
 	for _, f := range []string{"CLAUDE.md", "output-styles/i-have-adhd.md", "skills/trace/SKILL.md"} {
-		if _, err := os.Stat(filepath.Join(ctx.State, "claude", f)); err != nil {
+		if _, err := os.Stat(filepath.Join(ctx.Sys.Home, ".claude", f)); err != nil {
 			t.Errorf("missing %s: %v", f, err)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(ctx.State, "claude", "agents")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(ctx.Sys.Home, ".claude", "agents")); !os.IsNotExist(err) {
 		t.Errorf("agents dir generated")
 	}
-	if style, _ := os.ReadFile(filepath.Join(ctx.State, "claude", "output-styles", "i-have-adhd.md")); !strings.HasPrefix(string(style), "---\n") {
+	if style, _ := os.ReadFile(filepath.Join(ctx.Sys.Home, ".claude", "output-styles", "i-have-adhd.md")); !strings.HasPrefix(string(style), "---\n") {
 		t.Errorf("output style lost its frontmatter: %q", style)
 	}
 }
@@ -107,7 +108,7 @@ func TestClaudeModelNarrowContext(t *testing.T) {
 
 func TestClaudeSyncKeepsClaudeOwnedKeys(t *testing.T) {
 	ctx := fixture(t, &config.Models{Raw: map[string]any{}})
-	path := filepath.Join(ctx.State, "claude", "settings.json")
+	path := filepath.Join(ctx.Sys.Home, ".claude", "settings.json")
 	write(t, path, `{"enabledPlugins": {"slack@claude-plugins-official": true}, "model": "stale",
 		"apiKeyHelper": "old-gw-key", "hooks": {"PreToolUse": []}, "statusLine": {"type": "command", "padding": 0}}`, 0o644)
 	for range 2 {
@@ -137,9 +138,45 @@ func TestClaudeSyncKeepsClaudeOwnedKeys(t *testing.T) {
 	}
 }
 
+// Bare claude's ~/.claude holds other tools' hooks (herdr's agent state) and user env; a sync keeps
+// them and replaces only its own hooks, so two syncs never duplicate paddock's.
+func TestClaudeSyncMergesForeignHooksAndEnv(t *testing.T) {
+	ctx := fixture(t, &config.Models{Raw: map[string]any{}})
+	path := filepath.Join(ctx.Sys.Home, ".claude", "settings.json")
+	herdr := "bash '/h/.claude/hooks/herdr-agent-state.sh' session"
+	write(t, path, `{"env": {"CLAUDE_CODE_SCROLL_SPEED": "3"}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Bash(rm)"]},
+		"hooks": {"SessionStart": [{"matcher": "^startup$", "hooks": [{"type": "command", "command": "`+herdr+`", "timeout": 10}]},
+		{"hooks": [{"type": "command", "command": "'`+ctx.Self()+`' herdr start", "timeout": 10}]}]}}`, 0o644)
+	for range 2 {
+		must(t, (claude{}).Sync(ctx))
+	}
+	s := settingsOf(t, ctx)
+	starts, _ := s["hooks"].(map[string]any)["SessionStart"].([]any)
+	var cmds []string
+	for _, g := range starts {
+		for _, h := range g.(map[string]any)["hooks"].([]any) {
+			cmds = append(cmds, h.(map[string]any)["command"].(string))
+		}
+	}
+	self := fsx.ShellQuote(ctx.Self())
+	want := []string{herdr, self + " herdr start", self + " memory context --no-index"}
+	if !slices.Equal(cmds, want) {
+		t.Errorf("SessionStart commands = %q, want %q", cmds, want)
+	}
+	env := s["env"].(map[string]any)
+	if env["CLAUDE_CODE_SCROLL_SPEED"] != "3" || env["ENABLE_TOOL_SEARCH"] != "true" {
+		t.Errorf("env = %v, want the user's key kept beside paddock's", env)
+	}
+	perms := s["permissions"].(map[string]any)
+	allow := perms["allow"].([]any)
+	if allow[0] != "Bash(ls)" || len(allow) != 3 || perms["deny"].([]any)[0] != "Bash(rm)" {
+		t.Errorf("permissions = %v, want the user's rules kept and paddock's added once", perms)
+	}
+}
+
 func TestClaudeSyncRejectsCorruptSettings(t *testing.T) {
 	ctx := fixture(t, gateway())
-	path := filepath.Join(ctx.State, "claude", "settings.json")
+	path := filepath.Join(ctx.Sys.Home, ".claude", "settings.json")
 	write(t, path, `{"enabledPlugins": `, 0o644)
 	if err := (claude{}).Sync(ctx); err == nil || !strings.Contains(err.Error(), "settings.json") {
 		t.Fatalf("err = %v, want parse error naming settings.json", err)
@@ -156,11 +193,12 @@ func TestClaudeEnv(t *testing.T) {
 			for _, k := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"} {
 				ctx.Env[k] = "stale"
 			}
+			ctx.Env["CLAUDE_CONFIG_DIR"] = "/shadow"
 			if _, err := Prepare(ctx, claude{}, Launch{}); err != nil {
 				t.Fatal(err)
 			}
-			if got := ctx.Env["CLAUDE_CONFIG_DIR"]; got != filepath.Join(ctx.State, "claude") {
-				t.Errorf("CLAUDE_CONFIG_DIR = %q", got)
+			if got, ok := ctx.Env["CLAUDE_CONFIG_DIR"]; ok {
+				t.Errorf("CLAUDE_CONFIG_DIR = %q, want unset", got)
 			}
 			if got, ok := ctx.Env["ANTHROPIC_BASE_URL"]; got != m.Gateway.URL || ok != (m.Gateway.URL != "") {
 				t.Errorf("ANTHROPIC_BASE_URL = %q (%v)", got, ok)
@@ -206,7 +244,7 @@ func TestClaudeArgv(t *testing.T) {
 	if got, want := run(Launch{Mode: Prompted, Args: []string{"mcp", "list"}}), []string{bin, "--permission-mode", "auto", "mcp", "list"}; !slices.Equal(got, want) {
 		t.Errorf("a subcommand: argv = %v, want %v", got, want)
 	}
-	if g := ctx.Env["CLAUDE_COWORK_MEMORY_GUIDELINES"]; !strings.Contains(g, "`"+filepath.Join(ctx.State, "claude", "projects")) ||
+	if g := ctx.Env["CLAUDE_COWORK_MEMORY_GUIDELINES"]; !strings.Contains(g, "`"+filepath.Join(ctx.Sys.Home, ".claude", "projects")) ||
 		!strings.Contains(g, "mcp__memory__search") {
 		t.Errorf("memory guidelines = %q", g)
 	}

@@ -2,7 +2,6 @@ package config
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -34,7 +33,7 @@ func layerFixture(t *testing.T) fx {
 	t.Helper()
 	tmp := t.TempDir()
 	root := filepath.Join(tmp, "harness")
-	h, extra := root, filepath.Join(tmp, "extra")
+	h, extra := root, filepath.Join(tmp, ".paddock")
 	md(t, h+"/AGENTS.md", "# BASE\n", "")
 	md(t, h+"/rules/a.md", "RULE-A\n", "paths:\n- '**/*.go'\n")
 	md(t, h+"/rules/b.md", "RULE-B\n", "")
@@ -47,10 +46,9 @@ func layerFixture(t *testing.T) fx {
 	md(t, extra+"/AGENTS.md", "# EXTRA\n", "")
 	md(t, extra+"/skills/trace/SKILL.md", "extra trace\n", "name: trace\n")
 	md(t, extra+"/rules/z.md", "RULE-EXTRA\n", "")
-	set := Discover(root, sys.Env{"HARNESS_LAYERS": extra + "::" + filepath.Join(tmp, "missing"), "PATH": os.Getenv("PATH"), "HOME": tmp})
+	set := Discover(root, sys.Env{"HOME": tmp})
 	gw := &Models{Gateway: Gateway{URL: "https://gw.example"}, Raw: map[string]any{"provider": "gw",
-		"roles":     map[string]any{"default": "big", "review": "rev"},
-		"overrides": map[string]any{"codex": map[string]any{"default": "rev"}}}}
+		"roles": map[string]any{"default": "big", "review": "rev"}}}
 	return fx{root: root, extra: extra, set: set, gw: gw}
 }
 
@@ -64,60 +62,18 @@ func TestDiscoverOrder(t *testing.T) {
 	}
 }
 
-func TestDiscoverTildeLayer(t *testing.T) {
+// ~/.paddock is the machine's layer, above the root; absent, only the root remains.
+func TestDiscoverHomeLayer(t *testing.T) {
 	home := t.TempDir()
-	os.MkdirAll(filepath.Join(home, "lay"), 0o755)
 	root := t.TempDir()
-	s := Discover(root, sys.Env{"HOME": home, "HARNESS_LAYERS": "~/lay"})
-	if !reflect.DeepEqual(s.Dirs, []string{real(root), real(filepath.Join(home, "lay"))}) {
+	if s := Discover(root, sys.Env{"HOME": home}); !reflect.DeepEqual(s.Dirs, []string{real(root)}) {
 		t.Fatal(s.Dirs)
 	}
-}
-
-// The machine's own layer, $XDG_CONFIG_HOME/paddock, joins with no HARNESS_LAYERS, below the listed ones.
-func TestDiscoverMachineLayer(t *testing.T) {
-	home := t.TempDir()
-	mine, listed := filepath.Join(home, ".config", "paddock"), filepath.Join(home, "lay")
+	mine := filepath.Join(home, ".paddock")
 	os.MkdirAll(mine, 0o755)
-	os.MkdirAll(listed, 0o755)
-	root := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".config", "paddock"), 0o755)
 	if s := Discover(root, sys.Env{"HOME": home}); !reflect.DeepEqual(s.Dirs, []string{real(root), real(mine)}) {
 		t.Fatal(s.Dirs)
-	}
-	s := Discover(root, sys.Env{"HOME": home, "HARNESS_LAYERS": listed})
-	if !reflect.DeepEqual(s.Dirs, []string{real(root), real(mine), real(listed)}) {
-		t.Fatal(s.Dirs)
-	}
-	other := filepath.Join(home, "xdg")
-	os.MkdirAll(filepath.Join(other, "paddock"), 0o755)
-	if s := Discover(root, sys.Env{"HOME": home, "XDG_CONFIG_HOME": other}); !reflect.DeepEqual(s.Dirs, []string{real(root), real(filepath.Join(other, "paddock"))}) {
-		t.Fatal(s.Dirs)
-	}
-}
-
-func git(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com",
-		"-c", "commit.gpgsign=false", "-C", dir}, args...)...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/opt/homebrew/bin", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + dir}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v %s", args, err, out)
-	}
-}
-
-func TestDiscoverSuperproject(t *testing.T) {
-	sup := t.TempDir()
-	root := filepath.Join(sup, "harness")
-	os.MkdirAll(root, 0o755)
-	os.MkdirAll(filepath.Join(sup, ".agents"), 0o755)
-	git(t, root, "init", "-q")
-	git(t, root, "commit", "-q", "--allow-empty", "-m", "x")
-	git(t, sup, "init", "-q")
-	git(t, sup, "add", "harness")
-	s := Discover(root, sys.Env{"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": sup})
-	want := []string{real(root), real(filepath.Join(sup, ".agents"))}
-	if !reflect.DeepEqual(s.Dirs, want) {
-		t.Fatalf("%v\n%v", s.Dirs, want)
 	}
 }
 
@@ -147,11 +103,6 @@ func TestInstructionsExact(t *testing.T) {
 		"judgment and prose: gw/big\ninterrogate reviewers: gw/big, gw/rev\n```\n\nSTYLE-BODY\n"
 	if got := f.set.Instructions(f.gw, "omp"); got != omp {
 		t.Fatalf("got\n%s\nwant\n%s", got, omp)
-	}
-	codex := "# BASE\n\n# EXTRA\n\nRULE-A\n\nRULE-B\n\nRULE-EXTRA\n\n" + sheet +
-		"judgment and prose: rev\ninterrogate reviewers: rev, rev\n```\n\nSTYLE-BODY\n"
-	if got := f.set.Instructions(f.gw, "codex"); got != codex {
-		t.Fatalf("got\n%s\nwant\n%s", got, codex)
 	}
 	if got := (&Layers{Root: t.TempDir()}).Instructions(f.gw, "omp"); got != "\n" {
 		t.Fatalf("%q", got)
@@ -188,7 +139,7 @@ func TestLinkSkillsKeepsHarnessOwnedEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dest + "/.system/imagegen"); err != nil {
-		t.Fatal("codex .system removed:", err)
+		t.Fatal("agent-owned dir removed:", err)
 	}
 	if _, err := os.Lstat(dest + "/stale"); err == nil {
 		t.Fatal("stale skill link kept")

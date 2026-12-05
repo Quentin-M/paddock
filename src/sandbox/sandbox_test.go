@@ -245,6 +245,27 @@ func TestLocateFindsTheNearestProject(t *testing.T) {
 	}
 }
 
+func TestLocateStopsAtTheGitRoot(t *testing.T) {
+	d := tmp(t)
+	must(t, os.MkdirAll(d+"/repo/.git", 0o755))
+	must(t, os.WriteFile(d+"/repo/devenv.nix", nil, 0o644))
+	if p, ok, err := Locate(d + "/repo"); err != nil || !ok || p.Dir != d+"/repo" {
+		t.Errorf("devenv.nix at the git root: %+v, %v, %v", p, ok, err)
+	}
+
+	// the parent's devenv.nix is above a nested repo, a .git dir or a .git file (submodule, worktree)
+	must(t, os.WriteFile(d+"/devenv.nix", nil, 0o644))
+	must(t, os.MkdirAll(d+"/dirrepo/.git", 0o755))
+	must(t, os.MkdirAll(d+"/dirrepo/sub", 0o755))
+	must(t, os.MkdirAll(d+"/filerepo/sub", 0o755))
+	must(t, os.WriteFile(d+"/filerepo/.git", []byte("gitdir: ../x\n"), 0o644))
+	for _, r := range []string{"/dirrepo", "/dirrepo/sub", "/filerepo", "/filerepo/sub"} {
+		if p, ok, _ := Locate(d + r); ok {
+			t.Errorf("Locate(%s) crossed the git root: %+v", r, p)
+		}
+	}
+}
+
 func TestDefaultCopiesTheLockOnce(t *testing.T) {
 	d := tmp(t)
 	t.Setenv("HOME", d)

@@ -165,32 +165,38 @@ func newSandbox(env sys.Env) (*sandbox.Sandbox, error) {
 	return sandbox.New(filepath.Join(stateDir(env), "sandbox"), self, shim)
 }
 
+// shouldPinSessionID reports whether argv is a fresh claude launch we may pin a session id on.
+// Resume, continue, fork and explicit ids are left to claude's SessionStart hook to record.
+func shouldPinSessionID(argv []string) bool {
+	for _, a := range argv[min(1, len(argv)):] {
+		if a == "--" {
+			break
+		}
+		switch {
+		case a == "-r" || a == "--resume" || strings.HasPrefix(a, "--resume="),
+			a == "-c" || a == "--continue", a == "--fork-session",
+			a == "--session-id" || strings.HasPrefix(a, "--session-id="):
+			return false
+		}
+	}
+	return true
+}
+
 // trackClaude pins a session id on a sandboxed claude in a herdr terminal and records it, so a
 // reboot resumes it (see herdr.Track). It returns argv unchanged when there is nothing to track.
 func trackClaude(ctx *agents.Ctx, cwd string, argv []string) ([]string, func()) {
 	env := ctx.Sys.Env
-	if env.Get("HC_TERMINAL_ID") == "" {
+	if env.Get("HC_TERMINAL_ID") == "" || !shouldPinSessionID(argv) {
 		return argv, nil
 	}
-	id := ""
-	for i, a := range argv {
-		switch {
-		case a == "-c" || a == "--continue" || a == "--session-id" || strings.HasPrefix(a, "--session-id="):
-			return argv, nil // claude picks or was given the id; nothing reliable to record
-		case (a == "--resume" || a == "-r") && i+1 < len(argv):
-			id = argv[i+1]
-		}
-	}
-	if id == "" {
-		id = uuid()
-		argv = slices.Insert(slices.Clone(argv), 1, "--session-id", id)
-	}
+	id := uuid()
+	argv = slices.Insert(slices.Clone(argv), 1, "--session-id", id)
 	core, err := herdrCore(ctx.Sys)
 	if err != nil {
 		return argv, nil
 	}
 	r := herdr.Record{Session: id, Cwd: cwd,
-		Transcript: filepath.Join(ctx.State, "claude", "projects", memory.Key(cwd), id+".jsonl")}
+		Transcript: filepath.Join(ctx.Sys.Home, ".claude", "projects", memory.Key(cwd), id+".jsonl")}
 	done, err := herdr.Track(env, core, herdrStore(env), r, os.Getpid())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "paddock:", err)
@@ -208,8 +214,7 @@ func uuid() string {
 func dryRun(env sys.Env) bool { return env.Get("HARNESS_DRY_RUN") == "1" }
 
 // dryRunKeys are the launch env vars a dry run reports, in order.
-var dryRunKeys = []string{"HOME", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "PI_FORCE_IMAGE_PROTOCOL", "CLAUDE_CONFIG_DIR",
-	"CODEX_HOME", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "LITELLM_URL", judge.GateEnv}
+var dryRunKeys = []string{"HOME", "PI_FORCE_IMAGE_PROTOCOL", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "LITELLM_URL", judge.GateEnv}
 
 // printDryRun is {"argv": [...], "env": {key: value or null}, "sandbox": project dir or null}.
 func printDryRun(pl agents.Plan, project string) error {

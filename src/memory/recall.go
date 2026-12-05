@@ -41,7 +41,7 @@ func init() {
 		also just only very more most much many such same other each both few own off out over under now
 		please thanks thank okay yes let lets make sure want need like get got use using used see look
 		one two way well good new still even ever via per its isnt dont doesnt didnt wont shouldnt
-		claude codex omp agent session sessions file files code run tests test`) {
+		claude omp agent session sessions file files code run tests test`) {
 		stopwords[w] = true
 	}
 }

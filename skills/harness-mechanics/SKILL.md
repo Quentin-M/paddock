@@ -12,9 +12,9 @@ harness you are running in. Keep the pstack intent, swap the mechanism.
 
 | Signal | Harness |
 |---|---|
-| `PI_CODING_AGENT_DIR` set, tools named `task` / `ask` | omp |
-| `CLAUDE_CONFIG_DIR` set, tools named `Agent` / `AskUserQuestion` | Claude Code |
-| `CODEX_HOME` set, tools named `spawn_agent` / `wait_agent` | Codex |
+| tools named `task` / `ask` | omp |
+| tools named `Agent` / `AskUserQuestion` | Claude Code |
+| tools named `spawn_agent` / `wait_agent` | Codex |
 
 ## 2. Spawning subagents (`Task`, `subagent_type`)
 
@@ -71,10 +71,10 @@ A loop needs a check that can pass or fail; a vague condition spins forever.
 
 | pstack path | omp | Claude Code | Codex |
 |---|---|---|---|
-| `~/.cursor/rules/pstack-models.mdc` | `## pstack models` in `$PI_CODING_AGENT_DIR/AGENTS.md` | `## pstack models` in `$CLAUDE_CONFIG_DIR/CLAUDE.md` | `## pstack models` in `$CODEX_HOME/AGENTS.md` |
-| `~/.cursor/skills/`, `~/.cursor/plugins/` | `tools/paddock/skills/` (linked into `$PI_CODING_AGENT_DIR/skills/`; never write to the generated dir) | `tools/paddock/skills/` (linked into `$CLAUDE_CONFIG_DIR/skills/`) | `tools/paddock/skills/` (linked into `$CODEX_HOME/skills/`) |
+| `~/.cursor/rules/pstack-models.mdc` | `## pstack models` in `~/.omp/agent/AGENTS.md` | `## pstack models` in `~/.claude/CLAUDE.md` | `## pstack models` in `$CODEX_HOME/AGENTS.md` |
+| `~/.cursor/skills/`, `~/.cursor/plugins/` | `tools/paddock/skills/` (linked into `~/.omp/agent/skills/`) | `tools/paddock/skills/` (linked into `~/.claude/skills/`) | `$CODEX_HOME/skills/` |
 | `.cursor/skills/<x>/` (project) | `.agents/skills/<x>/` | `.agents/skills/<x>/`, with `.claude/skills` a symlink to `.agents/skills` | `.agents/skills/<x>/` |
-| `~/.cursor/projects/<slug>/agent-transcripts/` | `$PI_CODING_AGENT_DIR/sessions/<encoded-cwd>/*.jsonl`; subagents `history://<id>`, `agent://<id>` | `$CLAUDE_CONFIG_DIR/projects/<encoded-cwd>/<session>.jsonl`; subagents `<session>/subagents/agent-<id>.jsonl` | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (filter by `session_meta.payload.cwd`) |
+| `~/.cursor/projects/<slug>/agent-transcripts/` | `~/.omp/agent/sessions/<encoded-cwd>/*.jsonl`; subagents `history://<id>`, `agent://<id>` | `~/.claude/projects/<encoded-cwd>/<session>.jsonl`; subagents `<session>/subagents/agent-<id>.jsonl` | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (filter by `session_meta.payload.cwd`) |
 | `.cursor/worktrees/<repo>/<x>` | isolation backend dirs; `git worktree list` is the source of truth | `.claude/worktrees/<x>` | `git worktree list` |
 | `.cursor/automations/benny/` | not vendored | not vendored | not vendored |
 

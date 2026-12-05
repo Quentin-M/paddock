@@ -11,7 +11,7 @@ import (
 
 const recentSessions = 8
 
-// HookInput is what claude and codex hooks, and the omp extension, send on stdin.
+// HookInput is what claude hooks, and the omp extension, send on stdin.
 type HookInput struct {
 	Cwd       string `json:"cwd"`
 	Prompt    string `json:"prompt"`

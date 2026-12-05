@@ -189,7 +189,6 @@ func doctor(ctx *agents.Ctx) {
 	}
 	fmt.Println("\nnotes")
 	fmt.Println("  claude: managed settings in " + config.ManagedSettings + " still apply inside Claude Code; paddock reads only their gateway.")
-	fmt.Println("  codex: also reads ~/.agents/skills (no CODEX_HOME-relative override).")
 	fmt.Println("  memory: launches spawn `paddock memory sync --prune` at most every " + memory.SpawnGap.String() + "; log in " + memory.SyncLog(ctx.State) + ".")
 }
 

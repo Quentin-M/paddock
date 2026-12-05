@@ -148,11 +148,11 @@ func TestParseJSONRoundTripsOrderAndNumbers(t *testing.T) {
 	}
 }
 
-func TestDumpJSONMatchesPython(t *testing.T) {
+func TestDumpJSONKeepsOrder(t *testing.T) {
 	v := OMap("model", "big[1m]", "on", true, "n", 30, "list", []any{"a", OMap("k", "v")}, "empty", map[string]any{},
-		"uni", "é\"\n")
+		"uni", "é\"<>&\n")
 	want := "{\n  \"model\": \"big[1m]\",\n  \"on\": true,\n  \"n\": 30,\n  \"list\": [\n    \"a\",\n    {\n" +
-		"      \"k\": \"v\"\n    }\n  ],\n  \"empty\": {},\n  \"uni\": \"\\u00e9\\\"\\n\"\n}\n"
+		"      \"k\": \"v\"\n    }\n  ],\n  \"empty\": {},\n  \"uni\": \"é\\\"<>&\\n\"\n}\n"
 	if got := string(DumpJSON(v)); got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

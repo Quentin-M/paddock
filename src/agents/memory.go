@@ -5,7 +5,6 @@ package agents
 //
 //	          tools (MCP)               recall                    resume
 //	claude    --mcp-config, alwaysLoad  UserPromptSubmit hook     --resume ID, --continue
-//	codex     mcp_servers, not deferred UserPromptSubmit hook     resume ID
 //	omp       agent/mcp.json            before_agent_start ext.   --resume ID
 
 import (
@@ -23,7 +22,7 @@ import (
 )
 
 // memoryServer is the MCP server entry, the same in every agent's config. The state dir is passed
-// explicitly: codex starts MCP servers with a scrubbed environment.
+// explicitly, so a server started with a scrubbed environment still finds it.
 func memoryServer(ctx *Ctx) map[string]any {
 	return map[string]any{"type": "stdio", "command": ctx.Self(), "args": []string{"memory", "mcp"},
 		"env": map[string]string{"HARNESS_STATE": ctx.State}}
@@ -33,12 +32,12 @@ func memoryServer(ctx *Ctx) map[string]any {
 var sessionID = regexp.MustCompile(`^[0-9a-fA-F][0-9a-fA-F-]{6,35}$`)
 
 // revive restores harness's archived session id when no transcript of it is on disk. glob finds
-// the transcript on disk, relative to the state dir.
+// the transcript on disk, as an absolute pattern.
 func revive(ctx *Ctx, harness, id, glob string) {
 	if !sessionID.MatchString(id) {
 		return
 	}
-	if m, _ := filepath.Glob(filepath.Join(ctx.State, glob)); len(m) > 0 {
+	if m, _ := filepath.Glob(glob); len(m) > 0 {
 		return
 	}
 	c, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -81,12 +80,12 @@ func (claude) Args(ctx *Ctx, args []string) ([]string, error) {
 	id, cont := resumeArg(args)
 	switch {
 	case id != "":
-		revive(ctx, "claude", id, filepath.Join("claude", "projects", "*", strings.ToLower(id)+"*.jsonl"))
+		revive(ctx, "claude", id, filepath.Join(claude{}.Home(ctx), "projects", "*", strings.ToLower(id)+"*.jsonl"))
 	case cont:
 		// claude continues the newest transcript in the launch dir's project dir.
 		dir := filepath.Join("claude", "projects", memory.Key(ctx.Cwd))
 		newest := time.Time{}
-		if m, _ := filepath.Glob(filepath.Join(ctx.State, dir, "*.jsonl")); len(m) > 0 {
+		if m, _ := filepath.Glob(filepath.Join(claude{}.Home(ctx), "projects", memory.Key(ctx.Cwd), "*.jsonl")); len(m) > 0 {
 			for _, p := range m {
 				if st, err := os.Stat(p); err == nil && st.ModTime().After(newest) {
 					newest = st.ModTime()
@@ -114,22 +113,4 @@ func claudeMemoryServer(ctx *Ctx) map[string]any {
 	s := memoryServer(ctx)
 	s["alwaysLoad"] = true
 	return s
-}
-
-// codexResume finds the session `codex resume ID` or `codex fork ID` names.
-func codexResume(args []string) string {
-	for i, a := range args {
-		if a == "--" {
-			return ""
-		}
-		if a == "resume" || a == "fork" {
-			for _, b := range args[i+1:] {
-				if !strings.HasPrefix(b, "-") {
-					return b
-				}
-			}
-			return ""
-		}
-	}
-	return ""
 }

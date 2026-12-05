@@ -68,7 +68,7 @@ func prop(typ, desc string) map[string]any { return map[string]any{"type": typ, 
 var Tools = []map[string]any{
 	{
 		"name": "search",
-		"description": "Search every past session of every harness (claude, codex, omp) and the project's memory files. " +
+		"description": "Search every past session of every harness (claude, omp) and the project's memory files. " +
 			"Use it before answering anything about past work: what was decided, tried, said, measured or preferred, and when. " +
 			"Words are ANDed; \"exact phrase\", a OR b, -word, prefix*, and column filters prose:word (what people and agents said), " +
 			"io:word (tool calls and output), thinking:word. Returns <session>#<seq> refs: open one with read before relying on it.",

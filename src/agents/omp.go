@@ -1,4 +1,4 @@
-// Package omp renders oh-my-pi config into $HARNESS_STATE/omp and launches omp.
+// oh-my-pi (omp), its config rendered into its own agent dir.
 package agents
 
 import (
@@ -9,8 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -18,7 +16,7 @@ import (
 	"github.com/Quentin-M/paddock/fsx"
 )
 
-// omp is oh-my-pi, its agent dir rendered under the state dir.
+// omp is oh-my-pi.
 type omp struct{}
 
 func init() { Register(omp{}) }
@@ -28,14 +26,10 @@ func (omp) Spec() Spec {
 		Name: "omp", Flags: []string{"--omp"}, Bin: "omp", ModelFlag: "--model",
 		Modes: map[Mode][]string{Sandboxed: {"--approval-mode=yolo"}},
 		Judge: func(extension string) []string { return []string{"-e", extension} },
-		Home:  "omp", Env: []string{"PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR"},
-		// models.yml holds the key command, config.yml the extensions omp loads, natives the
-		// native addon every omp loads at start.
-		Protected: []string{"agent/config.yml", "agent/models.yml", "agent/AGENTS.md", "agent/APPEND_SYSTEM.md",
-			"agent/WATCHDOG.yml", "agent/extensions", "agent/skills", "natives"},
-		// An earlier merge of the two session stores left these as links to bare omp's; Sync
-		// never makes them, but a sandboxed omp must persist sessions where they lead.
-		Shared: []string{"agent/sessions", "agent/blobs"},
+		Env:   []string{"PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR"},
+		// models.yml holds the key command, config.yml the extensions omp loads.
+		Protected: []string{"config.yml", "models.yml", "AGENTS.md", "APPEND_SYSTEM.md",
+			"WATCHDOG.yml", "extensions", "skills"},
 		Hosts: []string{"api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com",
 			"chatgpt.com", "auth.openai.com", "api.openai.com",
 			// web_search without a key: five public engines at once, then Exa's and Parallel's free tiers.
@@ -57,8 +51,17 @@ var ompAPI = map[string]string{"anthropic": "anthropic-messages", "openai": "ope
 var ompModelKeys = map[string]string{"name": "name", "context": "contextWindow", "max_tokens": "maxTokens",
 	"reasoning": "reasoning", "input": "input", "cost": "cost", "prompt_cache": "promptCache", "compat": "compat"}
 
-// OmpAgentDir is omp's PI_CODING_AGENT_DIR under the state dir.
-func OmpAgentDir(state string) string { return filepath.Join(state, "omp", "agent") }
+// OmpAgentDir is omp's agent dir: $XDG_DATA_HOME/omp/agent when that omp dir exists, else ~/.omp/agent.
+func OmpAgentDir(home, xdgData string) string {
+	if xdgData != "" {
+		if st, err := os.Stat(filepath.Join(xdgData, "omp")); err == nil && st.IsDir() {
+			return filepath.Join(xdgData, "omp", "agent")
+		}
+	}
+	return filepath.Join(home, ".omp", "agent")
+}
+
+func (omp) Home(ctx *Ctx) string { return OmpAgentDir(ctx.Sys.Home, ctx.Sys.Env.Get("XDG_DATA_HOME")) }
 
 // ompStyle is the output style without frontmatter, left-trimmed (omp APPEND_SYSTEM.md).
 func ompStyle(ctx *Ctx) string {
@@ -105,8 +108,8 @@ func pinnedKeyCmd(g config.Gateway) string {
 	return "/usr/bin/env -u LITELLM_URL " + base + " " + g.KeyCmd
 }
 
-func (omp) Sync(ctx *Ctx) error {
-	d := OmpAgentDir(ctx.State)
+func (o omp) Sync(ctx *Ctx) error {
+	d := o.Home(ctx)
 	var keys []string
 	roles := map[string]string{}
 	add := func(k, r string) {
@@ -238,12 +241,8 @@ func readOmpConfig(path string) (map[string]any, error) {
 func (omp) Env(ctx *Ctx) error {
 	ctx.Env.Unset("OMP_PROFILE")
 	ctx.Env.Unset("PI_PROFILE")
-	ctx.Env.Set("PI_CODING_AGENT_DIR", OmpAgentDir(ctx.State))
-	rel, err := filepath.Rel(ctx.Sys.Home, filepath.Join(ctx.State, "omp"))
-	if err != nil {
-		return err
-	}
-	ctx.Env.Set("PI_CONFIG_DIR", rel)
+	ctx.Env.Unset("PI_CODING_AGENT_DIR")
+	ctx.Env.Unset("PI_CONFIG_DIR")
 	ctx.Env.Set("PI_NATIVES_DIR", ompNatives(ctx.State))
 	if m := ctx.Models.RoleModel("omp", "default"); m != "" {
 		ctx.Env.Set("REVIEW_AUTHOR_MODEL", m)
@@ -254,12 +253,12 @@ func (omp) Env(ctx *Ctx) error {
 	return nil
 }
 
-func (omp) Args(ctx *Ctx, args []string) ([]string, error) {
+func (o omp) Args(ctx *Ctx, args []string) ([]string, error) {
 	ompHerdr(ctx)
 	if id, _ := resumeArg(args); id != "" {
-		revive(ctx, "omp", id, filepath.Join("omp", "agent", "sessions", "*", "*_"+strings.ToLower(id)+"*.jsonl"))
+		revive(ctx, "omp", id, filepath.Join(o.Home(ctx), "sessions", "*", "*_"+strings.ToLower(id)+"*.jsonl"))
 	}
-	return resumeBare(ctx, args)
+	return args, nil
 }
 
 //go:embed omp/paddock-memory.ts
@@ -288,118 +287,12 @@ func ompMCP(ctx *Ctx, path string) ([]byte, error) {
 	return fsx.DumpJSON(have), nil
 }
 
-// resumeBare points `--resume <id>` at the session file in bare omp's ~/.omp/agent when the
-// harness store has no session with that id prefix: herdr restores and bare omp write there.
-// An explicit --profile or --session-dir picks its own store, so those launches pass through.
-func resumeBare(ctx *Ctx, args []string) ([]string, error) {
-	at, id := -1, ""
-scan:
-	for i, a := range args {
-		switch {
-		case a == "--":
-			break scan
-		case a == "--profile" || a == "--session-dir" ||
-			strings.HasPrefix(a, "--profile=") || strings.HasPrefix(a, "--session-dir="):
-			return args, nil
-		case at < 0 && (a == "--resume" || a == "-r") && i+1 < len(args):
-			at, id = i+1, args[i+1]
-		case at < 0 && strings.HasPrefix(a, "--resume="):
-			at, id = i, strings.TrimPrefix(a, "--resume=")
-		}
-	}
-	if xdg := ctx.Env["XDG_DATA_HOME"]; xdg != "" && exists(filepath.Join(xdg, "omp")) {
-		return args, nil // a harness launch keeps omp's default config root, so it shares this store
-	}
-	if at < 0 || !ompSession.MatchString(id) || len(sessionFiles(filepath.Join(OmpAgentDir(ctx.State), "sessions"), id)) > 0 {
-		return args, nil
-	}
-	bareDir := filepath.Join(ctx.Sys.Home, ".omp", "agent")
-	bare := sessionFiles(filepath.Join(bareDir, "sessions"), id)
-	if len(bare) != 1 {
-		return args, nil
-	}
-	if err := linkBlobs(bare[0], filepath.Join(bareDir, "blobs"), filepath.Join(OmpAgentDir(ctx.State), "blobs")); err != nil {
-		return nil, fmt.Errorf("omp: resume %s: %w", bare[0], err)
-	}
-	out := slices.Clone(args)
-	if out[at] = bare[0]; strings.HasPrefix(args[at], "--resume=") {
-		out[at] = "--resume=" + bare[0]
-	}
-	return out, nil
-}
-
-// ompSession is an omp session id or id prefix; anything else (paths, flags) is omp's to resolve.
-var ompSession = regexp.MustCompile(`^[0-9a-fA-F][0-9a-fA-F-]{3,35}$`)
-
-// sessionFiles are the top-level session files under dir whose id starts with prefix.
-func sessionFiles(dir, prefix string) []string {
-	m, _ := filepath.Glob(filepath.Join(dir, "*", "*_"+strings.ToLower(prefix)+"*.jsonl"))
-	return m
-}
-
-var blobRef = regexp.MustCompile(`blob:sha256:([0-9a-f]{64})`)
-
-// linkBlobs hard-links the blobs a session references from src into dst, where omp reads them.
-// Blobs are content-addressed, so an existing name in dst already holds the same bytes.
-func linkBlobs(session, src, dst string) error {
-	data, err := os.ReadFile(session)
-	if err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for _, m := range blobRef.FindAllSubmatch(data, -1) {
-		hash := string(m[1])
-		if seen[hash] {
-			continue
-		}
-		seen[hash] = true
-		files, _ := filepath.Glob(filepath.Join(src, hash+"*")) // the blob and its .ext display copy
-		for _, from := range files {
-			to := filepath.Join(dst, filepath.Base(from))
-			if _, err := os.Lstat(to); err == nil {
-				continue
-			}
-			if err := os.MkdirAll(dst, 0o755); err != nil {
-				return err
-			}
-			if err := os.Link(from, to); err != nil && !errors.Is(err, os.ErrExist) {
-				if err := copyBlob(from, to); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// copyBlob publishes from at to through a private temp file, so a concurrent resume sees the whole
-// blob or none; a rename over a racing copy replaces it with identical bytes.
-func copyBlob(from, to string) error {
-	b, err := os.ReadFile(from)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(to), ".blob-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), to)
-}
-
 const herdrExt = "extensions/herdr-omp-agent-state.ts"
 
-// ompHerdr puts herdr's omp agent-state extension in the state dir. herdr maps
-// PI_CODING_AGENT_DIR to pi, so it installs under a scratch HOME and the file is copied over.
+// ompHerdr puts herdr's omp agent-state extension in omp's agent dir, installing under a scratch
+// HOME and copying the file over.
 func ompHerdr(ctx *Ctx) {
-	dst := filepath.Join(OmpAgentDir(ctx.State), herdrExt)
+	dst := filepath.Join(omp{}.Home(ctx), herdrExt)
 	herdr := ctx.Sys.Which("herdr")
 	if ctx.Env["HERDR_ENV"] != "1" || herdr == "" || exists(dst) {
 		return

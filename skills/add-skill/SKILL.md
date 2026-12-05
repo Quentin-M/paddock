@@ -1,14 +1,13 @@
 ---
 name: add-skill
-description: Use when creating a new skill, or copying, importing, vendoring or installing one from elsewhere (a GitHub repo, a gist, `npx skills add`, `omp skill install`, codex `skill-installer`, another machine). Covers where the skill lives, how paddock links it into every agent, and how third-party skills stay pinned to upstream.
+description: Use when creating a new skill, or copying, importing, vendoring or installing one from elsewhere (a GitHub repo, a gist, `npx skills add`, `omp skill install`, another machine). Covers where the skill lives, how paddock links it into every agent, and how third-party skills stay pinned to upstream.
 ---
 
 # Add a skill
 
-One copy of every skill, in a paddock layer. Paddock symlinks each layer's skills into every
-agent's state dir, so Claude Code, omp, Codex and opencode all read the same files. Never install
-into `~/.claude`, `~/.agents`, `~/.codex` or `~/.omp`: paddock does not read them, and Codex reads
-`~/.agents/skills` on top of paddock's, so a copy there shadows or duplicates ours.
+One copy of every skill, in a paddock layer. Paddock renders each layer's skills into the agent's
+native skills dir, so Claude Code and omp read the same files. Never install into `~/.claude/skills`
+or `~/.omp/agent/skills`: paddock rewrites those on sync, and a copy there is lost or shadows ours.
 
 ## 1. Pick the layer
 
@@ -19,25 +18,15 @@ Layers load lowest first. A later layer's skill with the same name replaces the 
     ╰───────────────┬───────────────╯
                     ▼
     ╭───────────────────────────────╮
-    │ <superproject>/.agents/skills │   one workspace only (q: homelab, audio)
-    ╰───────────────┬───────────────╯
-                    ▼
-    ╭───────────────────────────────╮
-    │ ~/.config/paddock/skills      │   this machine only, never in a repo
-    ╰───────────────┬───────────────╯
-                    ▼
-    ╭───────────────────────────────╮
-    │ $HARNESS_LAYERS dirs          │   extra private layers
+    │ ~/.paddock/skills             │   this machine only, never in a repo
     ╰───────────────────────────────╯
 
 - Useful in any repo: `tools/paddock/skills/<name>/`.
-- About one workspace's infra or tools: that superproject's `.agents/skills/<name>/`.
-- Holds work-only or machine-only detail (hosts, internal tools): `~/.config/paddock/skills/<name>/`.
-- Belongs to a repo that is not a paddock superproject: that repo's `.agents/skills/<name>/`, read
-  natively by omp and Codex. Claude needs `.claude/skills` as a symlink to `.agents/skills`, never
-  a copy.
+- Holds work-only or machine-only detail (hosts, internal tools): `~/.paddock/skills/<name>/`.
+- Belongs to a repo that is not paddock: that repo's `.agents/skills/<name>/`, read natively by
+  omp. Claude needs `.claude/skills` as a symlink to `.agents/skills`, never a copy.
 
-Before adding, check the name in every layer: `ls tools/paddock/skills <superproject>/.agents/skills ~/.config/paddock/skills`.
+Before adding, check the name in every layer: `ls tools/paddock/skills ~/.paddock/skills`.
 A same-named skill in a later layer is an override and needs a reason; anywhere else it is a bug.
 
 ## 2a. Create one
@@ -69,14 +58,14 @@ Pin it in `tools/paddock/skills/vendor.sh` so upstream updates merge over our ed
    `vendor.sh update <source>` later 3-way merges upstream over it, exiting 3 on a conflict.
 6. If the skill adds a slash command, list it in the README's "Vendored skills" table.
 
-An installer (`npx skills add`, `omp skill install`, codex `skill-installer`) writes to a home
+An installer (`npx skills add`, `omp skill install`) writes to a home
 dir. Use it only to find the upstream repo, or run it into a scratch dir, then vendor as above and
 delete the scratch.
 
 ## 3. Link it
 
-Every launch relinks skills. To relink without launching, run `paddock sync` on the host: the
-agents' `skills/` dirs are read-only inside the sandbox. A running session picks up a new skill
-on its next start; edits to an existing skill are live, since the links point at the source.
+A launch re-renders skills when a layer's skills changed. To re-render without launching, run
+`paddock sync` on the host: the agents' `skills/` dirs are read-only inside the sandbox. A running
+session picks up a new skill on its next start.
 
-Check it landed: `ls -l "${HARNESS_STATE:-$HOME/.local/state/harness}"/claude/skills/<name>`.
+Check it landed: `ls ~/.claude/skills/<name> ~/.omp/agent/skills/<name>`.

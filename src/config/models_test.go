@@ -18,7 +18,6 @@ models:
   small:
 roles: {default: big, review: rev, fast: small, empty: ""}
 overrides:
-  codex: {default: rev}
   omp: {fast: "small:low", advisor: "big:medium", slow: "big:high"}
 `
 
@@ -121,7 +120,7 @@ func TestRealCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, role := range []string{"default", "review", "fast", "smol", "advisor", "vision", "tiny", "slow"} {
-		for _, agent := range []string{"claude", "codex"} {
+		for _, agent := range []string{"claude"} {
 			if id := c.RoleModel(agent, role); c.Attrs(id) == nil {
 				t.Errorf("%s %s = %q, not in the catalog", agent, role, id)
 			}
@@ -146,9 +145,6 @@ func TestRealCatalogOnSubscriptions(t *testing.T) {
 		if got := c.RoleModel("claude", role); c.subscription(got) != "anthropic" {
 			t.Errorf("claude %s = %s, which no claude login serves", role, got)
 		}
-		if got := c.RoleModel("codex", role); c.subscription(got) != "openai-codex" {
-			t.Errorf("codex %s = %s, which no codex login serves", role, got)
-		}
 	}
 }
 
@@ -156,9 +152,8 @@ func TestResolution(t *testing.T) {
 	c := load(t, fixture(t))
 	cases := [][3]string{
 		{"omp", "default", "gw/big"}, {"omp", "review", "gw/rev"}, {"claude", "default", "big"},
-		{"codex", "default", "rev"},
 		{"omp", "fast", "gw/small:low"}, {"omp", "advisor", "gw/big:medium"}, {"claude", "advisor", "big"}, {"omp", "slow", "gw/big:high"}, {"claude", "slow", "big"},
-		{"codex", "advisor", "rev"}, {"claude", "fast", "small"}, {"omp", "unknown-role", "gw/big"}, {"omp", "empty", "gw/big"},
+		{"claude", "fast", "small"}, {"omp", "unknown-role", "gw/big"}, {"omp", "empty", "gw/big"},
 	}
 	for _, cs := range cases {
 		if got := c.Resolve(cs[0], cs[1]); got != cs[2] {
