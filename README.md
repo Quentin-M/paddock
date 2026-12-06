@@ -1,324 +1,127 @@
 # paddock
 
-`paddock` starts a coding agent (Claude Code, or omp with `--omp`) inside the sandbox of the
-project it runs in. One shared config renders into each agent's native format: a rule, skill or
-model is written once.
+A personal launcher, with devenv + seatbelt/bubblewrap sandbox support, FTS5 transcript archives,
+and shared config layer for coding harnesses. Write rules, skills, models and sandbox policies once,
+and every harness runs with the same operating loop, shared memory across sessions, and default-deny
+isolation.
 
 ```
-rules/ · skills/ · AGENTS.md · config/
-+ the same shape in ~/.paddock/ on this machine
-│
-▼
+rules/ · skills/ · config/  (+ ~/.paddock/ machine layer)
+           │
+           ▼
 ╭──────────────────────╮
-│ agents/              │   render into each agent's native home
+│ paddock              │   renders native harness configs + memory hooks + MCP
 ╰──────────┬───────────╯
            ▼
 ╭──────────────────────╮
-│ sandbox/             │   devenv + nono (macOS) or bubblewrap (Linux):
-╰──────────┬───────────╯   the project's devenv.nix, else config/devenv.nix
+│ devenv sandbox       │   nono (macOS) · bubblewrap (Linux)
+╰──────────┬───────────╯
            ▼
-Claude Code · omp
+   coding harnesses
 ```
 
-On top of that every agent gets:
+## Capabilities
 
-- every past session of every agent, archived byte for byte and searchable from any agent
-- Claude sessions that come back in their Herdr.app panes after a reboot
-- omp built from our fork, pinned as a submodule
+- **One operating system for every harness:** always-on rules (`rules/`) and on-demand workflows
+  (`skills/`) render straight into each harness's native config directory with no shadow dirs.
+- **Cross-harness memory:** every session transcript across all harnesses is archived byte for
+  byte, indexed with FTS5, recalled automatically on every prompt, and searchable via MCP or CLI.
+- **Project-scoped sandboxing:** each launch runs inside the project's `devenv.nix` sandbox
+  (`nono` on macOS, `bubblewrap` on Linux) with default-deny files and network, so agents run
+  unattended without permission prompts.
+- **Cross-family review & model routing:** `config/models.yaml` maps roles (`default`, `review`,
+  `fast`, `advisor`, `slow`, `smol`, `tiny`) across Anthropic, OpenAI and Google models through a
+  gateway or native subscriptions.
+- **Session recovery & local judge:** sessions automatically resume in their Herdr panes after a
+  reboot, and `--judge` optionally gates unsandboxed host commands with a local model.
 
-## Layout
+## Rules
 
-```
-paddock/
-├── AGENTS.md           persona and layer precedence
-├── rules/              always-on rules, one topic per file
-│                       communication.md is the reply style, also sent
-│                       through each agent's style slot
-├── skills/             ours + pstack + STRML (vendor.sh pins)
-├── config/             base layer config; a later layer's file replaces it
-│   ├── models.yaml     model ids, roles, the gateway
-│   ├── devenv.nix      the sandbox where a project has none (+ devenv.lock)
-│   ├── omp.yml         omp config defaults
-│   ├── swarm.yaml      swarm seats: each worker launches through paddock
-│   └── herdr/          herdr TUI and Herdr.app config
-├── src/                Go: the paddock binary
-│   ├── paddock.sh      builds on change, then execs
-│   ├── agents/         one driver per agent, behind one interface
-│   ├── sandbox/        devenv under nono or bubblewrap, approvals, policy
-│   ├── config/         layers and models
-│   ├── memory/         session archive, index, recall, memory tools
-│   ├── herdr/          session records for reboot resume
-│   └── judge/          the opt-in local command judge
-├── judge/              judge data: gate, corpus, fine-tune, extension
-└── vendors/omp/        submodule: our oh-my-pi fork, branch qmachu
-```
+Always-on instructions loaded into every session and subagent (`rules/`):
 
-Paddock renders straight into each agent's native home. There are no shadow config dirs and no
-symlinks, so a bare `claude` or `omp` and paddock's share their sessions, plugins and history:
+| Rule | Focus |
+|---|---|
+| `autonomy.md` | Autonomous software-factory loop: reframe with upfront KPIs, prototype forks on the Pareto frontier, build red→green, introspect proof, run cross-family `/review`, harden with `/correct` |
+| `engineering.md` | Verifiable-first systems engineering: pure core, prod-input replay, budgets before code, access-pattern data structures, zero-alloc hot paths, PostgreSQL/Scylla/Aeron/Kafka discipline, merge gates |
+| `security.md` | Boundary validation, fail-closed authz, post-quantum crypto (ML-KEM-768, ML-DSA-65, X25519MLKEM768), secret handling ("use, never see"), and `/leak-check` before egress |
+| `subagents.md` | Standalone 5-line briefs (`GOAL`, `CONTEXT`, `SCOPE`, `RETURN`, `DONE`), parallel disjoint-slice fan-out, fresh-by-default retries, context hygiene |
+| `memory.md` | How agents search past sessions before answering about prior work and maintain shared per-project `MEMORY.md` topic files |
+| `communication.md` | Reply structure and output style (line-1 action/verdict, ASCII diagrams, boxed tables, concise spoken prose, no em-dashes) |
 
-```
-~/.claude/          settings.json  CLAUDE.md  output-styles/  skills/
-~/.claude.json      read-only inside the sandbox
-~/.omp/agent/       config.yml  models.yml  AGENTS.md  APPEND_SYSTEM.md
-│                   skills/  extensions/
-│                   (or $XDG_DATA_HOME/omp/agent when $XDG_DATA_HOME/omp exists)
-$HARNESS_STATE/     bin/paddock  sync.stamp  sandbox/  memory/  herdr/
-                    judge/  omp/natives  mcp-oauth.json
-```
+Machine-private rules, skills and `config/devenv.local.nix` live in `~/.paddock/` outside git and
+layer on top of this repo.
 
-`settings.json` keeps other tools' hooks, env and allow rules and replaces only paddock's own
-hooks. `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `PI_CONFIG_DIR` are not set: paddock unsets
-them. `$HARNESS_STATE` (default `~/.local/state/harness`) holds only paddock's own state; omp's
-native addon there is read-only in the sandbox.
+## Skills
 
-A launch re-renders only when an input changed. `sync.stamp` hashes the paddock binary, each
-layer's `AGENTS.md`, `rules/`, `skills/` and `config/`, the `managed-settings.d/*.json` files, and
-`HOME`, `XDG_DATA_HOME`, `HERDR_ENV` and the gateway env. `paddock sync` always re-renders.
+On-demand workflows linked into every harness (`skills/`):
 
-## Start
+| Category | Skills |
+|---|---|
+| **Frame & rethink** | `/rethink` (first-principles 3-architecture challenge), `/reframe`, `/refine`, `/architect`, `/sharpen`, `/why` |
+| **Ambition & Pareto** | `/ambition` (10x/100x cuts, codebase halving, bug-to-property mining, invariant hunting), `/unslop`, `/no-comments`, `/no-prose` |
+| **Competing designs** | `/arena` (parallel candidates + cross-judge + graft), `/interrogate`, `/swarm` & `/swarm-rooms` (multi-harness Redis Streams rooms) |
+| **Verification & proof** | `/proof` (UI/API/CLI/perf evidence capture), `/create-verification-skill`, `/create-formal-verification-skill` (TLA+/Lean/SMT), `/statechart`, `/benchmark-checklist`, `/tdd` |
+| **Review & hardening** | `/review` (local-first cross-family headless reviewer panel + GitHub PR thread triage/resolve), `/correct` (turn recurring mistakes into types/lints/CI), `/leak-check` |
+| **Ops & specialty** | `/homelab`, `/homelab-add-service`, `/homelab-node-red`, `/herdr`, `/leanrea` (reverse engineering), `/visual-explainer`, `/watup`, `/add-skill` |
+| **Engineering principles** | 24 concise `/principle-*` skills (`attack-the-premise`, `laziness-protocol`, `subtract-before-you-add`, `exhaust-the-design-space`, `prove-it-works`, `explain-the-number`, `encode-lessons-in-structure`, etc.) |
+
+## Memory system
+
+Two shared layers accessible to every harness and worktree of a project:
 
 ```
-paddock ─┬─ (default)          Claude Code
-         └─ --omp              omp: inline images, /goal, task agents
+╭───────────────────────────╮
+│ harness session logs      │
+╰────────────┬──────────────╯
+             │  detached sync on launch
+             ▼
+╭───────────────────────────╮
+│ archive.db (zstd bytes)   │   lossless store, host-only writes
+╰────────────┬──────────────╯
+             ▼
+╭───────────────────────────╮
+│ index.db (SQLite FTS5)    │   turns, tool I/O, and project memory files
+╰────────────┬──────────────╯
+             ▼
+  recall hook · MCP (search, read, sql) · paddock resume
 ```
 
-| Flag | Where it runs | Approvals |
-|---|---|---|
-| (none) | the project's sandbox | none: claude `--dangerously-skip-permissions`, omp `--approval-mode=yolo` |
-| `--no-sandbox` | the host | the agent's own: claude `--permission-mode auto` |
-| `--judge` | the host | omp only: the local judge gates every command ([judge/README.md](judge/README.md)) |
+- **Automatic recall:** `SessionStart` injects the project's `MEMORY.md` index and latest sessions;
+  every prompt runs a bounded recall hook that surfaces matching past turns and notes.
+- **Direct search:** every harness gets the `memory` MCP server (`search`, `read`, `sql`) to
+  verify past decisions, measurements and commands word for word.
+- **Shared topic files:** per-project `MEMORY.md` and `<slug>.md` notes live in one directory
+  (`paddock memory path`), read and updated across every harness.
+- **Safe pruning & instant restore:** sessions idle for 3 days are pruned from disk only after a
+  byte-verified archive sync. `--resume`, `--continue` and `paddock resume [query]` restore pruned
+  sessions transparently before launching.
 
-A flag the user passes wins over the launcher's. `$HARNESS_DEFAULT` picks the agent a bare
-`paddock` starts.
+## Sandbox & launch
 
-## Sandbox
-
-```
-╭───────────────────╮
-│ paddock in a dir  │
-╰─────────┬─────────╯
-          ▼
-╭───────────────────╮   nearest devenv.nix from the dir up to the git root,
-│ project           │   else config/devenv.nix copied into the state dir
-╰─────────┬─────────╯
-          ▼
-╭───────────────────╮   new or changed: a coloured diff, then one key
-│ approve           │
-╰─────────┬─────────╯
-          ▼
-╭───────────────────╮   sandbox.enable: default-deny, see below
-│ run               │   no sandbox.enable: the devenv env on the host
-╰─────────┬─────────╯
-          ▼
-╭───────────────────╮   every process killed, the session dir deleted
-│ tear down         │
-╰───────────────────╯
+```sh
+paddock                     # launch default harness in the project's sandbox
+paddock --model review      # launch with a specific role or model id
+paddock --no-sandbox        # run on the host with the harness's own approvals
+paddock --judge             # run on the host gated by the local command judge
 ```
 
-A project's `devenv.nix` holds its packages and its `sandbox` block: readable and writable paths,
-reachable hosts, browser origins, ports, 1Password secrets, Keychain and clipboard. `paddock`
-adds what the agents need: each agent's binary and state dir, the layers its skills come from,
-the gateway and login hosts, omp's keyless web search engines, and Claude's remote MCP servers
-with the OAuth hosts each advertises (read from Claude's config at launch, the discovery cached a
-day) and the local marketplaces its plugins run from. What an agent loads at startup
-(`settings.json`, `config.toml`, omp's `models.yml` and native addon, skills, hooks) stays
-read-only inside, so nothing in a sandbox plants code that runs on the host later. The default `config/devenv.nix` opens
-`~/workspace` read-write and turns on the switches below. A launch from a dir no grant covers is
-refused. Unfree packages are allowed in every project.
+Each project's `devenv.nix` (or `config/devenv.nix` when none exists) declares its packages and
+`sandbox` grants: writable paths, allowed hosts, browser origins, and opt-in host bridges
+(`isolation.ssh`, `isolation.aws`, `isolation.kube`, `isolation.github`, `isolation."1password"`,
+messaging). Startup configs, skills and hooks stay read-only inside the sandbox. Changes
+to a project's `devenv.nix` show a diff for one-key approval before launch.
 
-`# input <name>: <url>` lines in `devenv.nix` stand in for a `devenv.yaml`: paddock writes them to
-`devenv.local.yaml`, which devenv merges over the project's own `devenv.yaml` key by key and locks
-in `devenv.lock`. `# input nixpkgs: github:NixOS/nixpkgs/<commit>` pins nixpkgs; any other name is
-read as `inputs.<name>`. `devenv update <name>` bumps one. paddock refuses to touch a
-`devenv.local.yaml` it did not write.
-
-One policy, two enforcers:
-
-```
-┌────────────────────┬──────────────────────────┬──────────────────────────────┐
-│                    │ macOS: nono              │ Linux: bubblewrap            │
-├────────────────────┼──────────────────────────┼──────────────────────────────┤
-│ files              │ kernel rules: a path     │ a mount namespace with       │
-│                    │ not granted fails        │ only the OS, /nix, grants    │
-├────────────────────┼──────────────────────────┼──────────────────────────────┤
-│ read-only inside   │ a deny rule, even for    │ a read-only mount; a path    │
-│                    │ a path not there yet     │ absent before: moved aside   │
-├────────────────────┼──────────────────────────┼──────────────────────────────┤
-│ network            │ nono's proxy; TLS seen   │ loopback only; paddock's     │
-│                    │ for method+path rules    │ proxy outside, whole hosts   │
-├────────────────────┼──────────────────────────┼──────────────────────────────┤
-│ processes          │ Seatbelt keeps signals   │ PID namespace, dies with     │
-│                    │ inside the sandbox       │ the launcher                 │
-├────────────────────┼──────────────────────────┼──────────────────────────────┤
-│ terminal           │ Seatbelt refuses TIOCSTI │ a seccomp filter refuses     │
-│                    │                          │ TIOCSTI and TIOCLINUX        │
-├────────────────────┼──────────────────────────┼──────────────────────────────┤
-│ macOS only         │ Keychain, clipboard,     │ -                            │
-│                    │ 1Password, browser,      │                              │
-│                    │ recording                │                              │
-└────────────────────┴──────────────────────────┴──────────────────────────────┘
-```
-
-Linux needs unprivileged user namespaces: `paddock doctor` says when the kernel or AppArmor
-blocks them (Ubuntu 24.04 does, for any bwrap but its own: set `SBX_BWRAP=/usr/bin/bwrap`).
-
-These switches share part of the laptop on purpose, each read off this machine's own config at
-launch:
-
-| Switch | Opens | Cost |
-|---|---|---|
-| `isolation.ssh` | `$SSH_AUTH_SOCK`, `~/.ssh/config` and `known_hosts`, the signing key and allowed signers git's config names (a symlinked key where it points); ssh runs through the session proxy (`paddock tunnel`) to a `network.allow` host | the sandbox signs with every key the agent holds, and can copy the git signing key |
-| `isolation.aws` | `~/.aws` read-only, its SSO and CLI caches writable, `*.amazonaws.com` and `*.awsapps.com`, `AWS_PROFILE`/`AWS_REGION`; `aws sso login` opens the portal and OIDC page of each `sso_region` and gets its callback on a loopback port (macOS) | the sandbox acts on AWS as your profiles |
-| `isolation.kube` | `~/.kube` and `$KUBECONFIG` read-only, `~/.kube/cache` writable, every cluster's API server | the sandbox acts on your clusters; EKS needs `isolation.aws` for its token |
-| `isolation.github` | GitHub's hosts, `~/.config/gh` read-only, `GH_TOKEN`/`GITHUB_TOKEN`; on macOS the login Keychain, where gh keeps its token | the sandbox acts on GitHub with your token's scopes: push, comment, merge. `gh auth login`/`refresh` run outside |
-| `isolation."1password"` | op reaches the 1Password app through its helper; `~/.config/op` is writable | the sandbox can ask for any item; the app prompts for each approval |
-| `claude.messaging` | Claude's message sockets: every Claude session, in any sandbox, project or none, messages every other | a session acts on what it is sent with its own access, unsandboxed or wider |
+## Commands
 
 | Command | Does |
 |---|---|
-| `paddock hook zsh` | the zsh hook: `cd` into a devenv project enters it, `cd` out leaves |
-| `paddock enter [cmd]` | the project's shell or one command, sandboxed when it says so |
-| `paddock approve` | trust the project without a terminal (scripts) |
-| `paddock audit\|transcript\|replay` | nono's records of past sessions (macOS) |
-
-Inside a sandboxed shell `paddock` starts an agent in place, with no prompts. The pinned devenv,
-enforcer and bash come from one nixpkgs commit, fetched on first use into `$HARNESS_STATE/sandbox`.
-`PADDOCK_E2E_SANDBOX=1 go test ./e2e -run SandboxOnThisMachine` proves the fences on the machine
-it runs on; on a Mac, an OrbStack NixOS machine runs the Linux side.
-
-## Add an agent
-
-1. Add `src/agents/<name>.go`: a Driver with `Spec`, `Home`, `Sync`, `Env` and `Args`.
-2. Register it from `init()`. Flags, `doctor`, `sync` and the sandbox grants pick it up.
-
-## Add a rule
-
-1. Add one line to `rules/<topic>.md`. A new topic gets a new file.
-2. Relaunch. Every agent picks it up.
-
-A correction given twice belongs in structure: `/correct` turns it into a lint, test or script.
-Machine-private rules go in `~/.paddock/`, outside any repo, in the same shape as this checkout. A
-later layer's config file replaces the earlier one; its `config/devenv.local.nix` merges into the
-default sandbox.
-
-## Models and memory
-
-`config/models.yaml` holds model ids, context sizes and roles. The gateway is its `gateway:`
-block, else ANTHROPIC_BASE_URL, LITELLM_URL and apiKeyHelper from Claude Code's managed
-settings. Nothing else there is read, though Claude Code still applies them itself. No gateway
-means subscription mode: each agent signs in with its own login (claude.ai, omp
-`/login`). A model's `subscription` field names the provider that serves it there; a role whose
-model no login serves takes the model's `fallback` (DeepSeek → Sonnet), else `default`.
-
-Memory is every session of every agent, kept and searchable, plus Claude Code's per-project
-memory files that point into them:
-
-```
-╭──────────────────────╮
-│ transcripts          │   claude, omp
-╰──────────┬───────────╯
-           │ each launch: paddock memory sync --prune, detached
-           ▼
-╭──────────────────────╮   $HARNESS_STATE/memory/archive.db
-│ archive              │   exact bytes, zstd; only the host writes it
-╰──────────┬───────────╯
-           ▼
-╭──────────────────────╮   $HARNESS_STATE/memory/index/index.db
-│ index                │   FTS5 over turns and memory files
-╰──────────┬───────────╯
-           ▼
- recall hook · MCP tools search, read, sql · paddock resume
-```
-
-- Every agent gets the same `memory` MCP server and a hook that adds matching past turns to each
-  prompt. Claude's own memory instructions are replaced to point at both; omp's memory and
-  Sharpshooter are off.
-- A sync deletes the disk copy of sessions idle 3 days, once the archive has held every file and
-  each one matches it byte for byte.
-- `--resume <id>` and `--continue` put a pruned session back first; `paddock resume [words]`
-  picks one from any agent.
-- `paddock memory status` shows sizes and switches; detached syncs log to
-  `$HARNESS_STATE/memory/index/sync.log`.
-
-## omp fork
-
-```
-can1357/oh-my-pi main
-│ rebase, one squashed commit per PR
-▼
-qmachu
-│ build
-▼
-~/.local/bin/omp
-```
-
-The q workspace's `tools/omp-fork.sh` drives the submodule:
-
-| Command | Does |
-|---|---|
-| `make omp` | build the checkout, install `~/.local/bin/omp`; `NATIVES=1` recompiles the Rust addon |
-| `make omp-sync` | rebase qmachu onto upstream main, push to the fork |
-| `make omp-pick PR=<N>` | squash an upstream PR onto qmachu |
-
-Clone with `--recursive`, or let `make omp` initialise the submodule. Each command moves a
-detached checkout onto qmachu first.
-
-## herdr
-
-`config/herdr/` is linked out of the store, so the herdr settings UI and Herdr.app write straight
-back here. Images are copied, since the app never loads them through a link. After editing a
-mod, run `touch -h ~/.config/herdr-app/mods/<mod>/main.js` to make the app reload it.
-
-herdr-core brings a terminal lost to a reboot back as a bare shell and never re-runs its program
-(herdrdev/herdr-app#974). paddock fills the gap for Claude:
-
-    SessionStart   paddock herdr start    keep {session, cwd, transcript} for $HC_TERMINAL_ID
-    SessionEnd     paddock herdr end      drop it on /exit; a signal (reboot) keeps it
-    first prompt   paddock herdr resume   recovered root shell runs claude --resume <session>
-
-A sandboxed claude cannot reach herdr-core (its socket would let it drive every terminal), so
-paddock pins `--session-id` and keeps the record from outside. Records live in
-`$HARNESS_STATE/herdr/<terminal>.json`. The zshrc in infra/nix calls `herdr resume` only when the
-record file exists. The resume runs only in the terminal's root shell, skips terminals an agent
-started and sessions that never got a message, and prunes records of closed terminals.
-`HARNESS_E2E_HERDR=1 go test ./e2e -run Herdr` drives the whole chain on this machine's
-herdr-core with a real claude session.
-
-## Vendored skills
-
-Lauren Tan's pstack and Samuel Reed's skills live in `skills/` beside ours. `skills/vendor.sh`
-pins each upstream and updates it by a 3-way merge, so our edits stay in the tree:
-
-    upstream @ pin ─┬─▶ ours: skills/ as it is     ─┐
-                    └─▶ theirs: upstream @ new rev ─┴─▶ merged, pin bumped
-
-| Command | Does |
-|---|---|
-| `skills/vendor.sh update <source\|all> [rev]` | merge upstream (default: its HEAD); a conflict exits 3 with resolve steps |
-| `skills/vendor.sh diff <source\|all>` | the edits we carry on top of the pinned upstream |
-
-The `harness-mechanics` skill maps pstack's Cursor mechanics onto each agent.
-
-| Command | Use |
-|---|---|
-| `/poteto-mode` | route any task to the matching playbook |
-| `/how` `/why` | code walkthrough, design archaeology |
-| `/architect` `/tdd` `/blast-radius` | shape first, failing test first, what else breaks |
-| `/arena` `/interrogate` | competing attempts, adversarial review |
-| `/review` (omp: `/skill:review`) | K sampled read-only GPT reviewers, vote-merged, fix-or-rebut loop on a PR |
-| `/correct` `/unslop` `/reflect` | encode lessons, cut AI prose, learn from a session |
-
-Samuel Reed's:
-
-| Command | Use |
-|---|---|
-| `/rethink` | first-principles review: three competing architectures, proofs of concept, one migration plan |
-| `/ambition` | a measured campaign for 10-100x speed, half the code, or invariants proven as property tests |
-| `/swarm` | workers across Claude, Codex, omp and Gemini in one Redis room, watched on `swarm board` |
-| `/refine` | find the real goal, beat the reflex answer, ask only forks it would lose a bet on; enters by itself on design work |
-
-## Before a commit
-
-1. `cd src && go test ./...`
-2. `PADDOCK_E2E_SANDBOX=1 go test ./e2e -run SandboxOnThisMachine`, on macOS and on Linux.
-3. `/leak-check` before any push.
+| `paddock sync` | Force re-render of harness configs, rules and skill links |
+| `paddock doctor` | Check harness binaries, sandbox enforcer, gateway and state |
+| `paddock resume [query]` | Search past sessions across all harnesses, restore if pruned, and resume |
+| `paddock memory search\|read\|sql\|status\|sync\|check` | Query, inspect, verify or sync the transcript archive and FTS5 index |
+| `paddock enter [cmd]` | Enter the project's devenv shell (sandboxed when enabled) |
+| `paddock approve` | Trust the current project's `devenv.nix` non-interactively |
+| `paddock hook zsh` | Print the zsh `cd` hook for automatic devenv entry |
+| `paddock audit\|transcript\|replay` | Inspect past `nono` sandbox sessions (macOS) |
+| `paddock diagrams <file.md>` | Lint box-drawing diagrams in Markdown files |
+| `paddock judge fetch\|train\|gate\|bench` | Manage and benchmark the local command judge |
