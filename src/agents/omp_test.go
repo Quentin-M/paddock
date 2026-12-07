@@ -65,8 +65,8 @@ func TestOmpSyncGateway(t *testing.T) {
 	if skills["enableAgentsUser"] != false || cfg["personality"] != "pragmatic" {
 		t.Errorf("base not merged: %v", cfg)
 	}
-	if c := cfg["compaction"].(map[string]any); c["idleTimeoutSeconds"] != 3000 {
-		t.Errorf("compaction.idleTimeoutSeconds = %v, want 3000", c["idleTimeoutSeconds"])
+	if c := cfg["compaction"].(map[string]any); c["idleTimeoutSeconds"] != 3000 || c["thresholdTokens"] != 420000 {
+		t.Errorf("compaction = %v, want idleTimeoutSeconds 3000, thresholdTokens 420000", c)
 	}
 	if cfg["memory"].(map[string]any)["backend"] != "off" || cfg["mnemopi"] != nil {
 		t.Errorf("memory = %v %v", cfg["memory"], cfg["mnemopi"])
