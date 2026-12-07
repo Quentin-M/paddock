@@ -46,24 +46,3 @@ func hasDraft(box []string) bool {
 	}
 	return false
 }
-
-// boxHolds is whether the box holds exactly want, laid out by wrapping alone: each screen line is
-// the next piece of want, and a wrap may drop one space at the break and nothing else, so a space,
-// marker or character the user added fails the match. A screen cannot show trailing spaces.
-func boxHolds(box []string, want string) bool {
-	w, pos := []rune(want), 0
-	for i, l := range box {
-		s := []rune(l)
-		if len(s) == 0 {
-			return false
-		}
-		if i > 0 && pos < len(w) && w[pos] == ' ' {
-			pos++
-		}
-		if pos+len(s) > len(w) || string(w[pos:pos+len(s)]) != l {
-			return false
-		}
-		pos += len(s)
-	}
-	return len(box) > 0 && pos == len(w)
-}

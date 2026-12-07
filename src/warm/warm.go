@@ -1,32 +1,31 @@
 // Package warm keeps an idle Claude Code session's prompt cache warm, then compacts it. Claude
-// Code's hooks call it; its timer types into the session's own cmux, herdr, herdr-core (hc) or tmux
-// pane.
+// Code's hooks call it; its timer sends into the session's own herdr-core (hc) terminal.
 //
-//	Stop hook ──▶ cancel the old timer, spawn a timer ──▶ wait for the transcript to flush,
-//	              read the cache TTL, sleep TTL-margin
-//	UserPromptSubmit ──▶ our own ping? keep the count : real prompt, reset it and cancel the timer
-//	timer fires ──▶ idle? input box empty twice? ──▶ ping 1..N-1  keep-alive
-//	                                                 ping N       ask for the handoff files
-//	                                                 then         /compact
-//	SessionEnd ──▶ cancel the timer, drop the state
+//	Stop hook ──▶ kill the old timer, spawn a timer ──▶ wait for the transcript to flush,
+//	              read the cache TTL, sleep TTL - min(300, TTL/5)
+//	UserPromptSubmit ──▶ our own ping? keep the count : real prompt, kill the timer, count 0
+//	timer fires ──▶ idle? box empty twice? ──▶ ping 1..N-1  keep-alive
+//	                                           ping N       ask for the handoff files
+//	                                           then         /compact
+//	SessionEnd ──▶ kill the timer, drop the state
 //
-// Each ping ends a turn, so its Stop hook arms the next cycle. After the compaction the
-// SessionStart(compact) hook restores the handoff.
-//
-// State is a directory per session (see session) behind one lock that is never held across a sleep
-// or terminal I/O. A generation number moves when a timer is cancelled (a re-arm, a real prompt,
-// SessionEnd), never for our own ping's prompt hook; after every unlocked terminal call a worker
-// takes the lock again and, if the generation moved or the directory is gone, touches nothing.
+// Each ping ends a turn, so its Stop hook arms the next cycle; after the compaction the
+// SessionStart(compact) hook restores the handoff. A session's state is three files: timer (its
+// pid), pings, and pending (ping number and text in flight). Claude Code runs a session's hooks
+// one at a time. A ping counts once it is delivered: its prompt hook or the timer's finished send
+// commits it, so a send killed by a re-arm, a prompt or SessionEnd never counts.
 package warm
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,43 +41,40 @@ const Tag = "[cache-warmer]"
 // KeepAlive is the ping that holds the cache.
 const KeepAlive = Tag + " Keep-alive ping to hold the prompt cache. Reply with only: ok"
 
-// Config is the warmer's knobs; each reads PADDOCK_WARM_<NAME> (seconds for a time) so tests
-// run in seconds.
-type Config struct {
-	Pings     int           // PINGS: pings before the compaction
-	MinTokens int           // MIN_TOKENS: below this context a cold rewrite is cheap
-	Delay     time.Duration // DELAY: replaces TTL-margin; HasDelay says it was set
-	HasDelay  bool
-	Flush     time.Duration // FLUSH: Stop fires before the turn's usage line is written
-	Settle    time.Duration // SETTLE: the input box must read empty twice, this far apart
-	Hold      time.Duration // HOLD: the longest an hc send may be held
-	Poll      time.Duration // POLL: between read-backs of the typed ping
-	Quiet     time.Duration // QUIET: between looks for cmux's notification of our ping
+const logMax = 1 << 20
+
+// config is the warmer's knobs; each reads PADDOCK_WARM_<NAME> (seconds for a time), so tests run
+// in seconds.
+type config struct {
+	pings, minTokens int
+	delay            time.Duration // DELAY replaces TTL - margin when set
+	hasDelay         bool
+	flush            time.Duration // Stop fires before the turn's usage line is written
+	settle           time.Duration // the box must read empty twice, this far apart
+	hold             time.Duration // the longest an hc send may wait on a draft
 }
 
-func configFrom(env sys.Env) Config {
-	secs := func(name string, def time.Duration, ok func(float64) bool) (time.Duration, bool) {
+func configFrom(env sys.Env) config {
+	secs := func(name string, def time.Duration) (time.Duration, bool) {
 		v, err := strconv.ParseFloat(strings.TrimSpace(env.Get("PADDOCK_WARM_"+name)), 64)
-		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || !ok(v) {
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return def, false
 		}
 		return time.Duration(v * float64(time.Second)), true
 	}
-	nonneg := func(v float64) bool { return v >= 0 }
-	pos := func(v float64) bool { return v > 0 }
 	num := func(name string, def int) int {
 		if n, err := strconv.Atoi(strings.TrimSpace(env.Get("PADDOCK_WARM_" + name))); err == nil && n >= 0 {
 			return n
 		}
 		return def
 	}
-	c := Config{Pings: num("PINGS", 3), MinTokens: num("MIN_TOKENS", 50_000)}
-	c.Delay, c.HasDelay = secs("DELAY", 0, nonneg)
-	c.Flush, _ = secs("FLUSH", 2*time.Second, nonneg)
-	c.Settle, _ = secs("SETTLE", time.Second, nonneg)
-	c.Hold, _ = secs("HOLD", 5*time.Second, pos)
-	c.Poll, _ = secs("POLL", 200*time.Millisecond, pos)
-	c.Quiet, _ = secs("QUIET", time.Second, pos)
+	c := config{pings: num("PINGS", 3), minTokens: num("MIN_TOKENS", 50_000)}
+	c.delay, c.hasDelay = secs("DELAY", 0)
+	c.flush, _ = secs("FLUSH", 2*time.Second)
+	c.settle, _ = secs("SETTLE", time.Second)
+	if c.hold, _ = secs("HOLD", 5*time.Second); c.hold == 0 {
+		c.hold = 5 * time.Second
+	}
 	return c
 }
 
@@ -86,12 +82,12 @@ func configFrom(env sys.Env) Config {
 type Runner struct {
 	Env   sys.Env
 	State string // paddock's state dir
-	Self  string // this binary: the timer and the quiet pass re-run it
+	Self  string // this binary: the timer re-runs it
 	Stdin io.Reader
 }
 
 // Run is `paddock warm stop|prompt|end` (hooks: they print nothing and exit 0, whatever happens)
-// or the detached `timer` and `quiet` they spawn.
+// or the detached `timer` they spawn.
 func (r Runner) Run(argv []string) int {
 	if len(argv) == 0 {
 		return usageExit()
@@ -104,17 +100,11 @@ func (r Runner) Run(argv []string) int {
 	case "end":
 		r.hook("SessionEnd", r.onEnd)
 	case "timer":
-		if len(argv) != 8 {
+		if len(argv) != 7 {
 			return usageExit()
 		}
 		r.State = argv[1]
-		r.runTimer(argv[2:])
-	case "quiet":
-		if len(argv) != 5 {
-			return usageExit()
-		}
-		r.State = argv[1]
-		r.runQuiet(argv[2], argv[3], argv[4])
+		r.timer(session{r.State, argv[2]}, argv[3], argv[4], argv[5], argv[6])
 	default:
 		return usageExit()
 	}
@@ -124,9 +114,78 @@ func (r Runner) Run(argv []string) int {
 func usageExit() int {
 	fmt.Fprintln(os.Stderr, `usage: paddock warm stop|prompt|end   (Claude Code hook payload on stdin)
   stop     after a turn: arm the timer that keeps the prompt cache warm, then compacts
-  prompt   before a prompt: a real one resets the count and cancels the timer
-  end      session over: cancel the timer, drop the state`)
+  prompt   before a prompt: a real one resets the count and kills the timer
+  end      session over: kill the timer, drop the state`)
 	return 2
+}
+
+// session is one Claude Code session's state directory.
+type session struct{ state, sid string }
+
+func (s session) dir() string                { return filepath.Join(s.state, "warm", s.sid) }
+func (s session) file(name string) string    { return filepath.Join(s.dir(), name) }
+func (s session) read(name string) string    { b, _ := os.ReadFile(s.file(name)); return string(b) }
+func (s session) write(name, v string) error { return os.WriteFile(s.file(name), []byte(v), 0o600) }
+func (s session) pings() int                 { n, _ := strconv.Atoi(s.read("pings")); return n }
+
+// log appends one line to the shared log, rotating it past 1 MiB.
+func (s session) log(msg string) {
+	path := filepath.Join(s.state, "warm", "warmer.log")
+	if fi, err := os.Stat(path); err == nil && fi.Size() > logMax {
+		_ = os.Rename(path, path+".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s %s\n", time.Now().Format("2006-01-02T15:04:05"), s.sid, msg)
+}
+
+// killTimer ends the session's timer and its hc send, which share the timer's process group. The
+// command line is checked first: after a reboot the file may name an unrelated process, or
+// another session's timer.
+func (s session) killTimer() {
+	pid, _ := strconv.Atoi(s.read("timer"))
+	_ = os.Remove(s.file("timer"))
+	if pid > 0 && strings.Contains(command(pid)+" ", " warm timer "+s.state+" "+s.sid+" ") {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+}
+
+// command is a process's command line; "" when there is no such process.
+func command(pid int) string { return ps(pid, "command=") }
+
+// started tells a live Claude Code apart from a new process that reused its pid.
+func started(pid int) string { return ps(pid, "lstart=") }
+
+func ps(pid int, field string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ps", "-ww", "-o", field, "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// hook decodes the payload and runs fn; bad input is logged and the hook still exits 0.
+func (r Runner) hook(event string, fn func(session, payload)) {
+	var p payload
+	err := json.NewDecoder(io.LimitReader(r.Stdin, 16<<20)).Decode(&p)
+	s := session{r.State, p.SessionID}
+	if err == nil && (p.SessionID == "" || strings.ContainsAny(p.SessionID, `/\.`)) {
+		err = errors.New("no session id")
+	}
+	if err == nil {
+		err = os.MkdirAll(s.dir(), 0o700)
+	}
+	if err != nil {
+		_ = os.MkdirAll(filepath.Join(r.State, "warm"), 0o700)
+		session{r.State, "?"}.log("error: bad input event=" + event)
+		return
+	}
+	fn(s, p)
 }
 
 // payload is the part of a Claude Code hook payload the warmer reads.
@@ -136,143 +195,149 @@ type payload struct {
 	Prompt     string `json:"prompt"`
 }
 
-// hook decodes the payload and runs fn; bad input is logged and the hook still exits 0.
-func (r Runner) hook(event string, fn func(session, payload)) {
-	var p payload
-	err := json.NewDecoder(io.LimitReader(r.Stdin, 16<<20)).Decode(&p)
-	sid := strings.Map(func(c rune) rune {
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
-			return c
-		}
-		return -1
-	}, p.SessionID)
-	if err != nil || sid == "" {
-		logLine(r.State, "", "error: bad input event="+event)
-		return
-	}
-	fn(newSession(r.State, sid), p)
-}
-
-func (r Runner) log(s session, msg string) { logLine(r.State, s.sid, msg) }
-
-// processStarted tells a live Claude Code apart from a new process that reused its pid; "" when
-// there is no such process.
-func processStarted(pid int) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// spawn starts a detached copy of this binary: its own session, no stdio, never waited for.
-func (r Runner) spawn(args ...string) (int, error) {
-	cmd := exec.Command(r.Self, append([]string{"warm"}, args...)...)
-	cmd.Env = r.Env.Environ()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return 0, err
-	}
-	pid := cmd.Process.Pid
-	return pid, cmd.Process.Release()
-}
-
 func (r Runner) onStop(s session, p payload) {
-	t, ok := detect(r.Env)
-	if !ok {
-		r.log(s, "skip: no supported terminal")
+	pane := r.Env.Get("HC_TERMINAL_ID")
+	if pane == "" || strings.HasPrefix(pane, "-") {
+		s.log("skip: not in an hc terminal")
 		return
 	}
 	pid, _ := strconv.Atoi(r.Env.Get("CLAUDE_PID"))
 	if pid <= 0 {
-		r.log(s, "skip: no CLAUDE_PID")
+		s.log("skip: no CLAUDE_PID")
 		return
 	}
-	start := processStarted(pid)
-	cfg := configFrom(r.Env)
-	if err := s.mkdir(); err != nil {
-		r.log(s, "error: "+err.Error())
+	s.killTimer()
+	if s.pings() > configFrom(r.Env).pings {
+		s.log("skip: done")
 		return
 	}
-	err := s.locked(func() {
-		// cmux's own Stop hook posts a notification for every turn, our pings included: after a
-		// ping's turn, dismiss it.
-		if since := s.read("quiet"); since != "" {
-			s.rm("quiet")
-			if t.mux == muxCmux {
-				r.spawnQuiet(s, t.pane, since)
-			}
-		}
-		s.killTimers()
-		if s.readInt("pings") > cfg.Pings {
-			r.log(s, "skip: done")
-			return
-		}
-		tpid, err := r.spawn("timer", r.State, s.sid, p.Transcript, t.mux, t.pane, strconv.Itoa(pid), start)
-		if err != nil {
-			r.log(s, "error: "+err.Error())
-			return
-		}
-		// The marker is what makes the timer current; it exists before the lock is let go.
-		s.write(s.timerFile(tpid), "")
-	})
-	if err != nil {
-		r.log(s, "error: "+err.Error())
+	cmd := exec.Command(r.Self, "warm", "timer", r.State, s.sid, p.Transcript, pane, strconv.Itoa(pid), started(pid))
+	cmd.Env = r.Env.Environ()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		s.log("error: " + err.Error())
+		return
 	}
-}
-
-func (r Runner) spawnQuiet(s session, surface, since string) {
-	if _, err := r.spawn("quiet", r.State, s.sid, surface, since); err != nil {
-		r.log(s, "error: "+err.Error())
+	if err := s.write("timer", strconv.Itoa(cmd.Process.Pid)); err != nil {
+		s.log("error: " + err.Error())
 	}
-}
-
-// same is whether two prompts are one text, whatever line endings the terminal gave a paste.
-func same(a, b string) bool {
-	norm := func(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")) }
-	return norm(a) == norm(b)
+	_ = cmd.Process.Release()
 }
 
 func (r Runner) onPrompt(s session, p payload) {
-	if s.mkdir() != nil {
+	n, text, _ := strings.Cut(s.read("pending"), "\n")
+	_ = os.Remove(s.file("pending"))
+	if text != "" && strings.TrimSpace(p.Prompt) == strings.TrimSpace(text) {
+		_ = s.write("pings", n)
 		return
 	}
-	_ = s.locked(func() {
-		pending := s.read("pending")
-		s.rm("pending", "quiet")
-		if pending != "" && same(p.Prompt, pending) {
-			// Our own ping: it counts once, from here or from the sender, whichever comes first,
-			// and the generation stays, so the sender goes on.
-			if n := s.read("pending_pings"); n != "" {
-				s.write("pings", n)
-			}
-			s.rm("pending_pings")
-			if s.has("sent_at") {
-				_ = os.Rename(s.file("sent_at"), s.file("quiet"))
-			}
-			return
-		}
-		s.killTimers()
-		s.rm("pending_pings", "sent_at")
-		s.write("pings", "0")
-	})
+	s.killTimer()
+	_ = s.write("pings", "0")
 }
 
 func (r Runner) onEnd(s session, _ payload) {
-	_ = s.locked(func() {
-		s.killTimers()
-		_ = os.RemoveAll(s.dir)
-	})
+	s.killTimer()
+	_ = os.RemoveAll(s.dir())
 }
 
-// handoffPing is ping N: it asks for the handoff files while the session still holds its context,
-// ahead of the compaction that follows.
-func handoffPing(state, sid string) string {
-	return Tag + " Idle handoff before compaction.\n" + handoff.Request(state, sid) + "\nThen reply with only: ok"
+// timer is the detached process a Stop arms: one cycle of the warmer for one session.
+func (r Runner) timer(s session, transcript, pane, claude, claudeStarted string) {
+	defer func() {
+		if s.read("timer") == strconv.Itoa(os.Getpid()) {
+			_ = os.Remove(s.file("timer"))
+		}
+	}()
+	cfg := configFrom(r.Env)
+	time.Sleep(cfg.flush)
+	recs := tail(transcript)
+	ttl := cacheTTL(recs)
+	if ttl == 0 {
+		s.log("skip: no cache info")
+		return
+	}
+	tokens := contextTokens(recs)
+	if tokens < cfg.minTokens {
+		s.log(fmt.Sprintf("skip: small context tokens=%d", tokens))
+		return
+	}
+	delay := time.Duration(ttl-min(300, ttl/5)) * time.Second
+	wait := delay
+	if cfg.hasDelay {
+		wait = cfg.delay
+	}
+	armed := time.Now()
+	n := s.pings() + 1
+	s.log(fmt.Sprintf("armed ttl=%d delay=%d sleep=%s tokens=%d pings=%d/%d", ttl, int(delay.Seconds()),
+		strconv.FormatFloat(wait.Seconds(), 'f', -1, 64), tokens, n-1, cfg.pings))
+	time.Sleep(wait)
+
+	pid, _ := strconv.Atoi(claude)
+	idle := func() bool {
+		if lastActivity(transcript).After(armed) {
+			s.log("skip: session active")
+			return false
+		}
+		if claudeStarted == "" || started(pid) != claudeStarted {
+			s.log("skip: claude exited")
+			return false
+		}
+		return true
+	}
+	if !idle() || !emptyBox(s, pane, cfg.settle) || !idle() {
+		return
+	}
+
+	text, what := KeepAlive, fmt.Sprintf("warm %d/%d", n, cfg.pings)
+	switch {
+	case n == cfg.pings:
+		text, what = Tag+" Idle handoff before compaction.\n"+handoff.Request(s.state, s.sid)+"\nThen reply with only: ok", "handoff"
+	case n > cfg.pings:
+		text, what = "/compact", "compact"
+	}
+	if s.write("pending", strconv.Itoa(n)+"\n"+text) != nil {
+		return // SessionEnd removed the directory
+	}
+	if err := send(pane, text, cfg.hold); err != nil {
+		_ = os.Remove(s.file("pending"))
+		s.log("abort: " + err.Error())
+		return
+	}
+	_ = s.write("pings", strconv.Itoa(n)) // a /compact may fire no prompt hook
+	s.log(what)
 }
 
-// flatten is a ping as one line. Typed into a pane, a newline would press Enter or insert a break
-// the read-back cannot match; hc pastes, so it keeps the text as is.
-func flatten(text string) string { return strings.Join(strings.Fields(text), " ") }
+// emptyBox is whether Claude Code's input box reads empty twice, settle apart: nobody is typing.
+// hc send appends to a draft it cannot see as a person's, so the warmer looks for itself.
+func emptyBox(s session, pane string, settle time.Duration) bool {
+	for i := range 2 {
+		if i > 0 {
+			time.Sleep(settle)
+		}
+		out, err := exec.Command("hc", "read", pane).Output()
+		box, ok := parseBox(string(out))
+		if err != nil || !ok {
+			s.log("skip: cannot read screen")
+			return false
+		}
+		if hasDraft(box) {
+			s.log("skip: draft in input")
+			return false
+		}
+	}
+	return true
+}
+
+// send pastes and submits text with one `hc send`, from the terminal itself so it arrives bare. A
+// send still waiting on a draft after hold is killed, so the ping never lands in a later turn.
+func send(pane, text string, hold time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), hold)
+	defer cancel()
+	err := exec.CommandContext(ctx, "hc", "send", pane, text).Run()
+	if ctx.Err() != nil {
+		return errors.New("hc send held, ping left unsent")
+	}
+	if err != nil {
+		return fmt.Errorf("hc send: %w", err)
+	}
+	return nil
+}
