@@ -662,9 +662,9 @@ func TestEveryAgentReachesTheSameMemory(t *testing.T) {
 	eq(t, cl["autoDreamEnabled"], false, "claude's own dream off")
 	eq(t, get(cl, "hooks", "UserPromptSubmit", 0, "hooks", 0, "command"), self+" memory recall", "claude recall hook")
 	eq(t, get(cl, "hooks", "SessionStart", 0, "hooks", 1, "command"), self+" memory context --no-index", "claude opening hook")
-	if get(cl, "hooks", "Stop") != nil {
-		t.Error("claude Stop hook registered")
-	}
+	eq(t, get(cl, "hooks", "UserPromptSubmit", 0, "hooks", 1, "command"), self+" warm prompt", "claude warm prompt hook")
+	eq(t, get(cl, "hooks", "Stop", 0, "hooks", 0, "command"), self+" warm stop", "claude warm stop hook")
+	eq(t, get(cl, "hooks", "SessionEnd", 0, "hooks", 1, "command"), self+" warm end", "claude warm end hook")
 	cfg := readYAML(t, f.omp("config.yml"))
 	eq(t, cfg["memory"], map[string]any{"backend": "off"}, "omp memory")
 	eq(t, get(cfg, "sharpshooter", "enabled"), false, "omp sharpshooter")

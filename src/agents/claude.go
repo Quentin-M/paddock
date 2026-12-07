@@ -102,9 +102,13 @@ func (c claude) Sync(ctx *Ctx) error {
 			{"SessionStart", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "start", Timeout: 10},
 				{Type: "command", Command: self + " memory context --no-index", Timeout: 10}}},
 				{Matcher: "compact", Hooks: []Hook{{Type: "command", Command: self + " handoff restore", Timeout: 10}}}}},
-			{"UserPromptSubmit", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " memory recall", Timeout: 10}}}}},
+			{"UserPromptSubmit", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " memory recall", Timeout: 10},
+				{Type: "command", Command: self + " warm prompt", Timeout: 10}}}}},
 			{"PostToolUse", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " handoff tool", Timeout: 10}}}}},
-			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10}}}}},
+			// warm keeps an idle session's prompt cache warm, then compacts it; omp does both itself.
+			{"Stop", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " warm stop", Timeout: 10}}}}},
+			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10},
+				{Type: "command", Command: self + " warm end", Timeout: 10}}}}},
 		},
 		IdleCompact: true,
 		Env:         claudeEnv(m),
@@ -123,6 +127,9 @@ func (c claude) Sync(ctx *Ctx) error {
 	}
 	return nil
 }
+
+// cacheWarmerPlugin is the external plugin `paddock warm` replaces.
+const cacheWarmerPlugin = "cc-cache-warmer@cc-cache-warmer"
 
 // writeSettings sets the launcher's keys over the existing settings.json, so keys claude and other
 // tools write (enabledPlugins, herdr's hook, autoMode) survive a relaunch. hooks keeps every group
@@ -155,6 +162,12 @@ func writeSettings(path string, s claudeSettings, self string) error {
 	}
 	if s.APIKeyHelper == "" {
 		delete(have, "apiKeyHelper") // a gateway helper left from a previous launch would hijack auth
+	}
+	// The external warmer plugin did what `paddock warm` does; both would ping every session.
+	if plugins, ok := have["enabledPlugins"].(map[string]any); ok {
+		if _, ok := plugins[cacheWarmerPlugin]; ok {
+			fsx.Put(plugins, cacheWarmerPlugin, false)
+		}
 	}
 	return fsx.Write(path, fsx.DumpJSON(have))
 }

@@ -58,6 +58,30 @@ func TestRecallStaysQuiet(t *testing.T) {
 	}
 }
 
+// A cache-warmer ping is one more turn of context for every later turn: recall adds nothing to it,
+// and the same words from a person still find the past session.
+func TestRecallSkipsTheCacheWarmersPings(t *testing.T) {
+	tr, x := recallTree(t)
+	x.Close()
+	words := "why does the withdrawal approve wait on sanctions again?"
+	in := HookInput{Cwd: "/w/gg", SessionID: "now"}
+	in.Prompt = "[cache-warmer] " + words
+	text, ix, err := RecallFor(ctx, tr.state, in)
+	must(t, err)
+	if text != "" || ix != nil {
+		t.Errorf("recall for a warmer ping = %q (index %v), want nothing", text, ix)
+	}
+	in.Prompt = words
+	text, ix, err = RecallFor(ctx, tr.state, in)
+	must(t, err)
+	if ix != nil {
+		defer ix.Close()
+	}
+	if !strings.Contains(text, "old#0") {
+		t.Errorf("recall for the same words from a person = %q, want the past session", text)
+	}
+}
+
 func TestMCPServesTheTools(t *testing.T) {
 	_, x := recallTree(t)
 	s := &Server{Index: x, Project: Key("/w/gg")}
