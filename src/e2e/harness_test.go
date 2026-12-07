@@ -1057,3 +1057,43 @@ func TestInsideASandboxTheAgentStartsInPlace(t *testing.T) {
 	out = f.launchEnv(map[string]string{"SBX_SESSION": "abc"}, "--claude", "hi")
 	eq(t, out.Argv[1:], []string{"--permission-mode", "auto", "hi"}, "plain session argv")
 }
+
+// paddock cache reads the TTL of each agent's cache write from its own usage report and fails
+// when an agent wrote 5-minute entries.
+func TestCacheReportsEachAgentsTTL(t *testing.T) {
+	f := newFixture(t)
+	write(t, filepath.Join(f.tmp, "bin", "claude"), `#!/bin/sh
+echo '{"usage":{"cache_creation":{"ephemeral_1h_input_tokens":51380,"ephemeral_5m_input_tokens":0}},"modelUsage":{"claude-opus-5-5":{}}}'
+`)
+	write(t, filepath.Join(f.tmp, "bin", "omp"), `#!/bin/sh
+echo '{"type":"message_end","message":{"role":"user"}}'
+echo '{"type":"message_end","message":{"role":"assistant","provider":"gw","model":"big","usage":{"cacheWrite":629,"cttl":{"ephemeral5m":629}}}}'
+`)
+	for _, b := range []string{"claude", "omp"} {
+		must(t, os.Chmod(filepath.Join(f.tmp, "bin", b), 0o755))
+	}
+	cache := func(args ...string) (string, int) {
+		cmd := exec.Command(harnessBin, args...)
+		cmd.Dir = f.tmp
+		for k, v := range f.env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		out, err := cmd.Output()
+		code := 0
+		if e, ok := err.(*exec.ExitError); ok {
+			code = e.ExitCode()
+		} else {
+			must(t, err)
+		}
+		return string(out), code
+	}
+	out, code := cache("cache")
+	contains(t, out, "claude  claude-opus-5-5", "claude model")
+	contains(t, out, "1h   1h=51380 5m=0", "claude 1h write")
+	contains(t, out, "omp     gw/big", "omp model")
+	contains(t, out, "5m   1h=0 5m=629", "omp 5m write")
+	eq(t, code, 1, "a 5m agent fails the check")
+	out, code = cache("--claude", "cache")
+	eq(t, code, 0, "claude alone passes")
+	eq(t, strings.Count(out, "\n"), 1, "only the flagged agent runs")
+}

@@ -117,6 +117,7 @@ to a project's `devenv.nix` show a diff for one-key approval before launch.
 |---|---|
 | `paddock sync` | Force re-render of harness configs, rules and skill links |
 | `paddock doctor` | Check harness binaries, sandbox enforcer, gateway and state |
+| `paddock [--claude\|--omp] [--model M] cache` | Send each agent a one-line prompt through its gateway or subscription and print the TTL its cache write got; exit 1 on a 5-minute write |
 | `paddock resume [query]` | Search past sessions across all harnesses, restore if pruned, and resume |
 | `paddock memory search\|read\|sql\|status\|sync\|check` | Query, inspect, verify or sync the transcript archive and FTS5 index |
 | `paddock enter [cmd]` | Enter the project's devenv shell (sandboxed when enabled) |

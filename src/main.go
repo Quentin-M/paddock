@@ -4,6 +4,7 @@
 //
 //	paddock [--claude|--omp] [--model ROLE_OR_ID] [--no-sandbox|--judge] [agent args...]
 //	paddock sync | doctor
+//	paddock [--claude|--omp] [--model M] cache   (probe each agent: exit 1 if a cache write is 5m)
 //	paddock hook zsh                 (print the zsh hook: cd into a devenv project enters it)
 //	paddock enter [--hook] [cmd...]  (the project's environment: sandboxed when it says so)
 //	paddock approve                  (evaluate the project and trust that state, without a terminal)
@@ -51,11 +52,12 @@ func main() {
 }
 
 // commands are paddock's own; any other first word goes to the agent.
-var commands = []string{"sync", "doctor", "hook", "enter", "approve", "audit", "transcript", "replay",
+var commands = []string{"sync", "doctor", "cache", "hook", "enter", "approve", "audit", "transcript", "replay",
 	"diagrams", "memory", "resume", "herdr", "judge", "tunnel", "bridge"}
 
 type args struct {
 	agent            agents.Driver
+	picked           bool // a launcher flag named the agent
 	model            string
 	noSandbox, judge bool
 	cmd              string // one of commands, "" for a launch
@@ -76,7 +78,7 @@ func parse(argv []string, env sys.Env) (args, error) {
 	for ; i < len(argv); i++ {
 		arg := argv[i]
 		if d, ok := agents.Flagged(arg); ok {
-			a.agent = d
+			a.agent, a.picked = d, true
 		} else if arg == "--no-sandbox" {
 			a.noSandbox = true
 		} else if arg == "--judge" {
@@ -148,6 +150,8 @@ func run(argv []string) (int, error) {
 	case "doctor":
 		doctor(ctx)
 		return 0, nil
+	case "cache":
+		return cacheCmd(ctx, a)
 	case "hook":
 		return 0, hookCmd(ctx, a.rest)
 	case "enter":
