@@ -59,13 +59,19 @@ type attribution struct {
 // IdleCompactMinTokens matches omp's compaction.idleThresholdTokens; claude's default is 200K.
 const IdleCompactMinTokens = "100000"
 
-// claudeEnv keeps idle gaps under an hour on cache reads, defers MCP tool schemas, and runs
-// subagents on the fast role. Explore and background tasks use the haiku alias, which the gateway
-// lacks.
+// AutoCompactWindow puts claude's compaction near 417K (window minus its 33K margin), next to omp's
+// compaction.thresholdTokens. Opus loses multi-hop accuracy past ~256K while retrieval holds to
+// ~900K, and a 1M window compacts at ~967K with no room left for the summary.
+const AutoCompactWindow = "450000"
+
+// claudeEnv keeps idle gaps under an hour on cache reads, compacts well before the 1M edge, defers
+// MCP tool schemas, and runs subagents on the fast role. Explore and background tasks use the haiku
+// alias, which the gateway lacks.
 func claudeEnv(m *config.Models) map[string]string {
 	fast := m.RoleModel("claude", "fast")
 	return map[string]string{
 		"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": IdleCompactMinTokens,
+		"CLAUDE_CODE_AUTO_COMPACT_WINDOW":     AutoCompactWindow,
 		"ENABLE_PROMPT_CACHING_1H":            "1",
 		"ENABLE_TOOL_SEARCH":                  "true",
 		"CLAUDE_CODE_SUBAGENT_MODEL":          fast,

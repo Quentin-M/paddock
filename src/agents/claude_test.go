@@ -40,7 +40,8 @@ func TestClaudeSyncGateway(t *testing.T) {
 	}
 	env, _ := s["env"].(map[string]any)
 	for k, want := range map[string]string{"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "100000",
-		"ENABLE_PROMPT_CACHING_1H": "1", "ENABLE_TOOL_SEARCH": "true",
+		"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "450000",
+		"ENABLE_PROMPT_CACHING_1H":        "1", "ENABLE_TOOL_SEARCH": "true",
 		"CLAUDE_CODE_SUBAGENT_MODEL": "small", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "small"} {
 		if env[k] != want {
 			t.Errorf("env[%s] = %v, want %s", k, env[k], want)
