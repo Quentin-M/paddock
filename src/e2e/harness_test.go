@@ -670,6 +670,7 @@ func TestEveryAgentReachesTheSameMemory(t *testing.T) {
 	eq(t, get(cfg, "sharpshooter", "enabled"), false, "omp sharpshooter")
 	eq(t, get(readJSON(t, f.omp("mcp.json")), "mcpServers", "memory", "command"), f.p("bin/paddock"), "omp memory server")
 	contains(t, read(t, f.omp("extensions/paddock-memory.ts")), `"before_agent_start"`, "omp recall extension")
+	contains(t, read(t, f.omp("extensions/paddock-handoff.ts")), `const WARN_AT = 380000;`, "omp handoff extension")
 }
 
 func TestHarnessDefaultPicksHarness(t *testing.T) {

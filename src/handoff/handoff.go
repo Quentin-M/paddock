@@ -1,0 +1,193 @@
+// Package handoff carries a session's working state across a compaction. Near the compaction
+// point the agent is told, once, to write its handoff file and update its initiative file while it
+// still holds the full context; after the compaction both files come back verbatim. Every harness
+// calls the same two entry points from its own hooks: Tool after each tool call, Restore after a
+// compaction.
+package handoff
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// WarnAt is the context size that triggers the warning: claude compacts near 417K and omp at 420K,
+// which leaves the agent about 40K tokens to write both files.
+const WarnAt = 380_000
+
+// maxFile bounds what Restore reads back from each file.
+const maxFile = 64 << 10
+
+// initiativeKey opens the handoff line naming the initiative file.
+const initiativeKey = "Initiative:"
+
+// Input is the hook payload: claude's on stdin, or the same fields from omp's extension, which
+// sends the context size itself in Tokens.
+type Input struct {
+	SessionID  string `json:"session_id"`
+	Cwd        string `json:"cwd"`
+	Transcript string `json:"transcript_path"`
+	Tokens     int    `json:"tokens"`
+}
+
+// Read decodes a hook payload; it must name a session and an absolute cwd.
+func Read(r io.Reader) (Input, error) {
+	var in Input
+	if err := json.NewDecoder(io.LimitReader(r, 4<<20)).Decode(&in); err != nil {
+		return in, fmt.Errorf("hook payload: %w", err)
+	}
+	if in.SessionID == "" || strings.ContainsAny(in.SessionID, `/\`) || strings.Contains(in.SessionID, "..") {
+		return in, fmt.Errorf("hook payload session_id %q is not a session id", in.SessionID)
+	}
+	if !filepath.IsAbs(in.Cwd) {
+		return in, fmt.Errorf("hook payload cwd %q is not absolute", in.Cwd)
+	}
+	return in, nil
+}
+
+// Path is the session's handoff file under the state dir.
+func Path(state, session string) string { return filepath.Join(state, "handoff", session+".md") }
+
+func marker(state, session string) string { return Path(state, session) + ".warned" }
+
+// Tool returns the warning when the context has reached WarnAt and this compaction cycle has not
+// been warned yet; "" otherwise.
+func Tool(state string, in Input) (string, error) {
+	tokens := in.Tokens
+	if tokens == 0 && in.Transcript != "" {
+		t, err := transcriptTokens(in.Transcript)
+		if err != nil {
+			return "", err
+		}
+		tokens = t
+	}
+	if tokens < WarnAt {
+		return "", nil
+	}
+	m := marker(state, in.SessionID)
+	if _, err := os.Stat(m); err == nil {
+		return "", nil
+	}
+	if err := os.MkdirAll(filepath.Dir(m), 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(m, nil, 0o600); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`Context is at %dK tokens and compacts at about 420K. Before your next step, while you still hold the full context:
+1. Write %s: what you are doing right now, the exact next steps, jobs and shells in flight, open hypotheses, and pointers (paths, SHAs, branches, PRs, commands). When the work has an initiative file, its first line is "%s <absolute path>".
+2. Update that initiative file (sections TODO / PROGRESS / REFUTED / DONE); start one in the repo for work that will outlive this session.
+Both files come back to you verbatim after the compaction.`, tokens/1000, Path(state, in.SessionID), initiativeKey), nil
+}
+
+// Restore returns the handoff file and the initiative file it names, for the context a compaction
+// just replaced, and arms the warning for the next cycle. "" when the session wrote no handoff.
+func Restore(state string, in Input) (string, error) {
+	if err := os.Remove(marker(state, in.SessionID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	path := Path(state, in.SessionID)
+	handoff, err := readBounded(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Your handoff, written before this compaction (%s):\n\n%s\n", path, handoff)
+	if ini := initiative(handoff, in.Cwd); ini != "" {
+		text, err := readBounded(ini)
+		if err != nil {
+			fmt.Fprintf(&b, "\nThe initiative file %s does not read: %v\n", ini, err)
+		} else {
+			fmt.Fprintf(&b, "\nYour initiative file (%s):\n\n%s\n", ini, text)
+		}
+	}
+	return b.String(), nil
+}
+
+// initiative is the path on the handoff's "Initiative:" line, resolved against cwd.
+func initiative(handoff, cwd string) string {
+	for line := range strings.Lines(handoff) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), initiativeKey)
+		if !ok {
+			continue
+		}
+		p := strings.Trim(strings.TrimSpace(rest), "`")
+		if p == "" {
+			return ""
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(cwd, p)
+		}
+		return p
+	}
+	return ""
+}
+
+func readBounded(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxFile {
+		return string(data[:maxFile]) + "\n[cut at 64 KiB]", nil
+	}
+	return string(data), nil
+}
+
+// transcriptTokens is the prompt size of claude's newest main-thread request: the last assistant
+// entry with usage in the transcript's final 1 MiB.
+func transcriptTokens(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() > 1<<20 {
+		if _, err := f.Seek(st.Size()-1<<20, io.SeekStart); err != nil {
+			return 0, err
+		}
+	}
+	type usage struct {
+		Input       int `json:"input_tokens"`
+		CacheRead   int `json:"cache_read_input_tokens"`
+		CacheCreate int `json:"cache_creation_input_tokens"`
+	}
+	type entry struct {
+		Type      string `json:"type"`
+		Sidechain bool   `json:"isSidechain"`
+		Message   struct {
+			Usage *usage `json:"usage"`
+		} `json:"message"`
+	}
+	tokens := 0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if !bytes.Contains(line, []byte(`"usage"`)) {
+			continue
+		}
+		var e entry
+		if json.Unmarshal(line, &e) != nil || e.Type != "assistant" || e.Sidechain || e.Message.Usage == nil {
+			continue
+		}
+		u := e.Message.Usage
+		tokens = u.Input + u.CacheRead + u.CacheCreate
+	}
+	return tokens, sc.Err()
+}

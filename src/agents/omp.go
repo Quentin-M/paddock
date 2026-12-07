@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/fsx"
+	"github.com/Quentin-M/paddock/handoff"
 )
 
 // omp is oh-my-pi.
@@ -163,7 +165,10 @@ func (o omp) Sync(ctx *Ctx) error {
 	}{"mcp.json", mcp}, struct {
 		name string
 		data []byte
-	}{ompMemoryExt, ompMemoryExtension(ctx)})
+	}{ompMemoryExt, ompMemoryExtension(ctx)}, struct {
+		name string
+		data []byte
+	}{ompHandoffExt, ompHandoffExtension(ctx)})
 	for _, f := range files {
 		if err := fsx.Write(filepath.Join(d, f.name), f.data); err != nil {
 			return err
@@ -270,6 +275,17 @@ const ompMemoryExt = "extensions/paddock-memory.ts"
 func ompMemoryExtension(ctx *Ctx) []byte {
 	self, _ := json.Marshal(ctx.Self())
 	return []byte(strings.Replace(ompMemoryTS, "__PADDOCK__", string(self), 1))
+}
+
+//go:embed omp/paddock-handoff.ts
+var ompHandoffTS string
+
+const ompHandoffExt = "extensions/paddock-handoff.ts"
+
+// ompHandoffExtension runs `paddock handoff` from omp's tool and compaction events.
+func ompHandoffExtension(ctx *Ctx) []byte {
+	self, _ := json.Marshal(ctx.Self())
+	return []byte(strings.NewReplacer("__PADDOCK__", string(self), "__WARN_AT__", strconv.Itoa(handoff.WarnAt)).Replace(ompHandoffTS))
 }
 
 // ompMCP is agent/mcp.json with the memory server set: servers added through omp's /mcp stay.
