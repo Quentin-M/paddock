@@ -7,6 +7,8 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+
+	"github.com/Quentin-M/paddock/warm"
 )
 
 const recentSessions = 8
@@ -72,8 +74,12 @@ func Opening(ctx context.Context, state string, in HookInput, withIndex bool) (s
 	return b.String(), nil
 }
 
-// RecallFor is the recall context for one prompt.
+// RecallFor is the recall context for one prompt. None for the cache warmer's own pings: each recall
+// injected into one is context paid for on every later turn.
 func RecallFor(ctx context.Context, state string, in HookInput) (string, *Index, error) {
+	if strings.HasPrefix(in.Prompt, warm.Tag) {
+		return "", nil, nil
+	}
 	x, err := OpenIndex(state)
 	if err != nil {
 		return "", nil, err

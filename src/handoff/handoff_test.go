@@ -5,7 +5,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func usageLine(tokens int, sidechain bool) string {
@@ -82,6 +85,36 @@ func TestRestoreBringsBackBothFiles(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("restore lacks %q:\n%s", want, got)
 		}
+	}
+	// A second compaction with no handoff written since must not bring back the finished one.
+	if again, err := Restore(state, in); err != nil || again != "" {
+		t.Fatalf("stale handoff restored again: %q, %v", again, err)
+	}
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(Path(state, "s2"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := Restore(state, in); !strings.Contains(again, "rerun gate 3") {
+		t.Fatalf("handoff rewritten after the last restore not restored: %q", again)
+	}
+}
+
+// Parallel tool calls run the hook at once; exactly one of them warns.
+func TestToolWarnsOnceUnderParallelCalls(t *testing.T) {
+	state := t.TempDir()
+	in := Input{SessionID: "s3", Cwd: "/tmp", Tokens: WarnAt}
+	var warned atomic.Int32
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if got, err := Tool(state, in); err == nil && got != "" {
+				warned.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := warned.Load(); n != 1 {
+		t.Fatalf("%d of 16 parallel calls warned, want 1", n)
 	}
 }
 

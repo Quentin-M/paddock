@@ -34,6 +34,10 @@ rules/ · skills/ · config/  (+ ~/.paddock/ machine layer)
   gateway or native subscriptions.
 - **Session recovery & local judge:** sessions automatically resume in their Herdr panes after a
   reboot, and `--judge` optionally gates unsandboxed host commands with a local model.
+- **Long sessions that stay cheap and on track:** at 380K tokens, 40K before compaction, the
+  agent writes a handoff file and updates its initiative file; both come back verbatim after
+  the compaction, in Claude Code and omp alike. `paddock warm` keeps an idle Claude Code
+  session's 1h prompt cache warm with short pings, asks for that handoff, then compacts it.
 
 ## Rules
 

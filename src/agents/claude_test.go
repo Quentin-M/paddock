@@ -59,8 +59,9 @@ func TestClaudeSyncGateway(t *testing.T) {
 	// opens with the latest sessions, and every prompt gets its recall.
 	self := "'" + filepath.Join(ctx.State, "bin", "paddock") + "'"
 	for e, want := range map[string][]string{"SessionStart": {self + " herdr start", self + " memory context --no-index"},
-		"UserPromptSubmit": {self + " memory recall"}, "SessionEnd": {self + " herdr end"},
-		"PostToolUse": {self + " handoff tool"}} {
+		"UserPromptSubmit": {self + " memory recall", self + " warm prompt"},
+		"SessionEnd":       {self + " herdr end", self + " warm end"},
+		"Stop":             {self + " warm stop"}, "PostToolUse": {self + " handoff tool"}} {
 		groups := hooks[e].([]any)
 		g := groups[0].(map[string]any)
 		var got []string
@@ -83,9 +84,6 @@ func TestClaudeSyncGateway(t *testing.T) {
 	if g := hooks["SessionStart"].([]any)[1].(map[string]any); g["matcher"] != "compact" ||
 		g["hooks"].([]any)[0].(map[string]any)["command"] != self+" handoff restore" {
 		t.Errorf("SessionStart compact group = %v, want %s handoff restore", g, self)
-	}
-	if _, ok := hooks["Stop"]; ok {
-		t.Errorf("Stop hook registered: %v", hooks["Stop"])
 	}
 	if s["autoDreamEnabled"] != false || s["autoMemoryEnabled"] != true || s["cleanupPeriodDays"] != 365.0 {
 		t.Errorf("memory settings: dream %v, auto memory %v, cleanup %v; want claude's dream off, its memory on, "+
@@ -114,6 +112,27 @@ func TestClaudeModelNarrowContext(t *testing.T) {
 	m.Raw["roles"].(map[string]any)["default"] = "rev"
 	if got := ClaudeModel(m); got != "rev" {
 		t.Errorf("model = %q, want rev", got)
+	}
+}
+
+// The plugin `paddock warm` replaces is switched off where the user has it, and nothing else in
+// enabledPlugins changes; a settings file without it gets no entry.
+func TestClaudeSyncDisablesTheCacheWarmerPlugin(t *testing.T) {
+	ctx := fixture(t, &config.Models{Raw: map[string]any{}})
+	path := filepath.Join(ctx.Sys.Home, ".claude", "settings.json")
+	write(t, path, `{"enabledPlugins": {"cc-cache-warmer@cc-cache-warmer": true, "slack@claude-plugins-official": true}}`, 0o644)
+	for range 2 {
+		must(t, (claude{}).Sync(ctx))
+	}
+	p, _ := settingsOf(t, ctx)["enabledPlugins"].(map[string]any)
+	if p["cc-cache-warmer@cc-cache-warmer"] != false || p["slack@claude-plugins-official"] != true || len(p) != 2 {
+		t.Errorf("enabledPlugins = %v, want the warmer false and slack kept", p)
+	}
+
+	write(t, path, `{"enabledPlugins": {"slack@claude-plugins-official": true}}`, 0o644)
+	must(t, (claude{}).Sync(ctx))
+	if p, _ := settingsOf(t, ctx)["enabledPlugins"].(map[string]any); len(p) != 1 {
+		t.Errorf("enabledPlugins = %v, want no warmer entry added", p)
 	}
 }
 

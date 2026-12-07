@@ -78,33 +78,64 @@ func Tool(state string, in Input) (string, error) {
 		return "", nil
 	}
 	m := marker(state, in.SessionID)
-	if _, err := os.Stat(m); err == nil {
-		return "", nil
-	}
 	if err := os.MkdirAll(filepath.Dir(m), 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(m, nil, 0o600); err != nil {
+	// Parallel tool calls run this hook concurrently: the exclusive create lets one of them warn.
+	f, err := os.OpenFile(m, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return "", nil
+	}
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`Context is at %dK tokens and compacts at about 420K. Before your next step, while you still hold the full context:
-1. Write %s: what you are doing right now, the exact next steps, jobs and shells in flight, open hypotheses, and pointers (paths, SHAs, branches, PRs, commands). When the work has an initiative file, its first line is "%s <absolute path>".
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Context is at %dK tokens and compacts at about 420K. Before your next step, while you still hold the full context:\n%s",
+		tokens/1000, Request(state, in.SessionID)), nil
+}
+
+// Request asks the agent to write its handoff file and update its initiative file; the warning
+// above and the cache warmer's last idle ping before a compaction both send it.
+func Request(state, session string) string {
+	return fmt.Sprintf(`1. Write %s. Its first line is "%s <absolute path>" when the work has an initiative file. Sections, each only when it has content:
+   - Where we are: done, in progress right now, blocked.
+   - Subagents and jobs: id, status, what it does, where its output lands. Leave them running.
+   - Key files: path:line and why each matters.
+   - Decisions and why, so they are not relitigated.
+   - Next steps, ordered, each with its expected outcome.
+   - Dead ends and gotchas.
+   - Resume commands: directory, branch, HEAD SHA, the exact commands to get back to work.
+   Point to files, PRs and plans rather than pasting them. Every SHA, PR number, path and id comes from a command you ran or from this conversation; look it up or leave it out.
 2. Update that initiative file (sections TODO / PROGRESS / REFUTED / DONE); start one in the repo for work that will outlive this session.
-Both files come back to you verbatim after the compaction.`, tokens/1000, Path(state, in.SessionID), initiativeKey), nil
+Both files come back to you verbatim after the compaction.`, Path(state, session), initiativeKey)
 }
 
 // Restore returns the handoff file and the initiative file it names, for the context a compaction
-// just replaced, and arms the warning for the next cycle. "" when the session wrote no handoff.
+// just replaced, and arms the warning for the next cycle. "" when the session wrote no handoff, or
+// none since the last restore: an old handoff would point the agent at finished work.
 func Restore(state string, in Input) (string, error) {
 	if err := os.Remove(marker(state, in.SessionID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
 	path := Path(state, in.SessionID)
-	handoff, err := readBounded(path)
+	st, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {
+		return "", err
+	}
+	restored := path + ".restored"
+	if last, err := os.Stat(restored); err == nil && !st.ModTime().After(last.ModTime()) {
+		return "", nil
+	}
+	handoff, err := readBounded(path)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(restored, nil, 0o600); err != nil {
 		return "", err
 	}
 	var b strings.Builder

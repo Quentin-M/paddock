@@ -14,6 +14,7 @@
 //	paddock diagrams <file.md>...    (lint box-drawing diagrams; exit 1 on any issue)
 //	paddock memory path|context|recall|mcp|sync|search|read|sql|restore|status ...
 //	paddock handoff tool|restore     (agent hooks: ask for the handoff near compaction, restore it after)
+//	paddock warm stop|prompt|end     (claude hooks: keep an idle session's prompt cache warm, then compact it)
 //	paddock resume [QUERY]           (pick a past session of any agent, restore it, resume it)
 //	paddock herdr start|end|resume
 //	paddock judge fetch | train [--force] | gate [--status on|off] | bench run|compare ...
@@ -54,7 +55,7 @@ func main() {
 
 // commands are paddock's own; any other first word goes to the agent.
 var commands = []string{"sync", "doctor", "cache", "hook", "enter", "approve", "audit", "transcript", "replay",
-	"diagrams", "memory", "handoff", "resume", "herdr", "judge", "tunnel", "bridge"}
+	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge"}
 
 type args struct {
 	agent            agents.Driver
@@ -126,6 +127,8 @@ func run(argv []string) (int, error) {
 		return memoryCmd(env, a.rest)
 	case "handoff":
 		return handoffCmd(env, a.rest)
+	case "warm":
+		return warmCmd(env, a.rest)
 	case "judge":
 		return 0, judgeCmd(env, a.rest)
 	case "audit", "transcript", "replay":
