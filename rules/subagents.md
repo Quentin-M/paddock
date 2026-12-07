@@ -24,6 +24,11 @@ DONE     concrete check that proves it (command, test, or question answered)
   dependencies; give shared edits a single integration owner.
 - **Fresh by default.** Send fix rounds, retries and follow-ups to a fresh subagent carrying the
   original brief, later directives, and the prior report/branch rather than dragging stale context.
+- **End idle agents.** An agent idle past its 1-hour cache rewrites its whole context on the next
+  message: a 600K teammate costs about $5 on Opus to read one line. When a subagent or teammate
+  finishes and nothing for it is due within the hour, shut it down; new work goes to a fresh one
+  carrying the brief, the prior report and the branch. Panes driven through `hc` are full sessions:
+  the cache warmer keeps them warm, then compacts them after about 3½ idle hours.
 - **Protect the context & clock.** Ask for conclusions, not file dumps (every returned token is
   re-read on later lead turns). Subagents run fast checks scoped to their files only; the lead runs
   full builds and integration suites once at the join.
