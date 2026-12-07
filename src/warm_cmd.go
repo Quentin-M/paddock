@@ -8,7 +8,7 @@ import (
 )
 
 // warmCmd is `paddock warm`: Claude Code's Stop, UserPromptSubmit and SessionEnd hooks, and the
-// detached timer and quiet pass they spawn. A hook never fails the session: warm.Run exits 0.
+// detached timer they spawn. A hook never fails the session: warm.Run exits 0.
 func warmCmd(env sys.Env, argv []string) (int, error) {
 	self, err := os.Executable()
 	if err != nil {

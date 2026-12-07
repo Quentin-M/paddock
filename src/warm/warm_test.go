@@ -5,686 +5,412 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/Quentin-M/paddock/handoff"
+	"github.com/Quentin-M/paddock/sys"
 )
 
-// Each test is a row of the failure matrix from the cache-warmer's plan, driven through the real
-// hook entry points and a real detached timer (the test binary re-run as `warm timer`) against
-// fake cmux, herdr, hc and tmux binaries that record every call. A row that expects nothing to
-// happen first waits for the evidence that the machinery ran, so doing nothing cannot pass it.
-
-func sendOf(r *rig, sub string) bool { return strings.Contains(r.calls(), sub) }
-
-// pending is the text of the ping in flight.
-func (r *rig) pending() string {
-	return strings.TrimSpace(r.readFile(filepath.Join(r.sdir(), "pending")))
-}
-
-func (r *rig) hc() {
-	r.unset("CMUX_SURFACE_ID")
-	r.set("HC_TERMINAL_ID", "t7")
-}
-
-func TestRow01OneHourCacheArmsAtThreeThousandThreeHundredAndTheHookReturnsFast(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	start := time.Now()
-	r.stop()
-	if took := time.Since(start); took > 1500*time.Millisecond {
-		t.Errorf("Stop hook took %v", took)
+// The detached timer re-runs the binary as `<bin> warm timer ...`: the test binary stands in.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "warm" {
+		os.Exit(Runner{Env: sys.OSEnv(), Self: os.Args[0], Stdin: os.Stdin}.Run(os.Args[2:]))
 	}
-	r.waitLog("armed ttl=3600 delay=3300 sleep=0.4 tokens=200510 pings=0/3")
+	os.Exit(m.Run())
 }
 
-func TestRow02FiveMinuteCacheArmsAtTwoHundredForty(t *testing.T) {
-	r := newRig(t)
-	r.transcript("5m", 200000)
-	r.stop()
-	r.waitLog("armed ttl=300 delay=240")
+// fakeHC draws Claude Code's input box from $FAKE_BOX for `hc read` and logs each `hc send` that
+// completes; FAKE_HC_HOLD holds a send that long first, as hc does on a draft.
+const fakeHC = `#!/usr/bin/env bash
+case $1 in
+  read) [ -n "${FAKE_READ_FAIL:-}" ] && exit 1
+    printf '  ⎿  done\n\n────────\n❯ %s\n────────\n  status\n' "$(cat "$FAKE_BOX")" ;;
+  send) [ -z "${FAKE_HC_HOLD:-}" ] || sleep "$FAKE_HC_HOLD"
+    n=$(ls "$FAKE_DIR"/sent.* 2>/dev/null | wc -l | tr -d ' ')
+    printf '%s' "$3" >"$FAKE_DIR/sent.$((n + 1))"
+    if [ -n "${FAKE_HC_FAIL_AFTER:-}" ]; then until [ -e "$FAKE_DIR/go" ]; do sleep 0.02; done; exit 1; fi ;;
+esac
+`
+
+type rig struct {
+	t              *testing.T
+	dir, state, tr string
+	env            sys.Env
+	claude         *exec.Cmd
 }
 
-func TestRow03NoTerminalSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.unset("CMUX_SURFACE_ID")
-	r.stop()
-	r.mustHave("skip: no supported terminal")
-	r.window()
-	if len(r.glob(filepath.Join(r.sdir(), "timer.*"))) != 0 || r.sends() != 0 || strings.Contains(r.log(), "armed") {
-		t.Errorf("a timer armed without a terminal:\n%s", r.log())
+const sid = "S1"
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "bin", "hc"), []byte(fakeHC), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{t: t, dir: dir, state: filepath.Join(dir, "state"), tr: filepath.Join(dir, "t.jsonl")}
+	r.claude = exec.Command("sleep", "600")
+	if err := r.claude.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		r.hook("end", "")
+		_ = r.claude.Process.Kill()
+		_ = r.claude.Wait()
+	})
+	r.env = sys.Env{
+		"PATH": filepath.Join(dir, "bin") + ":" + os.Getenv("PATH"), "HC_TERMINAL_ID": "t7",
+		"CLAUDE_PID": strconv.Itoa(r.claude.Process.Pid), "FAKE_DIR": dir, "FAKE_BOX": filepath.Join(dir, "box"),
+		"PADDOCK_WARM_FLUSH": "0.05", "PADDOCK_WARM_DELAY": "0.3", "PADDOCK_WARM_SETTLE": "0.05",
+	}
+	r.box("")
+	r.transcript("1h", 200_000)
+	return r
 }
 
-func TestRow04NoCacheInfoSkips(t *testing.T) {
-	r := newRig(t)
-	r.writeFile(r.tr, `{"type":"assistant","message":{"usage":{"input_tokens":90000}}}`+"\n")
-	r.stop()
-	r.waitLog("skip: no cache info")
-	r.mustNotHave("armed")
-}
-
-func TestRow05SmallContextSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 1000)
-	r.stop()
-	r.waitLog("skip: small context tokens=1510")
-	r.mustNotHave("armed")
-}
-
-func TestRow06ReArmReplacesTheFirstTimer(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("armed") // the first timer is sleeping toward its own fire
-	r.stop()
-	r.waitLogN("armed", 2)
-	r.waitLog("warm 1/3")
-	r.window()
-	r.mustSend(1)
-	if n := strings.Count(r.log(), "warm 1/3"); n != 1 {
-		t.Errorf("%d warm 1/3 lines, want 1", n)
+func (r *rig) box(s string) {
+	if err := os.WriteFile(r.env["FAKE_BOX"], []byte(s), 0o600); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
-func TestRow07FireSendsTheKeepAliveAndEnter(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("warm 1/3")
-	if !sendOf(r, "send --surface SURF-1 "+KeepAlive+"\n") || !sendOf(r, "send-key --surface SURF-1 enter\n") {
-		t.Errorf("calls:\n%s", r.calls())
+// transcript is a session whose last turn wrote a cache entry of that lifetime and context size.
+func (r *rig) transcript(ttl string, tokens int) {
+	split := `"ephemeral_1h_input_tokens":10`
+	switch ttl {
+	case "5m":
+		split = `"ephemeral_5m_input_tokens":10`
+	case "none":
+		split = ``
 	}
-	if r.pending() != KeepAlive {
-		t.Errorf("pending = %q, want the ping", r.pending())
+	ts := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+	line := fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":%d,"cache_creation_input_tokens":10,"cache_creation":{%s}}}}`+"\n", ts, tokens-20, split)
+	if err := os.WriteFile(r.tr, []byte(line), 0o600); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
-// cycle plays Claude Code through a whole warming run, one fire at a time: the ping's own prompt,
-// its reply, and the Stop that ends its turn.
-func cycle(r *rig, whats ...string) (texts []string) {
-	r.transcript("1h", 200000)
-	r.stop()
-	for _, what := range whats {
-		r.waitLog(what)
-		text := r.pending()
-		texts = append(texts, text)
-		r.prompt(text)
-		r.transcript("1h", 200000)
-		r.stop()
+// activity appends a user record dated now: the session was used after the arm.
+func (r *rig) activity() {
+	f, err := os.OpenFile(r.tr, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	return texts
+	defer f.Close()
+	fmt.Fprintf(f, `{"type":"user","timestamp":%q}`+"\n", time.Now().UTC().Format(time.RFC3339Nano))
 }
 
-func TestRows08And09And11TheCycleKeepsAliveHandsOffCompactsAndStops(t *testing.T) {
-	r := newRig(t)
-	texts := cycle(r, "warm 1/3", "warm 2/3", "handoff", "compact")
-	r.waitLog("skip: done")
-	r.window()
-	r.mustSend(4)
-	if got := r.pings(); got != "4" {
-		t.Errorf("pings = %q, want 4: our own prompts count once each and never reset", got)
+func (r *rig) hook(event, prompt string) {
+	in := fmt.Sprintf(`{"session_id":%q,"transcript_path":%q,"prompt":%q}`, sid, r.tr, prompt)
+	if code := (Runner{Env: r.env, State: r.state, Self: os.Args[0], Stdin: strings.NewReader(in)}).Run([]string{event}); code != 0 {
+		r.t.Fatalf("warm %s exited %d", event, code)
 	}
-	if n := strings.Count(r.log(), "armed"); n != 4 {
-		t.Errorf("%d arms, want 4 (the Stop after the compaction does not re-arm)", n)
+}
+
+func (r *rig) sends() []string {
+	var out []string
+	for i := 1; ; i++ {
+		b, err := os.ReadFile(filepath.Join(r.dir, "sent."+strconv.Itoa(i)))
+		if err != nil {
+			return out
+		}
+		out = append(out, string(b))
 	}
-	hand := texts[2]
-	for _, want := range []string{Tag + " Idle handoff before compaction.", handoff.Path(r.state, sid), "Then reply with only: ok"} {
-		if !strings.Contains(hand, want) {
-			t.Errorf("handoff ping lacks %q:\n%s", want, hand)
+}
+
+func (r *rig) log() string {
+	b, _ := os.ReadFile(filepath.Join(r.state, "warm", "warmer.log"))
+	return string(b)
+}
+
+func (r *rig) timerRunning() bool {
+	pid, _ := strconv.Atoi(session{r.state, sid}.read("timer"))
+	return pid > 0 && strings.Contains(command(pid), " warm timer ")
+}
+
+// waitLog waits for the log to hold want; it fails on timeout.
+func (r *rig) waitLog(want string) {
+	r.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if strings.Contains(r.log(), want) {
+			return
 		}
 	}
-	if strings.Contains(hand, "\n") {
-		t.Errorf("a typed ping holds a newline, which would press Enter or break the read-back:\n%s", hand)
-	}
-	if texts[0] != KeepAlive || texts[1] != KeepAlive || texts[3] != "/compact" {
-		t.Errorf("texts = %q", texts)
-	}
+	r.t.Fatalf("log never had %q:\n%s", want, r.log())
 }
 
-// hc pastes, so the handoff ping keeps handoff.Request as it is, and the next fire compacts.
-func TestHandoffPingCarriesTheRequestThenTheNextFireCompacts(t *testing.T) {
+// settle waits until the session's timer has exited, so the absence of a send means something.
+func (r *rig) settle() {
+	r.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if !r.timerRunning() {
+			return
+		}
+	}
+	r.t.Fatal("timer never exited")
+}
+
+// One cycle per Stop: pings 1..N-1 hold the cache, ping N asks for the handoff, the next one
+// compacts, and a Stop after the compaction arms nothing.
+func TestCycleWarmsThenHandsOffThenCompacts(t *testing.T) {
 	r := newRig(t)
-	r.hc()
-	texts := cycle(r, "warm 1/3", "warm 2/3", "handoff", "compact")
-	sent := r.hcTexts()
-	if len(sent) != 4 || sent[3] != "/compact" {
-		t.Fatalf("hc sent %q", sent)
+	r.env["PADDOCK_WARM_PINGS"] = "2"
+	for i, want := range []string{"warm 1/2", "handoff", "compact"} {
+		r.hook("stop", "")
+		r.waitLog(want)
+		r.settle()
+		got := r.sends()
+		if len(got) != i+1 {
+			t.Fatalf("after %s: %d sends, want %d", want, len(got), i+1)
+		}
+		if got[i] != "/compact" { // /compact may run no prompt hook; the timer counts it
+			r.hook("prompt", got[i]) // the ping arrives as a prompt: it keeps the count
+		}
 	}
-	want := Tag + " Idle handoff before compaction.\n" + handoff.Request(r.state, sid) + "\nThen reply with only: ok"
-	if sent[2] != want || texts[2] != want {
-		t.Errorf("ping 3 = %q, want %q", sent[2], want)
+	got := r.sends()
+	if got[0] != KeepAlive || !strings.Contains(got[1], handoff.Path(r.state, sid)) || got[2] != "/compact" {
+		t.Fatalf("sends = %q", got)
 	}
-	if !strings.Contains(sent[2], handoff.Path(r.state, sid)) {
-		t.Errorf("ping 3 does not name %s", handoff.Path(r.state, sid))
-	}
+	r.hook("stop", "")
 	r.waitLog("skip: done")
-}
-
-func TestRow10UserPromptCancelsTheTimer(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("armed")
-	r.prompt("real question")
-	r.window()
-	r.mustSend(0)
-	if r.pings() != "0" || len(r.glob(filepath.Join(r.sdir(), "timer.*"))) != 0 {
-		t.Errorf("pings %q, timers %v", r.pings(), r.glob(filepath.Join(r.sdir(), "timer.*")))
+	if r.timerRunning() {
+		t.Fatal("a timer armed after the compaction")
 	}
 }
 
-func TestRow12ActivityAfterArmSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("armed")
-	time.Sleep(10 * time.Millisecond)
-	r.appendTranscript(fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"usage":{}}}`, stamp()))
-	r.waitLog("skip: session active")
-	r.mustSend(0)
-}
-
-func TestRow19IdleRecapAndMetadataDoNotCountAsActivity(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("armed")
-	time.Sleep(10 * time.Millisecond)
-	r.appendTranscript(fmt.Sprintf(`{"type":"system","subtype":"away_summary","timestamp":%q}`, stamp()),
-		`{"type":"ai-title","aiTitle":"x"}`)
-	r.waitLog("warm 1/3")
-}
-
-func TestRow13DraftInInputSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.writeFile(r.env["FAKE_BOX"], "half a thought")
-	r.stop()
-	r.waitLog("skip: draft in input")
-	r.mustSend(0)
-	r.mustHave("armed")
-}
-
-func TestRow14UnreadableScreenSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.set("FAKE_SCREEN_FAIL", "1")
-	r.stop()
-	r.waitLog("skip: cannot read screen")
-	r.mustSend(0)
-}
-
-func TestRow15SessionEndCancelsAndDropsTheState(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("armed")
-	r.end()
-	r.window()
-	r.mustSend(0)
-	if _, err := os.Stat(r.sdir()); !os.IsNotExist(err) {
-		t.Errorf("session dir still there: %v", err)
-	}
-}
-
-func TestRow16BadInputExitsZeroAndLogs(t *testing.T) {
-	for name, stdin := range map[string]string{"not json": "not json", "no session": `{"prompt":"x"}`, "empty": ""} {
-		t.Run(name, func(t *testing.T) {
+func TestArmDelayFollowsTheCacheTTL(t *testing.T) {
+	for ttl, want := range map[string]string{"1h": "ttl=3600 delay=3300", "5m": "ttl=300 delay=240"} {
+		t.Run(ttl, func(t *testing.T) {
 			r := newRig(t)
-			for _, sub := range []string{"stop", "prompt", "end"} {
-				if code := r.runner([]byte(stdin)).Run([]string{sub}); code != 0 {
-					t.Errorf("%s exited %d", sub, code)
-				}
-			}
-			if n := strings.Count(r.log(), "error: bad input event="); n != 3 {
-				t.Errorf("%d bad-input lines, want 3:\n%s", n, r.log())
-			}
+			r.transcript(ttl, 200_000)
+			r.hook("stop", "")
+			r.waitLog(want)
 		})
 	}
 }
 
-func TestRow17UsageLineWrittenAfterStopStillArms(t *testing.T) {
-	r := newRig(t)
-	r.set("PADDOCK_WARM_FLUSH", "0.6")
-	r.transcript("1h", 1000)
-	r.stop()
-	r.transcript("1h", 200000)
-	r.waitLog("warm 1/3")
-}
-
-func TestRow18FirstPromptBeforeTheTranscriptExists(t *testing.T) {
-	r := newRig(t)
-	r.prompt("first prompt")
-	if strings.Contains(r.log(), "error") || r.pings() != "0" {
-		t.Errorf("log %q, pings %q", r.log(), r.pings())
-	}
-}
-
-// pingTurn sends our ping and plays its prompt, leaving the turn's Stop to the caller.
-func pingTurn(r *rig) {
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("warm 1/3")
-	r.prompt(r.pending())
-}
-
-func note(id, surface, created string) string {
-	return fmt.Sprintf(`{"id":%q,"surface_id":%q,"created_at":%q,"body":"ok"}`, id, surface, created)
-}
-
-func TestRow20OwnPingsNotificationIsDismissed(t *testing.T) {
-	r := newRig(t)
-	pingTurn(r)
-	r.writeFile(r.env["FAKE_NOTES"], "["+note("N-PING", "SURF-1", time.Now().UTC().Format(time.RFC3339))+"]")
-	r.stop()
-	r.waitLog("quiet: dismissed 1")
-	if !sendOf(r, "dismiss-notification --id N-PING\n") {
-		t.Errorf("calls:\n%s", r.calls())
-	}
-}
-
-func TestRow21OnlyNotificationsSinceTheSendAreDismissed(t *testing.T) {
-	r := newRig(t)
-	pingTurn(r)
-	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z") // a fraction sorts before the same second without one
-	r.writeFile(r.env["FAKE_NOTES"], "["+strings.Join([]string{note("N-OLD", "SURF-1", "2020-01-01T00:00:00Z"),
-		note("N-OTHER", "SURF-2", now), note("N-PING", "SURF-1", now)}, ",")+"]")
-	r.stop()
-	r.waitLog("quiet: dismissed 1")
-	if !sendOf(r, "dismiss-notification --id N-PING\n") || sendOf(r, "N-OLD") || sendOf(r, "N-OTHER") {
-		t.Errorf("calls:\n%s", r.calls())
-	}
-}
-
-func TestRow22AUserTurnIsNotQuieted(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.prompt("real question")
-	r.writeFile(r.env["FAKE_NOTES"], "["+note("N-REAL", "SURF-1", time.Now().UTC().Format(time.RFC3339))+"]")
-	r.stop()
-	r.waitLog("armed")
-	time.Sleep(400 * time.Millisecond)
-	if sendOf(r, "notification") {
-		t.Errorf("calls:\n%s", r.calls())
-	}
-}
-
-func TestRow23NoNotificationEverShowsUp(t *testing.T) {
-	r := newRig(t)
-	pingTurn(r)
-	r.stop()
-	r.waitLog("quiet: none")
-}
-
-func TestRow24TypingBetweenTheTwoReadsSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.set("FAKE_TYPE_ON_READ", "2")
-	r.stop()
-	r.waitLog("skip: draft in input")
-	r.mustSend(0)
-}
-
-// mixed: the user's keystroke lands with the ping, and Enter would submit both.
-func TestRows25And35And37And39AMixedInputBoxIsNeverSubmitted(t *testing.T) {
-	for name, env := range map[string][]string{
-		"row 25 typed character": {"FAKE_USER_TYPES", "h"},
-		"row 35 typed marker":    {"FAKE_USER_TYPES", "❯"},
-		"row 37 typed space":     {"FAKE_USER_SPACE", "4"},
-		"row 39 doubled space":   {"FAKE_USER_SPACE", "14"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newRig(t)
-			r.transcript("1h", 200000)
-			r.set(env...)
-			r.stop()
-			r.waitLog("abort: input changed, ping left unsent")
-			r.mustSend(1)
-			r.mustEnter(0)
-			if _, err := os.Stat(filepath.Join(r.sdir(), "pending")); !os.IsNotExist(err) {
-				t.Errorf("pending kept after an abort: %v", err)
-			}
-			if r.pings() != "" && r.pings() != "0" {
-				t.Errorf("pings = %q, an unsent ping must not count", r.pings())
-			}
-		})
-	}
-}
-
-func TestRow26DeadClaudeCodeSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("armed")
-	r.killClaude()
-	r.waitLog("skip: claude exited")
-	r.mustSend(0)
-}
-
-func TestRow32UnknownClaudeCodeStartTimeSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.killClaude()
-	r.stop()
-	r.waitLog("skip: claude exited")
-	r.mustSend(0)
-	r.mustHave("armed")
-}
-
-func TestRow33PromptDuringTheSettleWaitCancels(t *testing.T) {
-	r := newRig(t)
-	r.set("PADDOCK_WARM_SETTLE", "1.5", "PADDOCK_WARM_DELAY", "0.5")
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("armed")
-	time.Sleep(900 * time.Millisecond) // the first box read is done, the settle wait is running
-	if got := strings.TrimSpace(r.readFile(r.env["FAKE_READS"])); got != "1" {
-		t.Fatalf("%q reads at the prompt, want the timer inside its settle wait", got)
-	}
-	r.prompt("real question")
-	time.Sleep(1800 * time.Millisecond) // past the settle wait
-	r.mustSend(0)
-}
-
-func TestRow34ClaudeExitDuringTheSettleWaitSkips(t *testing.T) {
-	r := newRig(t)
-	r.set("PADDOCK_WARM_SETTLE", "1.5", "PADDOCK_WARM_DELAY", "0.5")
-	r.transcript("1h", 200000)
-	r.stop()
-	r.waitLog("armed")
-	time.Sleep(900 * time.Millisecond)
-	if got := strings.TrimSpace(r.readFile(r.env["FAKE_READS"])); got != "1" {
-		t.Fatalf("%q reads, want the timer inside its settle wait", got)
-	}
-	r.killClaude()
-	r.waitLog("skip: claude exited")
-	r.mustSend(0)
-}
-
-func TestRow36TmuxCopyModeSkips(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.unset("CMUX_SURFACE_ID")
-	r.set("TERM_PROGRAM", "tmux", "TMUX_PANE", "%3", "FAKE_TMUX_MODE", "1")
-	r.stop()
-	r.waitLog("skip: cannot read screen")
-	r.mustSend(0)
-}
-
-func TestRows38And40AWrappedPingStillSends(t *testing.T) {
-	for name, wrap := range map[string]string{"row 38 at spaces": "word", "row 40 mid-word": "hard"} {
-		t.Run(name, func(t *testing.T) {
-			r := newRig(t)
-			r.transcript("1h", 200000)
-			r.set("FAKE_WRAP", wrap)
-			r.stop()
-			r.waitLog("warm 1/3")
-			r.mustSend(1)
-			r.mustEnter(1)
-		})
-	}
-}
-
-func TestRows27To30TheInnermostTerminalGetsTheKeys(t *testing.T) {
-	cases := []struct {
-		name        string
-		env         []string
-		unset, want string
-		not         []string // substrings no call may hold: the outer terminals stay untouched
+// Each guard leaves the pane alone and says why.
+func TestGuardsSendNothing(t *testing.T) {
+	for _, c := range []struct {
+		name, log string
+		setup     func(*rig)
 	}{
-		{"row 27 herdr", []string{"TERM_PROGRAM", "herdr", "HERDR_PANE_ID", "w0:p1"}, "CMUX_SURFACE_ID",
-			"herdr pane send-text w0:p1 " + KeepAlive, nil},
-		{"row 28 tmux", []string{"TERM_PROGRAM", "tmux", "TMUX_PANE", "%3"}, "CMUX_SURFACE_ID",
-			"tmux send-keys -t %3 -l " + KeepAlive, nil},
-		{"row 29 tmux in herdr in cmux", []string{"TERM_PROGRAM", "tmux", "TMUX_PANE", "%3", "HERDR_PANE_ID", "w0:p1"}, "",
-			"tmux send-keys -t %3 -l " + KeepAlive, []string{"herdr pane", "--surface"}},
-		{"row 30 herdr in cmux", []string{"TERM_PROGRAM", "herdr", "HERDR_PANE_ID", "w0:p1"}, "",
-			"herdr pane send-text w0:p1 " + KeepAlive, []string{"--surface"}},
-	}
-	for _, c := range cases {
+		{"not in hc", "skip: not in an hc terminal", func(r *rig) { delete(r.env, "HC_TERMINAL_ID") }},
+		{"no cache info", "skip: no cache info", func(r *rig) { r.transcript("none", 200_000) }},
+		{"small context", "skip: small context tokens=1000", func(r *rig) { r.transcript("1h", 1000) }},
+		{"draft in the box", "skip: draft in input", func(r *rig) { r.box("half a thought") }},
+		{"screen unreadable", "skip: cannot read screen", func(r *rig) { r.env["FAKE_READ_FAIL"] = "1" }},
+		{"claude exited", "skip: claude exited", func(r *rig) { _ = r.claude.Process.Kill(); _ = r.claude.Wait() }},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t)
-			r.transcript("1h", 200000)
-			if c.unset != "" {
-				r.unset(c.unset)
-			}
-			r.set(c.env...)
-			r.stop()
-			r.waitLog("warm 1/3")
-			r.mustSend(1)
-			if !sendOf(r, c.want+"\n") {
-				t.Errorf("calls:\n%s", r.calls())
-			}
-			for _, n := range c.not {
-				if sendOf(r, n) {
-					t.Errorf("calls reached %q:\n%s", n, r.calls())
-				}
+			c.setup(r)
+			r.hook("stop", "")
+			r.waitLog(c.log)
+			r.settle()
+			if s := r.sends(); len(s) != 0 {
+				t.Fatalf("sent %q", s)
 			}
 		})
 	}
 }
 
-func TestRow31LogRotatesPastOneMegabyte(t *testing.T) {
+func TestSessionUsedAfterTheArmIsNotPinged(t *testing.T) {
 	r := newRig(t)
-	r.transcript("1h", 200000)
-	if err := os.MkdirAll(filepath.Join(r.state, "warm"), 0o700); err != nil {
+	r.hook("stop", "")
+	r.waitLog("armed")
+	r.activity()
+	r.waitLog("skip: session active")
+	r.settle()
+	if s := r.sends(); len(s) != 0 {
+		t.Fatalf("sent %q", s)
+	}
+}
+
+// A real prompt, a re-arm or SessionEnd kills the armed timer; only the last Stop's timer sends.
+func TestCancelsKillTheTimer(t *testing.T) {
+	t.Run("real prompt resets the count", func(t *testing.T) {
+		r := newRig(t)
+		_ = os.MkdirAll(session{r.state, sid}.dir(), 0o700)
+		_ = session{r.state, sid}.write("pings", "2")
+		r.hook("stop", "")
+		r.waitLog("armed")
+		r.hook("prompt", "fix the build")
+		time.Sleep(500 * time.Millisecond)
+		if s := r.sends(); len(s) != 0 || r.timerRunning() {
+			t.Fatalf("sent %q after a real prompt", s)
+		}
+		if n := (session{r.state, sid}).pings(); n != 0 {
+			t.Fatalf("pings = %d after a real prompt, want 0", n)
+		}
+	})
+	t.Run("re-arm", func(t *testing.T) {
+		r := newRig(t)
+		r.hook("stop", "")
+		r.waitLog("armed")
+		first := (session{r.state, sid}).read("timer")
+		r.hook("stop", "")
+		pid, _ := strconv.Atoi(first)
+		if second := (session{r.state, sid}).read("timer"); second == first || strings.Contains(command(pid), " warm timer ") {
+			t.Fatalf("re-arm kept timer %s (now %s)", first, second)
+		}
+		r.waitLog("warm 1/3")
+		r.settle()
+		time.Sleep(300 * time.Millisecond)
+		if s := r.sends(); len(s) != 1 || strings.Count(r.log(), "armed") != 2 {
+			t.Fatalf("%d sends after a re-arm, want 1 from the second timer:\n%s", len(s), r.log())
+		}
+	})
+	t.Run("re-arm during a held send does not count it", func(t *testing.T) {
+		r := newRig(t)
+		r.env["FAKE_HC_HOLD"] = "2"
+		r.hook("stop", "")
+		for deadline := time.Now().Add(3 * time.Second); (session{r.state, sid}).read("pending") == ""; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("send never started")
+			}
+		}
+		r.hook("stop", "")
+		for deadline := time.Now().Add(3 * time.Second); strings.Count(r.log(), "armed") < 2; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("second timer never armed:\n%s", r.log())
+			}
+		}
+		if n := (session{r.state, sid}).pings(); n != 0 || !strings.Contains(r.log(), "pings=0/3\n") {
+			t.Fatalf("pings = %d after the killed send, want 0:\n%s", n, r.log())
+		}
+	})
+	t.Run("SessionEnd", func(t *testing.T) {
+		r := newRig(t)
+		r.hook("stop", "")
+		r.waitLog("armed")
+		r.hook("end", "")
+		time.Sleep(500 * time.Millisecond)
+		if s := r.sends(); len(s) != 0 {
+			t.Fatalf("sent %q after SessionEnd", s)
+		}
+		if _, err := os.Stat(session{r.state, sid}.dir()); err == nil {
+			t.Fatal("session dir still there after SessionEnd")
+		}
+	})
+}
+
+// A send hc holds on a draft dies with a real prompt, or at the hold limit; neither counts.
+func TestHeldSend(t *testing.T) {
+	t.Run("dropped at the hold limit", func(t *testing.T) {
+		r := newRig(t)
+		r.env["FAKE_HC_HOLD"], r.env["PADDOCK_WARM_HOLD"] = "3", "0.3"
+		r.hook("stop", "")
+		r.waitLog("abort: hc send held, ping left unsent")
+		r.settle()
+		s := session{r.state, sid}
+		if n := s.pings(); n != 0 || s.read("pending") != "" {
+			t.Fatalf("pings = %d, pending = %q after a dropped send; want 0 and none", n, s.read("pending"))
+		}
+	})
+	t.Run("killed by a real prompt", func(t *testing.T) {
+		r := newRig(t)
+		r.env["FAKE_HC_HOLD"] = "2"
+		r.hook("stop", "")
+		for deadline := time.Now().Add(3 * time.Second); (session{r.state, sid}).read("pending") == ""; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("send never started")
+			}
+		}
+		r.hook("prompt", "my own question")
+		time.Sleep(2500 * time.Millisecond)
+		if s := r.sends(); len(s) != 0 {
+			t.Fatalf("the held ping landed after a real prompt: %q", s)
+		}
+		if n := (session{r.state, sid}).pings(); n != 0 {
+			t.Fatalf("pings = %d, want 0", n)
+		}
+	})
+}
+
+// hc can report an error for a ping Claude Code already took: its prompt hook's count stands.
+func TestFailedSendAfterDeliveryKeepsTheCount(t *testing.T) {
+	r := newRig(t)
+	r.env["FAKE_HC_FAIL_AFTER"] = "1"
+	r.hook("stop", "")
+	for deadline := time.Now().Add(3 * time.Second); len(r.sends()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("send never started")
+		}
+	}
+	r.hook("prompt", r.sends()[0])
+	if err := os.WriteFile(filepath.Join(r.dir, "go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.writeFile(filepath.Join(r.state, "warm", "warmer.log"), strings.Repeat("x", 1_100_000))
-	r.unset("CMUX_SURFACE_ID")
-	r.stop()
-	if n := len(r.log()); n == 0 || n > 1000 {
-		t.Errorf("new log is %d bytes", n)
-	}
-	if fi, err := os.Stat(filepath.Join(r.state, "warm", "warmer.log.1")); err != nil || fi.Size() < 1_000_000 {
-		t.Errorf("warmer.log.1: %v %v", fi, err)
+	r.waitLog("abort: hc send")
+	r.settle()
+	if n := (session{r.state, sid}).pings(); n != 1 {
+		t.Fatalf("pings = %d, want the delivered ping counted once", n)
 	}
 }
 
-func TestRow41HcPastesAndSubmitsInOneCall(t *testing.T) {
+// A timer file left from before a reboot can name an unrelated process or another session's
+// timer; both survive.
+func TestStaleTimerPidIsNotKilled(t *testing.T) {
 	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.hc()
-	r.stop()
-	r.waitLog("warm 1/3")
-	r.mustSend(1)
-	if !sendOf(r, "hc send t7 sent.1\n") || r.hcTexts()[0] != KeepAlive {
-		t.Errorf("calls:\n%s\ntexts %q", r.calls(), r.hcTexts())
+	for name, argv := range map[string][]string{
+		"unrelated":             {"sleep", "600"},
+		"other session's timer": {os.Args[0], "warm", "timer", r.state, "S2", r.tr, "t7", "1", "x"},
+	} {
+		other := exec.Command(argv[0], argv[1:]...)
+		other.Env = append(r.env.Environ(), "PADDOCK_WARM_FLUSH=60")
+		other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // a group leader, like a reused shell
+		if err := other.Start(); err != nil {
+			t.Fatal(err)
+		}
+		exited := make(chan struct{})
+		go func() { _ = other.Wait(); close(exited) }()
+		_ = os.MkdirAll(session{r.state, sid}.dir(), 0o700)
+		_ = session{r.state, sid}.write("timer", strconv.Itoa(other.Process.Pid))
+		time.Sleep(100 * time.Millisecond) // let the child exec, so ps shows its command
+		r.hook("prompt", "hello")
+		select {
+		case <-exited:
+			t.Fatalf("%s: killed a process this session's warmer never started", name)
+		case <-time.After(300 * time.Millisecond):
+		}
+		_ = other.Process.Kill()
+		<-exited
 	}
 }
 
-func TestRow42HcInsideCmuxTypesIntoHc(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.set("HC_TERMINAL_ID", "t7")
-	r.stop()
-	r.waitLog("warm 1/3")
-	if !sendOf(r, "hc send t7 ") || sendOf(r, "send --surface") || sendOf(r, "read-screen") || r.sends() != 1 {
-		t.Errorf("calls:\n%s", r.calls())
+func TestBadInputExitsZeroAndLogs(t *testing.T) {
+	state := t.TempDir()
+	for _, in := range []string{"not json", `{"session_id":"../x"}`} {
+		if code := (Runner{Env: sys.Env{}, State: state, Stdin: strings.NewReader(in)}).Run([]string{"stop"}); code != 0 {
+			t.Fatalf("exit %d on %q", code, in)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(state, "warm", "warmer.log")); strings.Count(string(b), "error: bad input") != 2 {
+		t.Fatalf("log = %q", b)
 	}
 }
 
-func TestRow43HcWithADraftIsLeftAlone(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.hc()
-	r.writeFile(r.env["FAKE_BOX"], "draft")
-	r.stop()
-	r.waitLog("skip: draft in input")
-	r.mustSend(0)
-}
-
-func TestRow44PromptDuringAHeldHcSendCancelsIt(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.hc()
-	r.set("FAKE_HC_HOLD", "30")
-	r.stop()
-	r.waitFile("hc-started")
-	r.waitFor("the held send's sleep", func() bool { return r.pidFile("hc-sleep") > 0 })
-	held := r.pidFile("hc-sleep")
-	r.prompt("my own prompt")
-	r.waitFor("the held send's whole process group to die", func() bool { return !alive(held) })
-	time.Sleep(300 * time.Millisecond)
-	r.mustSend(0)
-	r.mustNotHave("warm")
-	r.mustNotHave("abort")
-	if r.pings() != "0" || len(r.glob(filepath.Join(r.sdir(), "pending*"))) != 0 {
-		t.Errorf("pings %q, pending files %v", r.pings(), r.glob(filepath.Join(r.sdir(), "pending*")))
-	}
-}
-
-func TestRow45HcSendHeldPastTheLimitIsDropped(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.hc()
-	r.set("FAKE_HC_HOLD", "30", "PADDOCK_WARM_HOLD", "0.5")
-	r.stop()
-	r.waitLog("abort: hc send held, ping left unsent")
-	held := r.pidFile("hc-sleep")
-	if held == 0 {
-		t.Fatal("the send never started")
-	}
-	r.waitFor("the held send's process group to die", func() bool { return !alive(held) })
-	r.waitFor("the timer to end", func() bool { return len(r.glob(filepath.Join(r.sdir(), "timer.*"))) == 0 })
-	r.mustSend(0)
-	r.mustNotHave("warm 1/3")
-	if len(r.glob(filepath.Join(r.sdir(), "pending*"))) != 0 || len(r.glob(filepath.Join(r.sdir(), "timer.*"))) != 0 {
-		t.Errorf("state left behind: %v", r.glob(filepath.Join(r.sdir(), "*")))
-	}
-}
-
-// At the hold limit the send gets TERM and 300 ms; one that ignores it and exits 0 inside them was
-// sent.
-func TestHoldLimitKeepsASendThatExitsZeroInTheGrace(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.hc()
-	r.set("FAKE_HC_HOLD", "0.45", "FAKE_HC_IGNORE_TERM", "1", "PADDOCK_WARM_HOLD", "0.3")
-	r.stop()
-	r.waitLog("warm 1/3")
-	r.mustNotHave("abort")
-	r.mustSend(1)
-}
-
-// The prompt hook of our own ping can run before hc send returns: the ping counts once, and the
-// generation does not move, so the sender goes on.
-func TestOwnPromptHookBeforeHcSendReturnsCountsThePingOnce(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.hc()
-	r.set("FAKE_HC_RELEASE", "1")
-	r.stop()
-	r.waitFile("hc-started")
-	r.waitFor("pending", func() bool { return r.pending() != "" })
-	gen := r.readFile(filepath.Join(r.sdir(), "gen"))
-	r.prompt(r.pending())
-	if got := r.pings(); got != "1" {
-		t.Fatalf("pings = %q right after the prompt hook, want 1: it commits pending_pings itself", got)
-	}
-	if got := r.readFile(filepath.Join(r.sdir(), "gen")); got != gen {
-		t.Errorf("generation moved from %s to %s on our own prompt", gen, got)
-	}
-	r.writeFile(filepath.Join(r.dir, "hc-release"), "")
-	r.waitLog("warm 1/3")
-	if got := r.pings(); got != "1" {
-		t.Errorf("pings = %q after the send returned, want 1 (counted once)", got)
-	}
-	if len(r.glob(filepath.Join(r.sdir(), "pending*"))) != 0 || !fileExists(filepath.Join(r.sdir(), "quiet")) {
-		t.Errorf("state: %v", r.glob(filepath.Join(r.sdir(), "*")))
-	}
-}
-
-func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
-
-// A real prompt arrives while hc send is held, and the send still exits 0 (it ignores the TERM
-// that cancels it): the worker finds the generation moved and touches nothing.
-func TestRealPromptDuringHcSendLeavesTheWorkerWithNoStateToTouch(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.hc()
-	r.set("FAKE_HC_RELEASE", "1", "FAKE_HC_IGNORE_TERM", "1")
-	r.stop()
-	r.waitFile("hc-started")
-	r.waitFor("pending", func() bool { return r.pending() != "" })
-	gen := r.readFile(filepath.Join(r.sdir(), "gen"))
-	r.prompt("real question")
-	r.writeFile(filepath.Join(r.dir, "hc-release"), "") // inside the 300 ms the cancelled send is given
-	r.waitFor("the send to land", func() bool { return r.sends() == 1 })
-	time.Sleep(800 * time.Millisecond)
-	if after := r.readFile(filepath.Join(r.sdir(), "gen")); after == gen {
-		t.Errorf("a real prompt left the generation at %s", gen)
-	}
-	r.mustNotHave("warm")
-	if r.pings() != "0" || len(r.glob(filepath.Join(r.sdir(), "*"))) != 2 { // gen and pings only
-		t.Errorf("pings %q, state %v", r.pings(), r.glob(filepath.Join(r.sdir(), "*")))
-	}
-}
-
-// SessionEnd removes the session mid-send; the worker that wakes finds no directory and does not
-// make one.
-func TestSessionEndDuringHcSendIsNotUndone(t *testing.T) {
-	r := newRig(t)
-	r.transcript("1h", 200000)
-	r.hc()
-	r.set("FAKE_HC_RELEASE", "1", "FAKE_HC_IGNORE_TERM", "1")
-	r.stop()
-	r.waitFile("hc-started")
-	r.end()
-	r.writeFile(filepath.Join(r.dir, "hc-release"), "")
-	r.waitFor("the send to land", func() bool { return r.sends() == 1 })
-	time.Sleep(800 * time.Millisecond)
-	if fileExists(r.sdir()) {
-		t.Errorf("session dir recreated: %v", r.glob(filepath.Join(r.sdir(), "*")))
-	}
-	r.mustNotHave("warm")
-}
-
-func TestGenerationOnlyGrowsAcrossASessionEnd(t *testing.T) {
-	s := newSession(t.TempDir(), "S")
-	if err := s.mkdir(); err != nil {
+func TestLogRotates(t *testing.T) {
+	state := t.TempDir()
+	s := session{state, sid}
+	_ = os.MkdirAll(filepath.Join(state, "warm"), 0o700)
+	path := filepath.Join(state, "warm", "warmer.log")
+	if err := os.WriteFile(path, make([]byte, logMax+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var a, b, c int64
-	_ = s.locked(func() { s.bump(); a = s.gen(); s.bump(); b = s.gen() })
-	_ = s.locked(func() { s.killTimers(); _ = os.RemoveAll(s.dir) })
-	_ = s.mkdir()
-	_ = s.locked(func() { s.bump(); c = s.gen() })
-	if !(a > 0 && b > a && c > b) {
-		t.Errorf("generations %d, %d, %d: a session resumed under the same id must not meet a number an old worker holds", a, b, c)
+	s.log("after")
+	if fi, err := os.Stat(path); err != nil || fi.Size() > 100 {
+		t.Fatalf("log not rotated: %v %v", fi, err)
 	}
-}
-
-func TestKillTimersRemovesEveryMarkerAndSignalsTheTimers(t *testing.T) {
-	r := newRig(t)
-	s := newSession(r.state, sid)
-	if err := s.mkdir(); err != nil {
+	if _, err := os.Stat(path + ".1"); err != nil {
 		t.Fatal(err)
-	}
-	victim := exec.Command("sleep", "60")
-	if err := victim.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = victim.Process.Kill() })
-	s.write(s.timerFile(victim.Process.Pid), "")
-	s.write("timer.notapid", "")
-	s.write("pings", "2")
-	_ = s.locked(func() { s.killTimers() })
-	if left := r.glob(filepath.Join(s.dir, "timer.*")); len(left) != 0 {
-		t.Errorf("markers left: %v", left)
-	}
-	if s.readInt("pings") != 2 {
-		t.Error("cancelling a timer reset the count")
-	}
-	done := make(chan error, 1)
-	go func() { done <- victim.Wait() }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the timer was not signalled")
 	}
 }
