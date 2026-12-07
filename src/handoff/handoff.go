@@ -29,12 +29,14 @@ const maxFile = 64 << 10
 const initiativeKey = "Initiative:"
 
 // Input is the hook payload: claude's on stdin, or the same fields from omp's extension, which
-// sends the context size itself in Tokens.
+// sends the context size itself in Tokens. claude sets AgentID only on a subagent's or
+// teammate's tool call, which carries its parent's session_id and transcript.
 type Input struct {
 	SessionID  string `json:"session_id"`
 	Cwd        string `json:"cwd"`
 	Transcript string `json:"transcript_path"`
 	Tokens     int    `json:"tokens"`
+	AgentID    string `json:"agent_id"`
 }
 
 // Read decodes a hook payload; it must name a session and an absolute cwd.
@@ -57,9 +59,13 @@ func Path(state, session string) string { return filepath.Join(state, "handoff",
 
 func marker(state, session string) string { return Path(state, session) + ".warned" }
 
-// Tool returns the warning when the context has reached WarnAt and this compaction cycle has not
-// been warned yet; "" otherwise.
+// Tool returns the warning when the main thread's context has reached WarnAt and this compaction
+// cycle has not been warned yet; "" otherwise, and always "" for a subagent's call, whose small
+// context would write the parent's handoff and spend the parent's one warning.
 func Tool(state string, in Input) (string, error) {
+	if in.AgentID != "" {
+		return "", nil
+	}
 	tokens := in.Tokens
 	if tokens == 0 && in.Transcript != "" {
 		t, err := transcriptTokens(in.Transcript)

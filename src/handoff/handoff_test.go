@@ -34,6 +34,11 @@ func TestToolWarnsOncePerCycle(t *testing.T) {
 		t.Fatalf("below WarnAt: %q, %v; want no warning", got, err)
 	}
 	write(usageLine(WarnAt+5_000, false))
+	sub := in
+	sub.AgentID = "a1"
+	if got, _ := Tool(state, sub); got != "" {
+		t.Fatalf("subagent call past WarnAt warned: %q; the lead must get it", got)
+	}
 	got, err := Tool(state, in)
 	if err != nil || !strings.Contains(got, "385K tokens") || !strings.Contains(got, Path(state, "s1")) {
 		t.Fatalf("past WarnAt: %q, %v; want the warning naming 385K and the handoff path", got, err)
