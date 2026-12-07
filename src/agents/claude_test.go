@@ -59,7 +59,8 @@ func TestClaudeSyncGateway(t *testing.T) {
 	// opens with the latest sessions, and every prompt gets its recall.
 	self := "'" + filepath.Join(ctx.State, "bin", "paddock") + "'"
 	for e, want := range map[string][]string{"SessionStart": {self + " herdr start", self + " memory context --no-index"},
-		"UserPromptSubmit": {self + " memory recall"}, "SessionEnd": {self + " herdr end"}} {
+		"UserPromptSubmit": {self + " memory recall"}, "SessionEnd": {self + " herdr end"},
+		"PostToolUse": {self + " handoff tool"}} {
 		groups := hooks[e].([]any)
 		g := groups[0].(map[string]any)
 		var got []string
@@ -70,9 +71,18 @@ func TestClaudeSyncGateway(t *testing.T) {
 			}
 			got = append(got, h["command"].(string))
 		}
-		if len(groups) != 1 || g["matcher"] != nil || !slices.Equal(got, want) {
+		n := 1
+		if e == "SessionStart" {
+			n = 2
+		}
+		if len(groups) != n || g["matcher"] != nil || !slices.Equal(got, want) {
 			t.Errorf("%s hooks = %v, want %v", e, groups, want)
 		}
+	}
+	// After a compaction the handoff written before it comes back.
+	if g := hooks["SessionStart"].([]any)[1].(map[string]any); g["matcher"] != "compact" ||
+		g["hooks"].([]any)[0].(map[string]any)["command"] != self+" handoff restore" {
+		t.Errorf("SessionStart compact group = %v, want %s handoff restore", g, self)
 	}
 	if _, ok := hooks["Stop"]; ok {
 		t.Errorf("Stop hook registered: %v", hooks["Stop"])
@@ -160,7 +170,7 @@ func TestClaudeSyncMergesForeignHooksAndEnv(t *testing.T) {
 		}
 	}
 	self := fsx.ShellQuote(ctx.Self())
-	want := []string{herdr, self + " herdr start", self + " memory context --no-index"}
+	want := []string{herdr, self + " herdr start", self + " memory context --no-index", self + " handoff restore"}
 	if !slices.Equal(cmds, want) {
 		t.Errorf("SessionStart commands = %q, want %q", cmds, want)
 	}

@@ -100,8 +100,10 @@ func (c claude) Sync(ctx *Ctx) error {
 		Hooks: orderedHooks{
 			// claude loads MEMORY.md itself: the opening adds the project's latest sessions.
 			{"SessionStart", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "start", Timeout: 10},
-				{Type: "command", Command: self + " memory context --no-index", Timeout: 10}}}}},
+				{Type: "command", Command: self + " memory context --no-index", Timeout: 10}}},
+				{Matcher: "compact", Hooks: []Hook{{Type: "command", Command: self + " handoff restore", Timeout: 10}}}}},
 			{"UserPromptSubmit", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " memory recall", Timeout: 10}}}}},
+			{"PostToolUse", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " handoff tool", Timeout: 10}}}}},
 			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10}}}}},
 		},
 		IdleCompact: true,
