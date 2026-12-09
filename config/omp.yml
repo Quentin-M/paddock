@@ -33,6 +33,8 @@ hideThinkingBlock: true
 personality: pragmatic
 advisor:
   enabled: true
+  # WATCHDOG.yml holds one Reviewer at agent-end; a roster-less session falls back to the same cadence.
+  reviewMode: agent-end
   continueSeverity: blocker
   syncBacklog: 'off'
   immuneTurns: 5
