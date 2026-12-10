@@ -169,14 +169,15 @@ func TestClaudeSyncKeepsClaudeOwnedKeys(t *testing.T) {
 }
 
 // Bare claude's ~/.claude holds other tools' hooks (herdr's agent state) and user env; a sync keeps
-// them and replaces only its own hooks, so two syncs never duplicate paddock's.
+// them and replaces every paddock binary's hooks, its own and a stale build's, with its own once.
 func TestClaudeSyncMergesForeignHooksAndEnv(t *testing.T) {
 	ctx := fixture(t, &config.Models{Raw: map[string]any{}})
 	path := filepath.Join(ctx.Sys.Home, ".claude", "settings.json")
 	herdr := "bash '/h/.claude/hooks/herdr-agent-state.sh' session"
 	write(t, path, `{"env": {"CLAUDE_CODE_SCROLL_SPEED": "3"}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Bash(rm)"]},
 		"hooks": {"SessionStart": [{"matcher": "^startup$", "hooks": [{"type": "command", "command": "`+herdr+`", "timeout": 10}]},
-		{"hooks": [{"type": "command", "command": "'`+ctx.Self()+`' herdr start", "timeout": 10}]}]}}`, 0o644)
+		{"hooks": [{"type": "command", "command": "'`+ctx.Self()+`' herdr start", "timeout": 10}]},
+		{"hooks": [{"type": "command", "command": "'/gone/state/bin/`+filepath.Base(ctx.Self())+`' herdr start", "timeout": 10}]}]}}`, 0o644)
 	for range 2 {
 		must(t, (claude{}).Sync(ctx))
 	}
