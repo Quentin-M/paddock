@@ -575,12 +575,17 @@ func (b *board) roster(h int) []string {
 			var lines [4]string
 			for i := start; i < min(start+cols, len(members)); i++ {
 				width := cw
-				if i == start+cols-1 || i == len(members)-1 {
+				if i == start+cols-1 {
 					width = b.w - cw*(i-start)
 				}
 				card := b.card(i, members[i], maxTok, width)
 				for l := range lines {
 					lines[l] += card[l]
+				}
+			}
+			if n := min(start+cols, len(members)) - start; n < cols {
+				for l := range lines {
+					lines[l] += row{}.render(b.w-cw*n, b.color, "")
 				}
 			}
 			out = append(out, lines[:]...)
