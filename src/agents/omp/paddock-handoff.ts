@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 
 const PADDOCK = __PADDOCK__;
 const WARN_AT = __WARN_AT__;
+const SUB_WARN_AT = __SUB_WARN_AT__;
 
 function run(args, input) {
   const { promise, resolve } = Promise.withResolvers();
@@ -25,14 +26,17 @@ function payload(ctx, tokens) {
   try {
     session = ctx.sessionManager.getSessionId() ?? "";
   } catch {}
-  return JSON.stringify({ session_id: session, cwd: ctx.cwd, tokens });
+  const body = { session_id: session, cwd: ctx.cwd, tokens, harness: "omp" };
+  if (ctx.agent?.kind === "sub" && ctx.agent.id) body.agent_id = ctx.agent.id;
+  return JSON.stringify(body);
 }
 
 export default function (pi) {
   pi.on("tool_result", async (_event, ctx) => {
-    if (!PADDOCK) return;
+    if (!PADDOCK || ctx.agent?.id === "advisor") return;
     const tokens = ctx.getContextUsage()?.tokens ?? 0;
-    if (tokens < WARN_AT) return;
+    const warnAt = ctx.agent?.kind === "sub" ? SUB_WARN_AT : WARN_AT;
+    if (tokens < warnAt) return;
     const text = await run(["handoff", "tool", "--text"], payload(ctx, tokens));
     if (text) return { additionalContext: text };
   });

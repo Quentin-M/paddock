@@ -57,6 +57,62 @@ func TestToolWarnsOncePerCycle(t *testing.T) {
 	}
 }
 
+// An omp subagent warns once at SubWarnAt with a note request for its own handoff file, and the
+// note comes back verbatim after its compaction; a claude subagent never warns.
+func TestOmpSubagentWritesProgressNote(t *testing.T) {
+	state, cwd := t.TempDir(), t.TempDir()
+	sub := func(tokens int) Input {
+		return Input{SessionID: "child", Cwd: cwd, Tokens: tokens, AgentID: "0-Sub", Harness: "omp"}
+	}
+	if got, err := Tool(state, sub(SubWarnAt-1_000)); err != nil || got != "" {
+		t.Fatalf("159K: %q, %v; want nothing", got, err)
+	}
+	want := "Context is at 161K tokens and compacts soon. Before your next step, write " + Path(state, "child") +
+		": your goal, what is done, what is next, and the files you touched. Keep it short. It comes back to you after the compaction."
+	if got, err := Tool(state, sub(SubWarnAt+1_000)); err != nil || got != want {
+		t.Fatalf("161K: %q, %v; want %q", got, err, want)
+	}
+	if got, _ := Tool(state, sub(SubWarnAt+2_000)); got != "" {
+		t.Fatalf("second call warned again: %q", got)
+	}
+	note := "Goal: fix X\nDone: a\nNext: b\nFiles: c.go\n"
+	if err := os.WriteFile(Path(state, "child"), []byte(note), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Restore(state, sub(0))
+	if err != nil || got != "Your handoff, written before this compaction ("+Path(state, "child")+"):\n\n"+note+"\n" {
+		t.Fatalf("restore: %q, %v", got, err)
+	}
+	if got, _ := Tool(state, sub(SubWarnAt+1_000)); got == "" {
+		t.Fatal("after the restore the next cycle got no warning")
+	}
+
+	claude := Input{SessionID: "parent", Cwd: cwd, Tokens: WarnAt + 1_000, AgentID: "a1"}
+	if got, _ := Tool(state, claude); got != "" {
+		t.Fatalf("claude subagent warned: %q", got)
+	}
+
+	advisor := Input{SessionID: "parent", Cwd: cwd, Tokens: SubWarnAt + 1_000, AgentID: "advisor", Harness: "omp"}
+	if got, _ := Tool(state, advisor); got != "" {
+		t.Fatalf("advisor call warned: %q", got)
+	}
+	advisor.Tokens = WarnAt + 1_000
+	if got, _ := Tool(state, advisor); got != "" {
+		t.Fatalf("advisor call past WarnAt warned: %q", got)
+	}
+	if _, err := os.Stat(marker(state, "parent")); err == nil {
+		t.Fatal("advisor call spent the advising session's marker")
+	}
+	main := Input{SessionID: "parent", Cwd: cwd, Tokens: SubWarnAt + 1_000, Harness: "omp"}
+	if got, _ := Tool(state, main); got != "" {
+		t.Fatalf("omp main thread warned at the subagent size: %q", got)
+	}
+	main.Tokens = WarnAt
+	if got, _ := Tool(state, main); !strings.Contains(got, "compacts at about 420K") {
+		t.Fatalf("omp main thread at 380K: %q", got)
+	}
+}
+
 // Restore returns the handoff and the initiative file its first line names, relative to cwd.
 func TestRestoreBringsBackBothFiles(t *testing.T) {
 	state, cwd := t.TempDir(), t.TempDir()
