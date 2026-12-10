@@ -9,6 +9,9 @@ export const GUARD_HOOKS = [
   "session_shutdown",
   "tool_call",
   "tool_result",
+  "message_end",
+  "input",
+  "user_bash",
 ];
 
 export const ROUTE_HOOKS = [
@@ -32,6 +35,11 @@ export function createGuardState() {
     watches: [],
     pendingBlocks: [],
     warned: new Set(),
+    timeouts: new Map(),
+    handoffs: new Set(),
+    jobs: new Map(),
+    nudged: false,
+    bang: null,
   };
 }
 

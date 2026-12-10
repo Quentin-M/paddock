@@ -556,3 +556,173 @@ describe("fail open", () => {
     expect(await handlers.tool_result(event, ctxOf())).toBeUndefined();
   });
 });
+
+describe("interactive handoffs and timeouts", () => {
+  let sent: { message: any; options: any }[];
+  let leaf: any;
+  let idle: boolean;
+
+  function loadSending() {
+    sent = [];
+    const instance = createGuard(
+      {
+        appendEntry: (type: string, data: any) => entries.push({ type, data }),
+        sendMessage: (message: any, options: any) => sent.push({ message, options }),
+      },
+      BASE,
+      createGuardState(),
+    );
+    handlers = instance.hooks;
+  }
+
+  const live = () =>
+    ctxOf(undefined, {
+      isIdle: () => idle,
+      sessionManager: { getSessionId: () => "sess", getLeafEntry: () => leaf },
+    });
+  const assistant = (body: string, extra: any[] = []) => ({
+    message: { role: "assistant", content: [{ type: "text", text: body }, ...extra] },
+  });
+  const bang = (command: string, exitCode: number | undefined, cancelled = false) => ({
+    type: "message",
+    message: { role: "bashExecution", command, exitCode, cancelled, timestamp: Date.now() + 1 },
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 450));
+  const timedOut = (command: string, id: string) => ({
+    ...resultOf("bash", id, "partial output", { command }),
+    details: { timedOut: true },
+  });
+
+  beforeEach(() => {
+    loadSending();
+    leaf = undefined;
+    idle = true;
+  });
+
+  test("a `!` handoff sends the agent back to run it with pty, once per Q message", async () => {
+    await handlers.message_end(assistant("Run `! bash /tmp/login.sh` then tell me."), live());
+    await handlers.message_end(assistant("Please run `! bash /tmp/other.sh`."), live());
+    expect(sent).toEqual([
+      {
+        message: { customType: "paddock-run-it", content: expect.stringContaining("`pty: true`"), display: true },
+        options: { deliverAs: "followUp", triggerTurn: true },
+      },
+    ]);
+    await handlers.input({ type: "input", text: "ok", source: "interactive" }, live());
+    await handlers.message_end(assistant("```\n! bash /tmp/third.sh\n```"), live());
+    expect(sent).toHaveLength(2);
+  });
+
+  test("messages with tool calls, subagents and `!=` code are not handoffs", async () => {
+    await handlers.message_end(assistant("running `! bash x.sh`", [{ type: "toolCall", id: "t", name: "bash" }]), live());
+    await handlers.message_end(assistant("`! bash x.sh`"), ctxOf({ kind: "sub", id: "S", name: "s" }));
+    await handlers.message_end(assistant("use `a != b` and `!x`"), live());
+    expect(sent).toEqual([]);
+  });
+
+  test("a failing `!` run starts a turn with the exit code", async () => {
+    await handlers.user_bash({ type: "user_bash", command: "bash /tmp/login.sh", excludeFromContext: false, cwd }, live());
+    leaf = bang("bash /tmp/login.sh", 2);
+    await settle();
+    expect(sent).toEqual([
+      {
+        message: {
+          customType: "paddock-bang",
+          content: expect.stringContaining("Q ran `!bash /tmp/login.sh` and it exited 2."),
+          display: true,
+        },
+        options: { triggerTurn: true },
+      },
+    ]);
+  });
+
+  test("a passing `!` run starts a turn only when the agent asked for it", async () => {
+    await handlers.user_bash({ type: "user_bash", command: "ls", excludeFromContext: false, cwd }, live());
+    leaf = bang("ls", 0);
+    await settle();
+    expect(sent).toEqual([]);
+
+    await handlers.message_end(assistant("Run `! bash /tmp/login.sh`."), live());
+    await handlers.user_bash({ type: "user_bash", command: "bash /tmp/login.sh", excludeFromContext: false, cwd }, live());
+    leaf = bang("bash /tmp/login.sh", 0);
+    await settle();
+    expect(sent.map((s) => s.message.content)).toEqual([
+      expect.stringContaining("`pty: true`"),
+      "Q ran `!bash /tmp/login.sh` as you asked and it exited 0. Continue.",
+    ]);
+  });
+
+  test("`!!`, cancelled runs and a turn Q starts meanwhile send nothing", async () => {
+    await handlers.user_bash({ type: "user_bash", command: "false", excludeFromContext: true, cwd }, live());
+    await handlers.user_bash({ type: "user_bash", command: "false", excludeFromContext: false, cwd }, live());
+    leaf = bang("false", 130, true);
+    await settle();
+    await handlers.user_bash({ type: "user_bash", command: "false", excludeFromContext: false, cwd }, live());
+    idle = false;
+    leaf = bang("false", 1);
+    await settle();
+    expect(sent).toEqual([]);
+  });
+
+  test("three timeouts in a row block the command until Q writes again", async () => {
+    const command = "aws sso login";
+    for (const id of ["t1", "t2"]) {
+      expect(await handlers.tool_call(bashCall(command, id), live())).toBeUndefined();
+      expect(await handlers.tool_result(timedOut(command, id), live())).toBeUndefined();
+    }
+    expect(await handlers.tool_call(bashCall(command, "t3"), live())).toBeUndefined();
+    const third = await handlers.tool_result(timedOut(command, "t3"), live());
+    expect(third.content[0]).toEqual({ type: "text", text: "partial output" });
+    expect(third.content[1].text).toContain("`aws sso login` timed out 3 times in a row.");
+    const blocked = await handlers.tool_call(bashCall(` ${command} `, "t4"), live());
+    expect(blocked).toEqual({ block: true, reason: third.content[1].text });
+    expect(await handlers.tool_call(bashCall("aws sts get-caller-identity", "t5"), live())).toBeUndefined();
+
+    await handlers.input({ type: "input", text: "logged in", source: "interactive" }, live());
+    expect(await handlers.tool_call(bashCall(command, "t6"), live())).toBeUndefined();
+  });
+
+  test("a run that finishes resets the strike count", async () => {
+    const command = "make slow";
+    await handlers.tool_result(timedOut(command, "a"), live());
+    await handlers.tool_result(timedOut(command, "b"), live());
+    await handlers.tool_result(resultOf("bash", "c", "done", { command }), live());
+    await handlers.tool_result(timedOut(command, "d"), live());
+    expect(await handlers.tool_call(bashCall(command, "e"), live())).toBeUndefined();
+  });
+});
+
+describe("timeouts of backgrounded bash runs", () => {
+  test("three job timeouts in a row send the stop note and block the next run", async () => {
+    const sent: any[] = [];
+    handlers = createGuard(
+      { appendEntry: () => {}, sendMessage: (message: any, options: any) => sent.push({ message, options }) },
+      BASE,
+      createGuardState(),
+    ).hooks;
+    const command = "aws sso login";
+    for (const n of [1, 2, 3]) {
+      expect(await handlers.tool_call(bashCall(command, `t${n}`), ctxOf())).toBeUndefined();
+      const bg = `[backgrounded as sleep-${n}, deadline 1s total; result arrives as follow-up; never poll]`;
+      await handlers.tool_result(resultOf("bash", `t${n}`, bg, { command }), ctxOf());
+      await handlers.message_end(
+        {
+          message: {
+            role: "custom",
+            customType: "async-result",
+            content: `<system-notice>\nBackground job sleep-${n} (${command}) has completed.\n[timed out after 1s]\n</system-notice>`,
+            details: { jobs: [{ jobId: `sleep-${n}`, type: "bash", status: "failed", label: command }] },
+          },
+        },
+        ctxOf(),
+      );
+    }
+    expect(sent).toEqual([
+      {
+        message: { customType: "paddock-strikes", content: expect.stringContaining("`aws sso login` timed out 3 times in a row."), display: true },
+        options: { deliverAs: "aside" },
+      },
+    ]);
+    expect(await handlers.tool_call(bashCall(command, "t4"), ctxOf())).toEqual({ block: true, reason: sent[0].message.content });
+  });
+});
