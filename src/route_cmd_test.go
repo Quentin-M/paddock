@@ -13,7 +13,7 @@ import (
 func pickWith(t *testing.T, in string, stats armStats) (int, string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	code, err := routePick(strings.NewReader(in), &out, stats)
+	code, err := routePick(strings.NewReader(in), &out, stats, nil)
 	return code, out.String(), err
 }
 
@@ -51,5 +51,18 @@ func TestRoutePickRejectsEmptyArmsAndBadJSON(t *testing.T) {
 		if code != 2 || err == nil || out != "" {
 			t.Fatalf("%q: code %d err %v out %q", in, code, err, out)
 		}
+	}
+}
+
+func TestRoutePickPrintsSubagentDecodeSpeedPerArm(t *testing.T) {
+	stats := func(context.Context, string, string) (map[string]route.Stat, error) {
+		return map[string]route.Stat{"a": {N: 2, Verified: 1, Passed: 1}}, nil
+	}
+	speeds := func(context.Context) (map[string]float64, error) { return map[string]float64{"a": 142.5}, nil }
+	var out bytes.Buffer
+	code, err := routePick(strings.NewReader(`{"intervention":"route/1","tier":"routine","arms":["a"],"seed":"s"}`), &out, stats, speeds)
+	want := `{"model":"a","policy":"single","stats":{"a":{"n":2,"verified":1,"passed":1,"decode_tps_p50":142.5}}}` + "\n"
+	if code != 0 || err != nil || out.String() != want {
+		t.Fatalf("code %d err %v out %q, want %q", code, err, out.String(), want)
 	}
 }

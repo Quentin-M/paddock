@@ -20,7 +20,21 @@ func routeCmd(env sys.Env, argv []string) (int, error) {
 	if len(argv) != 1 || argv[0] != "pick" {
 		return 2, errors.New(routeUsage)
 	}
-	return routePick(os.Stdin, os.Stdout, ledgerStats(stateDir(env)))
+	state := stateDir(env)
+	return routePick(os.Stdin, os.Stdout, ledgerStats(state), ledgerSpeeds(state))
+}
+
+// ledgerSpeeds reads the median decode speed of each model's subagent requests, read-only like
+// ledgerStats.
+func ledgerSpeeds(state string) decodeSpeeds {
+	return func(ctx context.Context) (map[string]float64, error) {
+		l, err := cost.OpenReadOnly(state)
+		if err != nil {
+			return nil, err
+		}
+		defer l.Close()
+		return l.SubagentDecodeP50(ctx)
+	}
 }
 
 // ledgerStats reads arm stats from the ledger without writing to it, so a sandbox that can only
@@ -44,10 +58,26 @@ func ledgerStats(state string) armStats {
 	}
 }
 
+// decodeSpeeds gives each model's median decode speed in tokens per second. The pick prints it and
+// never reads it.
+type decodeSpeeds func(ctx context.Context) (map[string]float64, error)
+
+// armOut is one arm in the pick: its counts, and the decode speed of its subagents when known.
+type armOut struct {
+	route.Stat
+	DecodeTPSP50 *float64 `json:"decode_tps_p50,omitempty"`
+}
+
+type pickOut struct {
+	Model  string            `json:"model"`
+	Policy string            `json:"policy"`
+	Stats  map[string]armOut `json:"stats"`
+}
+
 type armStats func(ctx context.Context, intervention, tier string) (map[string]route.Stat, error)
 
 // routePick never fails a spawn over the ledger: if its stats cannot be read, the pick is uniform.
-func routePick(in io.Reader, out io.Writer, stats armStats) (int, error) {
+func routePick(in io.Reader, out io.Writer, stats armStats, speeds decodeSpeeds) (int, error) {
 	var req route.Request
 	if err := json.NewDecoder(in).Decode(&req); err != nil {
 		return 2, fmt.Errorf("route pick: read request: %w", err)
@@ -62,7 +92,22 @@ func routePick(in io.Reader, out io.Writer, stats armStats) (int, error) {
 		fmt.Fprintln(os.Stderr, "paddock route pick: ledger:", err)
 		got = nil
 	}
-	if err := json.NewEncoder(out).Encode(route.Choose(req.Arms, got, route.Rand(req.Seed))); err != nil {
+	pick := route.Choose(req.Arms, got, route.Rand(req.Seed))
+	var tps map[string]float64
+	if speeds != nil {
+		if tps, err = speeds(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "paddock route pick: ledger:", err)
+		}
+	}
+	res := pickOut{Model: pick.Model, Policy: pick.Policy, Stats: make(map[string]armOut, len(pick.Stats))}
+	for model, s := range pick.Stats {
+		a := armOut{Stat: s}
+		if v, ok := tps[model]; ok {
+			a.DecodeTPSP50 = &v
+		}
+		res.Stats[model] = a
+	}
+	if err := json.NewEncoder(out).Encode(res); err != nil {
 		return 1, fmt.Errorf("route pick: write pick: %w", err)
 	}
 	return 0, nil

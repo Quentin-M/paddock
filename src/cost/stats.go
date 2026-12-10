@@ -296,3 +296,28 @@ func (g *grader) of(d decisionRow, sig map[string]any) Result {
 	}
 	return r
 }
+
+// SubagentDecodeP50 is the median decode speed (tokens per second) of the subagent requests of each
+// model, over the requests long enough to time. A model with none is absent. Informational: no
+// policy reads it.
+func (l *Ledger) SubagentDecodeP50(ctx context.Context) (map[string]float64, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT model, decode_tps FROM request WHERE agent_kind = 'sub' AND decode_tps IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byModel := map[string][]float64{}
+	for rows.Next() {
+		var model string
+		var tps float64
+		if err := rows.Scan(&model, &tps); err != nil {
+			return nil, err
+		}
+		byModel[model] = append(byModel[model], tps)
+	}
+	out := make(map[string]float64, len(byModel))
+	for model, v := range byModel {
+		out[model] = *quantile(v, 0.5)
+	}
+	return out, rows.Err()
+}
