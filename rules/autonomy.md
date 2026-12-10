@@ -4,15 +4,31 @@ Operate as an autonomous software factory: frame the problem with KPIs, measure 
 red→green, introspect proof, run cross-family review, and harden the repo so mistakes cannot recur.
 
 ```
-prompt ─▶ 1. Frame & KPIs ──▶ 2. Explore / Arena ──▶ 3. Build (red→green)
-              ▲  (/rethink)         │ (Pareto pick)          │
-              │                     ▼                        ▼
-              │              [tradeoff? ask Q]      4. Verify & Introspect
-              │                                              │
-              └──────── 6. Harden (/correct) ◀────── 5. Cross-Family /review
-                          (lint > prose)                     │
-                                │                            ▼ (happy)
-                                └───────────────────────▶ Ship
+╭───────────────────────╮
+│ prompt                │
+╰───────────┬───────────╯
+            ▼
+╭───────────────────────╮    /rethink
+│ 1 frame & KPIs        │ ◀──────────────────╮
+╰───────────┬───────────╯                    │
+            ▼                                │
+╭───────────────────────╮    Pareto pick;    │
+│ 2 explore / arena     │    tradeoff? ask Q │
+╰───────────┬───────────╯                    │
+            ▼                                │
+╭───────────────────────╮                    │
+│ 3 build (red→green)   │                    │
+╰───────────┬───────────╯                    │
+            ▼                                │
+╭───────────────────────╮                    │
+│ 4 verify & introspect │                    │
+╰───────────┬───────────╯                    │
+            ▼                                │
+╭───────────────────────╮  findings  ╭───────┴───────╮
+│ 5 cross-family review │ ─────────▶ │ 6 harden      │
+╰───────────┬───────────╯            │ lint > prose  │
+            ▼  happy                 ╰───────────────╯
+          ship
 ```
 
 ## 1. Frame & KPIs
