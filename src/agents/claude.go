@@ -133,8 +133,8 @@ const cacheWarmerPlugin = "cc-cache-warmer@cc-cache-warmer"
 
 // writeSettings sets the launcher's keys over the existing settings.json, so keys claude and other
 // tools write (enabledPlugins, herdr's hook, autoMode) survive a relaunch. hooks keeps every group
-// that does not call self and appends paddock's; env and permissions.allow are unions with
-// paddock's values winning. Every other launcher key replaces its value whole.
+// that does not run a paddock binary and appends paddock's; env and permissions.allow are unions
+// with paddock's values winning. Every other launcher key replaces its value whole.
 func writeSettings(path string, s claudeSettings, self string) error {
 	have, err := fsx.ReadJSON(path)
 	if err != nil {
@@ -179,7 +179,9 @@ func asMap(v any) map[string]any {
 	return fsx.OMap()
 }
 
-// mergeHooks keeps the existing groups none of whose hooks run self, then adds ours per event.
+// mergeHooks keeps the existing groups none of whose hooks run a paddock binary, then adds ours per
+// event. A paddock built at another path (a worktree, a test state dir) owns its groups too: kept,
+// they would call a binary that may be gone on every session.
 func mergeHooks(have any, ours map[string]any, self string) map[string]any {
 	out := fsx.OMap()
 	prev := asMap(have)
@@ -187,11 +189,12 @@ func mergeHooks(have any, ours map[string]any, self string) map[string]any {
 		cur, _ := out[event].([]any)
 		fsx.Put(out, event, append(cur, groups...))
 	}
+	bin := filepath.Base(self)
 	for _, event := range fsx.Keys(prev) {
 		groups, _ := prev[event].([]any)
 		var kept []any
 		for _, g := range groups {
-			if !callsSelf(g, self) {
+			if !runsBinary(g, bin) {
 				kept = append(kept, g)
 			}
 		}
@@ -206,10 +209,18 @@ func mergeHooks(have any, ours map[string]any, self string) map[string]any {
 	return out
 }
 
-func callsSelf(group any, self string) bool {
+// runsBinary reports whether a hook in group starts with an executable named bin.
+func runsBinary(group any, bin string) bool {
 	hooks, _ := asMap(group)["hooks"].([]any)
 	for _, h := range hooks {
-		if cmd, _ := asMap(h)["command"].(string); strings.Contains(cmd, self) {
+		cmd, _ := asMap(h)["command"].(string)
+		var exe string
+		if rest, ok := strings.CutPrefix(cmd, "'"); ok {
+			exe, _, _ = strings.Cut(rest, "'")
+		} else {
+			exe, _, _ = strings.Cut(cmd, " ")
+		}
+		if filepath.Base(exe) == bin {
 			return true
 		}
 	}
