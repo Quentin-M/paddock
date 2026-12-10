@@ -26,25 +26,34 @@ type routeRun struct {
 	outcomeFiles map[string]bool
 }
 
-// runRoute renders the route extension with routing and a fake `paddock route pick` running pickScript,
-// then runs omp once with prompt in a temp git repo holding files.
+// runRoute deploys the route hot-reload loader, impl and config JSON with a fake `paddock route pick`
+// running pickScript, then runs omp once with prompt in a temp git repo holding files.
 func runRoute(t *testing.T, routing map[string]any, pickScript, prompt string, files map[string]string) routeRun {
 	t.Helper()
 	const parent = "agentgateway/gemini-4-hydrogen"
 	tmp := t.TempDir()
 
-	pick := filepath.Join(tmp, "paddock")
+	pick := filepath.Join(tmp, "paddock-bin")
 	must(t, os.WriteFile(pick, []byte("#!/bin/sh\nIN=$(cat)\n"+pickScript+"\n"), 0o755))
-	routing["intervention"], routing["classifier"], routing["floor"], routing["timeout_ms"] = "route/1", parent, 0.0, 30000
+	routing["intervention"], routing["classifier"], routing["floor"], routing["timeout_ms"], routing["paddock"] = "route/1", parent, 0.0, 30000, pick
+	if _, ok := routing["version"]; !ok {
+		routing["version"] = "e2e000000001"
+	}
 	cfg, err := json.Marshal(routing)
 	must(t, err)
-	src, err := os.ReadFile(filepath.Join(code, "src", "agents", "omp", "paddock-route.ts"))
-	must(t, err)
-	self, _ := json.Marshal(pick)
-	ext := strings.Replace(strings.Replace(string(src), "__PADDOCK__", string(self), 1), "__ROUTING__", string(cfg), 1)
-	extPath := filepath.Join(tmp, "paddock-route.ts")
-	must(t, os.WriteFile(extPath, []byte(ext), 0o644))
-
+	agentDir := filepath.Join(tmp, "agent")
+	must(t, os.MkdirAll(filepath.Join(agentDir, "extensions"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(agentDir, "paddock"), 0o755))
+	copyFile := func(srcName, dstRel string) {
+		data, err := os.ReadFile(filepath.Join(code, "src", "agents", "omp", srcName))
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(agentDir, dstRel), data, 0o644))
+	}
+	copyFile("paddock-reload.ts", "paddock/paddock-reload.ts")
+	copyFile("paddock-route.ts", "paddock/route.impl.ts")
+	copyFile("paddock-route-loader.ts", "extensions/paddock-route.ts")
+	must(t, os.WriteFile(filepath.Join(agentDir, "paddock", "route.json"), cfg, 0o644))
+	extPath := filepath.Join(agentDir, "extensions", "paddock-route.ts")
 	repo := filepath.Join(tmp, "repo")
 	must(t, os.MkdirAll(repo, 0o755))
 	for name, text := range files {
@@ -193,4 +202,148 @@ func TestRouteExtensionABsAFixedReviewer(t *testing.T) {
 	if !verdict {
 		t.Fatalf("the reviewer's verdict never reached its own decision: %v", run.outcomes)
 	}
+}
+
+func TestRouteExtensionHotReloadsLiveSession(t *testing.T) {
+	if os.Getenv("PADDOCK_E2E_OMP") != "1" {
+		t.Skip("set PADDOCK_E2E_OMP=1 to run omp against a real model")
+	}
+	const parent = "agentgateway/gemini-4-hydrogen"
+	tmp := t.TempDir()
+	agentDir := filepath.Join(tmp, "agent")
+	must(t, os.MkdirAll(filepath.Join(agentDir, "extensions"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(agentDir, "paddock"), 0o755))
+
+	readSrc := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join(code, "src", "agents", "omp", name))
+		must(t, err)
+		return b
+	}
+	guardSrc := readSrc("paddock-guard.ts")
+	must(t, os.WriteFile(filepath.Join(agentDir, "paddock", "paddock-reload.ts"), readSrc("paddock-reload.ts"), 0o644))
+	must(t, os.WriteFile(filepath.Join(agentDir, "paddock", "guard.impl.ts"), guardSrc, 0o644))
+	must(t, os.WriteFile(filepath.Join(agentDir, "extensions", "paddock-guard.ts"), readSrc("paddock-guard-loader.ts"), 0o644))
+
+	writeGuardCfg := func(ver string) {
+		cfg := map[string]any{
+			"block":  map[string]any{"intervention": "guard.block/1", "version": ver, "enabled": true},
+			"reduce": map[string]any{"intervention": "guard.reduce/1", "version": ver, "enabled": true},
+			"brief":  map[string]any{"intervention": "guard.brief/1", "version": ver, "agents": []string{"sonic"}},
+		}
+		b, err := json.Marshal(cfg)
+		must(t, err)
+		tmpCfg := filepath.Join(agentDir, "paddock", "guard.json.tmp")
+		must(t, os.WriteFile(tmpCfg, b, 0o644))
+		must(t, os.Rename(tmpCfg, filepath.Join(agentDir, "paddock", "guard.json")))
+	}
+	writeGuardCfg("111111111111")
+
+	repo := filepath.Join(tmp, "repo")
+	must(t, os.MkdirAll(repo, 0o755))
+	must(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("alpha\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(repo, "b.txt"), []byte("beta\n"), 0o644))
+	for _, argv := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"}} {
+		c := exec.Command("git", argv...)
+		c.Dir = repo
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", argv, err, out)
+		}
+	}
+
+	// Watch for the session's midpoint trigger file and atomically swap guard.impl.ts + guard.json.
+	trigger := filepath.Join(repo, "trigger")
+	reloaded := make(chan struct{})
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if _, err := os.Stat(trigger); err == nil {
+					v2 := strings.Replace(string(guardSrc), "Use the read tool, not bash:", "HotReloadV2 read tool:", 1)
+					tmpImpl := filepath.Join(agentDir, "paddock", "guard.impl.ts.tmp")
+					must(t, os.WriteFile(tmpImpl, []byte(v2), 0o644))
+					must(t, os.Rename(tmpImpl, filepath.Join(agentDir, "paddock", "guard.impl.ts")))
+					writeGuardCfg("222222222222")
+					close(reloaded)
+					return
+				}
+			}
+		}
+	}()
+
+	sessions := filepath.Join(tmp, "sessions")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	extPath := filepath.Join(agentDir, "extensions", "paddock-guard.ts")
+	prompt := "This is a test of the bash guard extension. Execute these exact three bash tool calls one at a time, in order, without calling the read tool even if a call is blocked:\n" +
+		"1. `cat a.txt`\n" +
+		"2. `touch trigger && sleep 3`\n" +
+		"3. `cat b.txt`\n" +
+		"After attempting all three bash calls, reply with the single word done."
+	c := exec.CommandContext(ctx, "omp", "-p", "--session-dir", sessions, "--model", parent, "--no-extensions", "-e", extPath, prompt)
+	c.Dir = repo
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("omp: %v\n%s", err, out)
+	}
+
+	select {
+	case <-reloaded:
+	default:
+		t.Fatal("trigger file was never created during the omp session")
+	}
+
+	var decisions []map[string]any
+	var outcomes []map[string]any
+	must(t, filepath.WalkDir(sessions, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".jsonl" {
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<26)
+		for sc.Scan() {
+			var e sessionEntry
+			if json.Unmarshal(sc.Bytes(), &e) != nil || e.Type != "custom" {
+				continue
+			}
+			var data map[string]any
+			if json.Unmarshal(e.Data, &data) != nil {
+				continue
+			}
+			switch e.CustomType {
+			case "paddock.decision":
+				decisions = append(decisions, data)
+			case "paddock.outcome":
+				outcomes = append(outcomes, data)
+			}
+		}
+		return sc.Err()
+	}))
+
+	if len(decisions) < 2 {
+		t.Fatalf("expected at least 2 guard decisions (before & after hot reload), got %d: %v", len(decisions), decisions)
+	}
+	first, last := decisions[0], decisions[len(decisions)-1]
+	firstReason, _ := first["action"].(map[string]any)["reason"].(string)
+	lastReason, _ := last["action"].(map[string]any)["reason"].(string)
+	if first["version"] != "111111111111" || !strings.HasPrefix(firstReason, "Use the read tool, not bash:") {
+		t.Fatalf("first decision did not run v1: %v", first)
+	}
+	if last["version"] != "222222222222" || !strings.HasPrefix(lastReason, "HotReloadV2 read tool:") {
+		t.Fatalf("last decision did not hot-reload v2: %v", last)
+	}
+	if len(outcomes) == 0 || outcomes[0]["decision"] != first["id"] {
+		t.Fatalf("v1 decision did not receive its outcome across the reload: outcomes=%v first=%v", outcomes, first)
+	}
+	t.Logf("live hot-reload verified: decision1=(version=%v, reason=%q) -> decision2=(version=%v, reason=%q), outcomes=%d",
+		first["version"], firstReason, last["version"], lastReason, len(outcomes))
 }

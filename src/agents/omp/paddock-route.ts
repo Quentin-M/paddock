@@ -6,10 +6,14 @@
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-
-const PADDOCK = __PADDOCK__;
-const CONFIG = __ROUTING__;
-
+import {
+  ROUTE_COMMANDS,
+  ROUTE_HOOKS,
+  bindCommands,
+  bindHooks,
+  createRouteShared,
+  createRouteState,
+} from "./paddock-reload.ts";
 const TEXT_CAP = 4000;
 const CLASSIFIER_TIMEOUT_MS = 12000;
 const TEST_RUN =
@@ -45,16 +49,16 @@ export const deps = {
 };
 
 /** Routed spawns of this process. Parent and child bindings share it; a child finds its own record here. */
-export const shared = { records: [], tasks: new Map(), named: [], settled: new Set() };
+export const shared = createRouteShared();
 
 const REVIEWERS = { reviewer: true, verifier: true, "security-reviewer": true };
 const EDIT_TOOLS = { edit: true, write: true, ast_edit: true };
 const FIRST_LINE_VERDICT = /^[\s*_#>`]*(?:[Vv]erdict:\s*[*_`]*)?(PASS|CHANGES_NEEDED)\b/;
 const VERDICT_LINE = /^[\s*_#>`]*[Vv]erdict:\s*[*_`]*(PASS|CHANGES_NEEDED)\b/m;
 
-function run(args, input, timeout) {
+function run(paddock, args, input, timeout) {
   const { promise, resolve } = Promise.withResolvers();
-  const child = execFile(PADDOCK, args, { timeout, maxBuffer: 1 << 20 }, (err, stdout) =>
+  const child = execFile(paddock, args, { timeout, maxBuffer: 1 << 20 }, (err, stdout) =>
     resolve(err ? null : String(stdout)),
   );
   child.on("error", () => resolve(null));
@@ -84,12 +88,12 @@ function textOf(message) {
     .join("");
 }
 
-function parseReply(reply) {
+function parseReply(reply, order) {
   const body = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   const parsed = JSON.parse(body);
   const byIndex = new Map();
   for (const entry of parsed.items ?? []) {
-    if (!Number.isInteger(entry?.index) || !CONFIG.order.includes(entry.tier)) continue;
+    if (!Number.isInteger(entry?.index) || !order.includes(entry.tier)) continue;
     const confidence = Number(entry.confidence);
     byIndex.set(entry.index, { tier: entry.tier, confidence: Number.isFinite(confidence) ? confidence : 0 });
   }
@@ -180,17 +184,10 @@ function jobText(text, job, jobs) {
   return String(text).split(/── Job /).find(part => part.startsWith(job.jobId)) ?? "";
 }
 
-export default function (pi) {
-  const items = new Map();
-  const batches = new Map();
-  const retries = new Map();
-  const failed = new Set();
-  const decisions = new Map();
-
-  let mine;
-  let tests = null;
-  let yieldStatus = "";
-  let startedAt = 0;
+export function create(pi, config, state = createRouteState(shared)) {
+  const paddock = config.paddock ?? "";
+  const proc = state.shared;
+  const { items, batches, retries, failed, decisions } = state;
 
   const log = data => {
     const entry = { v: 1, ...data };
@@ -199,21 +196,21 @@ export default function (pi) {
   };
   const outcome = (decision, signals) => pi.appendEntry("paddock.outcome", { v: 1, decision, kind: "route", signals });
 
-  const bySlot = (callId, index) => shared.records.findLast(r => r.callId === callId && r.index === index);
-  const byAgent = id => (id ? shared.records.findLast(r => r.agentId === id) : undefined);
+  const bySlot = (callId, index) => proc.records.findLast(r => r.callId === callId && r.index === index);
+  const byAgent = id => (id ? proc.records.findLast(r => r.agentId === id) : undefined);
 
   /** The record of the routed child this session runs. omp allocates the child's id after the spawn hook, so
    * the id can differ from the spawn key: the id, the child's name and its first prompt identify it. */
   function claim(ctx) {
-    if (mine) return mine;
+    if (state.mine) return state.mine;
     const id = ctx.agent.id;
     const bound = byAgent(id);
-    if (bound) return (mine = bound);
+    if (bound) return (state.mine = bound);
     const prompt = promptOf(ctx);
     const lowered = String(id).toLowerCase();
     let best;
     let top = 0;
-    for (const r of shared.records) {
+    for (const r of proc.records) {
       if (r.agentId || r.agent !== ctx.agent.name) continue;
       if (r.parent && ctx.agent.parentId && r.parent !== ctx.agent.parentId) continue;
       const base = sanitized(r.spawnKey);
@@ -223,9 +220,9 @@ export default function (pi) {
     }
     if (best) {
       best.agentId = id;
-      mine = best;
+      state.mine = best;
     }
-    return mine;
+    return state.mine;
   }
 
   function retryLine(record, reason) {
@@ -239,7 +236,7 @@ export default function (pi) {
   }
 
   function reviewTarget(ctx, assignment, reviewer) {
-    const own = shared.records.filter(r => r.parent === (ctx.agent.id ?? "") && r !== reviewer);
+    const own = proc.records.filter(r => r.parent === (ctx.agent.id ?? "") && r !== reviewer);
     const ids = String(assignment).match(/\b[0-9a-f]{16}\b/g) ?? [];
     const lowered = String(assignment).toLowerCase();
     const mentions = n => Boolean(n) && new RegExp(`(?<![\\w~-])${escaped(n.toLowerCase())}(?![\\w~-])`).test(lowered);
@@ -263,10 +260,10 @@ export default function (pi) {
 
   function taskOf(agentId) {
     const lowered = String(agentId).toLowerCase();
-    const known = shared.tasks.get(agentId);
+    const known = proc.tasks.get(agentId);
     const spawned =
-      shared.named.findLast(n => lowered === n.base) ??
-      shared.named.findLast(n => new RegExp(`^${escaped(n.base)}-\\d+$`).test(lowered));
+      proc.named.findLast(n => lowered === n.base) ??
+      proc.named.findLast(n => new RegExp(`^${escaped(n.base)}-\\d+$`).test(lowered));
     if (!known && !spawned) return undefined;
     return {
       agent: known?.agent ?? spawned?.agent,
@@ -279,8 +276,8 @@ export default function (pi) {
     const lines = [];
     for (const job of jobs) {
       const key = `${job.agentId}:${job.status}`;
-      if (shared.settled.has(key)) continue;
-      shared.settled.add(key);
+      if (proc.settled.has(key)) continue;
+      proc.settled.add(key);
       const task = taskOf(job.agentId);
       const agent = task?.agent ?? /<task-result[^>]*\sagent="([^"]*)"/.exec(job.text)?.[1] ?? "";
       const record = byAgent(job.agentId);
@@ -302,10 +299,10 @@ export default function (pi) {
 
   async function classify(callId, ctx) {
     const eligible = [...items.entries()]
-      .filter(([key, item]) => key.startsWith(`${callId}:`) && CONFIG.agents.includes(item.agent) && !explicitModel(item) && !item.retryOf)
+      .filter(([key, item]) => key.startsWith(`${callId}:`) && config.agents.includes(item.agent) && !explicitModel(item) && !item.retryOf)
       .map(([key, item]) => ({ index: Number(key.slice(callId.length + 1)), item }));
-    const model = ctx.models.resolve(CONFIG.classifier);
-    if (!model) throw new Error(`classifier ${CONFIG.classifier} resolves to no model`);
+    const model = ctx.models.resolve(config.classifier);
+    if (!model) throw new Error(`classifier ${config.classifier} resolves to no model`);
     const user = `<assignments>${JSON.stringify({
       context: cap(eligible[0]?.item.shared),
       items: eligible.map(({ index, item }) => ({
@@ -316,10 +313,11 @@ export default function (pi) {
       })),
     })}</assignments>`;
     const started = Date.now();
-    const budget = CONFIG.classifier_timeout_ms ?? CLASSIFIER_TIMEOUT_MS;
+    const budget = config.classifier_timeout_ms ?? CLASSIFIER_TIMEOUT_MS;
     const request = new AbortController();
+    const complete = state.deps?.complete ?? deps.complete;
     const message = await withTimeout(
-      deps.complete(
+      complete(
         model,
         { systemPrompt: [CLASSIFIER_PROMPT], messages: [{ role: "user", content: user, timestamp: started }] },
         {
@@ -343,7 +341,7 @@ export default function (pi) {
       prompt: `${CLASSIFIER_PROMPT}\n\n${user}`,
       reply,
       latency_ms: Date.now() - started,
-      byIndex: parseReply(reply),
+      byIndex: parseReply(reply, config.order),
     };
   }
 
@@ -356,12 +354,13 @@ export default function (pi) {
     return batches.get(callId);
   }
 
-  async function pick(tier, seed, arms = CONFIG.tiers[tier] ?? []) {
+  async function pick(tier, seed, arms = config.tiers[tier] ?? []) {
     if (arms.length === 0) throw new Error(`tier ${tier} has no models`);
     const out = await run(
+      paddock,
       ["route", "pick"],
-      JSON.stringify({ intervention: CONFIG.intervention, tier, arms, seed }),
-      CONFIG.timeout_ms,
+      JSON.stringify({ intervention: config.intervention, tier, arms, seed }),
+      config.timeout_ms,
     );
     if (out === null) throw new Error("paddock route pick failed");
     const picked = JSON.parse(out);
@@ -369,35 +368,36 @@ export default function (pi) {
     return picked;
   }
 
-  pi.on("tool_call", event => {
-    if (event.toolName !== "task") return;
-    try {
-      taskItems(event.input).forEach((item, index) => {
-        const name = typeof item.name === "string" ? item.name : "";
-        shared.named.push({
-          base: sanitized(name),
-          agent: item.agent ?? "task",
-          text: [item.shared, item.task].filter(Boolean).join("\n"),
+  const hooks = bindHooks(ROUTE_HOOKS, {
+    tool_call: event => {
+      if (event.toolName !== "task") return;
+      try {
+        taskItems(event.input).forEach((item, index) => {
+          const name = typeof item.name === "string" ? item.name : "";
+          proc.named.push({
+            base: sanitized(name),
+            agent: item.agent ?? "task",
+            text: [item.shared, item.task].filter(Boolean).join("\n"),
+          });
+          items.set(`${event.toolCallId}:${index}`, {
+            agent: item.agent ?? "task",
+            name,
+            task: item.task,
+            solutionSpace: item.solutionSpace,
+            shared: item.shared,
+            model: item.model,
+            retryOf: retries.get(name),
+          });
         });
-        items.set(`${event.toolCallId}:${index}`, {
-          agent: item.agent ?? "task",
-          name,
-          task: item.task,
-          solutionSpace: item.solutionSpace,
-          shared: item.shared,
-          model: item.model,
-          retryOf: retries.get(name),
-        });
-      });
-    } catch {}
-  });
+      } catch {}
+    },
 
-  pi.on("before_subagent_spawn", async (event, ctx) => {
-    const fixed = !CONFIG.agents.includes(event.agent) && Object.hasOwn(CONFIG.fixed ?? {}, event.agent);
-    if (!PADDOCK || event.invocationKind !== "task" || !(fixed || CONFIG.agents.includes(event.agent))) return;
-    const callId = event.parentToolCallId;
-    if (!callId) return;
-    const index = event.itemIndex ?? 0;
+    before_subagent_spawn: async (event, ctx) => {
+      const fixed = !config.agents.includes(event.agent) && Object.hasOwn(config.fixed ?? {}, event.agent);
+      if (!paddock || event.invocationKind !== "task" || !(fixed || config.agents.includes(event.agent))) return;
+      const callId = event.parentToolCallId;
+      if (!callId) return;
+      const index = event.itemIndex ?? 0;
     const item = items.get(`${callId}:${index}`);
     if (item && explicitModel(item)) return;
 
@@ -414,8 +414,8 @@ export default function (pi) {
     const base = {
       id,
       kind: "route",
-      intervention: CONFIG.intervention,
-      version: CONFIG.version,
+      intervention: config.intervention,
+      version: config.version,
       agent: { kind: ctx.agent.kind, id: ctx.agent.id ?? "", name: ctx.agent.name ?? "main" },
       input,
       links,
@@ -423,7 +423,7 @@ export default function (pi) {
     let classifier;
     let tier = "";
     const track = model => {
-      shared.records.push({
+      proc.records.push({
         decision: id,
         tier,
         model,
@@ -448,8 +448,8 @@ export default function (pi) {
         tier = `fixed:${event.agent}`;
         basis = `fixed arms for ${event.agent}`;
       } else if (item.retryOf) {
-        const up = item.retryOf.tier ? Math.min(CONFIG.order.indexOf(item.retryOf.tier) + 1, CONFIG.order.length - 1) : CONFIG.order.indexOf("standard");
-        tier = CONFIG.order[up];
+        const up = item.retryOf.tier ? Math.min(config.order.indexOf(item.retryOf.tier) + 1, config.order.length - 1) : config.order.indexOf("standard");
+        tier = config.order[up];
         basis = `retry of ${item.retryOf.name}, one tier above ${item.retryOf.tier || "the default model"}`;
         links.retry_of = item.retryOf.decision;
       } else {
@@ -464,10 +464,10 @@ export default function (pi) {
           confidence: verdict?.confidence ?? 0,
         };
         if (!verdict) throw new Error("classifier reply has no verdict for this item");
-        tier = verdict.confidence < CONFIG.floor ? "standard" : verdict.tier;
+        tier = verdict.confidence < config.floor ? "standard" : verdict.tier;
         basis = `classified ${verdict.tier} at ${verdict.confidence}`;
       }
-      const picked = await pick(tier, spawnKey, fixed ? CONFIG.fixed[event.agent] : undefined);
+      const picked = await pick(tier, spawnKey, fixed ? config.fixed[event.agent] : undefined);
       log({
         ...base,
         variant: picked.model,
@@ -486,29 +486,29 @@ export default function (pi) {
       });
       track("");
     }
-  });
+    },
 
-  pi.on("tool_result", (event, ctx) => {
-    try {
-      if (ctx.agent.kind === "sub") {
-        if (event.toolName === "bash" && TEST_RUN.test(String(event.input?.command ?? ""))) {
-          const exit = event.details?.exitCode ?? (event.isError ? 1 : 0);
-          tests = { ran: true, passed: exit === 0, command: cap(String(event.input.command)).slice(0, 200) };
+    tool_result: (event, ctx) => {
+      try {
+        if (ctx.agent.kind === "sub") {
+          if (event.toolName === "bash" && TEST_RUN.test(String(event.input?.command ?? ""))) {
+            const exit = event.details?.exitCode ?? (event.isError ? 1 : 0);
+            state.tests = { ran: true, passed: exit === 0, command: cap(String(event.input.command)).slice(0, 200) };
+          }
+          if (event.toolName === "yield" && event.details?.status) state.yieldStatus = event.details.status;
+          if (Object.hasOwn(EDIT_TOOLS, event.toolName) && !event.isError) {
+            const record = claim(ctx);
+            if (record) record.edited = true;
+          }
         }
-        if (event.toolName === "yield" && event.details?.status) yieldStatus = event.details.status;
-        if (Object.hasOwn(EDIT_TOOLS, event.toolName) && !event.isError) {
-          const record = claim(ctx);
-          if (record) record.edited = true;
+        if (event.toolName !== "task") {
+          const lines = settle(ctx, settledJobs(event.details));
+          return lines.length > 0 ? { additionalContext: lines.join("\n") } : undefined;
         }
-      }
-      if (event.toolName !== "task") {
-        const lines = settle(ctx, settledJobs(event.details));
-        return lines.length > 0 ? { additionalContext: lines.join("\n") } : undefined;
-      }
-      const lines = [];
-      for (const row of event.details?.progress ?? []) {
-        if (!row?.id) continue;
-        shared.tasks.set(row.id, { agent: row.agent, text: row.assignment ?? row.task ?? "" });
+        const lines = [];
+        for (const row of event.details?.progress ?? []) {
+          if (!row?.id) continue;
+          proc.tasks.set(row.id, { agent: row.agent, text: row.assignment ?? row.task ?? "" });
         const record = bySlot(event.toolCallId, row.index);
         if (record) record.agentId = row.id;
       }
@@ -542,57 +542,57 @@ export default function (pi) {
       }
       if (lines.length > 0) return { additionalContext: lines.join("\n") };
     } catch {}
-  });
+    },
 
-  pi.on("message_end", (event, ctx) => {
-    const message = event.message;
-    if (message?.role !== "custom" || message.customType !== "async-result") return;
-    try {
-      const text = typeof message.content === "string" ? message.content : textOf(message);
-      const jobs = (message.details?.jobs ?? []).filter(job => job?.type === "task" && job.agentId);
-      const lines = settle(
-        ctx,
-        jobs.map(job => ({
-          agentId: job.agentId,
-          status: job.status,
-          exitCode: job.exitCode,
-          durationMs: job.durationMs ?? 0,
-          model: "",
-          text: jobText(text, job, jobs),
-        })),
-      );
-      if (lines.length > 0) {
-        pi.sendMessage({ customType: "paddock-route", content: lines.join("\n"), display: false }, { deliverAs: "aside" });
-      }
-    } catch {}
-  });
+    message_end: (event, ctx) => {
+      const message = event.message;
+      if (message?.role !== "custom" || message.customType !== "async-result") return;
+      try {
+        const text = typeof message.content === "string" ? message.content : textOf(message);
+        const jobs = (message.details?.jobs ?? []).filter(job => job?.type === "task" && job.agentId);
+        const lines = settle(
+          ctx,
+          jobs.map(job => ({
+            agentId: job.agentId,
+            status: job.status,
+            exitCode: job.exitCode,
+            durationMs: job.durationMs ?? 0,
+            model: "",
+            text: jobText(text, job, jobs),
+          })),
+        );
+        if (lines.length > 0) {
+          pi.sendMessage({ customType: "paddock-route", content: lines.join("\n"), display: false }, { deliverAs: "aside" });
+        }
+      } catch {}
+    },
 
-  pi.on("agent_start", (_event, ctx) => {
-    if (ctx.agent.kind === "sub" && !startedAt) startedAt = Date.now();
-  });
+    agent_start: (_event, ctx) => {
+      if (ctx.agent.kind === "sub" && !state.startedAt) state.startedAt = Date.now();
+    },
 
-  pi.on("agent_end", (event, ctx) => {
-    if (ctx.agent.kind !== "sub" || event.willContinue || event.awaitingAsyncWork) return;
-    try {
-      const record = claim(ctx);
-      if (!record) return;
-      const total = sumUsage(event.messages);
-      const exitCode = total.stopReason === "error" ? 1 : 0;
-      const aborted = total.stopReason === "aborted";
-      const reason = failureOf({ exitCode, aborted, yieldStatus });
-      outcome(record.decision, {
-        ...failureSignals(reason, exitCode, aborted),
-        ...(yieldStatus ? { yield_status: yieldStatus } : {}),
-        ...(tests ? { tests } : {}),
-        cost_usd: total.cost,
-        tokens: total.tokens,
-        requests: total.requests,
-        duration_ms: startedAt ? Date.now() - startedAt : 0,
-        model: total.model || record.model,
-      });
-    } catch {}
+    agent_end: (event, ctx) => {
+      if (ctx.agent.kind !== "sub" || event.willContinue || event.awaitingAsyncWork) return;
+      try {
+        const record = claim(ctx);
+        if (!record) return;
+        const total = sumUsage(event.messages);
+        const exitCode = total.stopReason === "error" ? 1 : 0;
+        const aborted = total.stopReason === "aborted";
+        const reason = failureOf({ exitCode, aborted, yieldStatus: state.yieldStatus });
+        outcome(record.decision, {
+          ...failureSignals(reason, exitCode, aborted),
+          ...(state.yieldStatus ? { yield_status: state.yieldStatus } : {}),
+          ...(state.tests ? { tests: state.tests } : {}),
+          cost_usd: total.cost,
+          tokens: total.tokens,
+          requests: total.requests,
+          duration_ms: state.startedAt ? Date.now() - state.startedAt : 0,
+          model: total.model || record.model,
+        });
+      } catch {}
+    },
   });
-
   function find(ctx, query) {
     const known = new Map(decisions);
     for (const entry of ctx.sessionManager.getBranch?.() ?? []) {
@@ -608,9 +608,8 @@ export default function (pi) {
     );
   }
 
-  pi.registerCommand("route", {
-    description: "Label a routed subagent: /route reject|accept [decision id or agent name]",
-    handler: async (args, ctx) => {
+  const commands = bindCommands(ROUTE_COMMANDS, {
+    route: async (args, ctx) => {
       const [verb, ...rest] = args.trim().split(/\s+/);
       const query = rest.join(" ");
       if (verb !== "reject" && verb !== "accept") {
@@ -626,4 +625,6 @@ export default function (pi) {
       ctx.ui.notify(`marked ${decision.id} ${verb === "reject" ? "rejected" : "accepted"}`, "info");
     },
   });
+
+  return { hooks, commands };
 }

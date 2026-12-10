@@ -8,9 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-
-const PADDOCK = __PADDOCK__;
-const CONFIG = __GUARD__;
+import { GUARD_HOOKS, bindHooks, createGuardState } from "./paddock-reload.ts";
 
 const REFETCH_WINDOW_TURNS = 10;
 const REDUCE_MIN_BYTES = 4096;
@@ -326,13 +324,8 @@ function callSummary(event) {
   return event.toolName;
 }
 
-export default function (pi) {
-  let turn = 0;
-  let decided = false;
-  let spills = 0;
-  const watches = [];
-  const pendingBlocks = [];
-  const warned = new Set();
+export function create(pi, config, state = createGuardState()) {
+  const { watches, pendingBlocks, warned } = state;
 
   const failOpen = (hook) => (handler) => async (event, ctx) => {
     try {
@@ -361,12 +354,12 @@ export default function (pi) {
   const outcome = (decisionId, kind, signals) => pi.appendEntry("paddock.outcome", { v: 1, decision: decisionId, kind, signals });
 
   function watch(decisionId, kind, files) {
-    watches.push({ decisionId, kind, files, turn });
+    watches.push({ decisionId, kind, files, turn: state.turn });
   }
 
   function settleWatches(final) {
     for (let i = watches.length - 1; i >= 0; i--) {
-      if (final || turn - watches[i].turn > REFETCH_WINDOW_TURNS) {
+      if (final || state.turn - watches[i].turn > REFETCH_WINDOW_TURNS) {
         const [w] = watches.splice(i, 1);
         outcome(w.decisionId, w.kind, { refetch: false });
       }
@@ -413,13 +406,13 @@ export default function (pi) {
     const session = manager.getSessionId?.() ?? "session";
     const dir = join(tmpdir(), "paddock-guard", String(session));
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, `${Date.now()}-${spills++}.log`);
+    const file = join(dir, `${Date.now()}-${state.spills++}.log`);
     writeFileSync(file, text);
     return { ...located, pointer: file, files: [file] };
   }
 
   async function reduceResult(event, ctx, text) {
-    const section = CONFIG.reduce;
+    const section = config.reduce;
     if (!section?.enabled || event.toolName !== "bash") return null;
     const command = String(event.input?.command ?? "");
     const runner = runnerOf(command, text);
@@ -464,7 +457,7 @@ export default function (pi) {
   }
 
   function briefTask(event, ctx) {
-    const section = CONFIG.brief;
+    const section = config.brief;
     const input = event.input ?? {};
     const listed = new Set((section?.agents ?? []).map((a) => String(a).toLowerCase()));
     if (listed.size === 0) return null;
@@ -498,7 +491,7 @@ export default function (pi) {
   }
 
   function blockRead(event, ctx) {
-    const section = CONFIG.block;
+    const section = config.block;
     if (!section?.enabled || typeof event.input?.command !== "string") return null;
     const replacement = replacementRead(event.input.command, ctx.cwd);
     if (!replacement) return null;
@@ -531,14 +524,13 @@ export default function (pi) {
       const w = watches[i];
       if (!w.files.some((f) => targets(path, f))) continue;
       watches.splice(i, 1);
-      outcome(w.decisionId, w.kind, { refetch: true, turns_after: turn - w.turn });
+      outcome(w.decisionId, w.kind, { refetch: true, turns_after: state.turn - w.turn });
     }
   }
 
-  pi.on(
-    "session_start",
-    failOpen("session_start")((_event, ctx) => {
-      if (decided || identity(ctx).kind !== "main" || !process.env.PADDOCK_MAIN_DECISION) return;
+  const hooks = bindHooks(GUARD_HOOKS, {
+    session_start: failOpen("session_start")((_event, ctx) => {
+      if (state.decided || identity(ctx).kind !== "main" || !process.env.PADDOCK_MAIN_DECISION) return;
       const entry = JSON.parse(process.env.PADDOCK_MAIN_DECISION);
       const valid =
         entry?.v === 1 &&
@@ -548,40 +540,29 @@ export default function (pi) {
         entry.input && typeof entry.input === "object" &&
         entry.action && typeof entry.action === "object";
       if (!valid) throw new Error("PADDOCK_MAIN_DECISION is not a main.model decision");
-      decided = true;
+      state.decided = true;
       pi.appendEntry("paddock.decision", entry);
     }),
-  );
-
-  pi.on(
-    "turn_start",
-    failOpen("turn_start")(() => {
-      turn++;
+    turn_start: failOpen("turn_start")(() => {
+      state.turn++;
       settleWatches(false);
     }),
-  );
-
-  pi.on(
-    "session_shutdown",
-    failOpen("session_shutdown")(() => settleWatches(true)),
-  );
-
-  pi.on("tool_call", async (event, ctx) => {
-    await failOpen("tool_call.outcomes")(() => {
-      trackNextCall(event);
-      trackRefetch(event);
-    })(event, ctx);
-    if (event.toolName === "bash") return failOpen("tool_call.block")((e, c) => blockRead(e, c) ?? undefined)(event, ctx);
-    if (event.toolName === "task") return failOpen("tool_call.brief")((e, c) => briefTask(e, c) ?? undefined)(event, ctx);
-  });
-
-  pi.on(
-    "tool_result",
-    failOpen("tool_result")(async (event, ctx) => {
+    session_shutdown: failOpen("session_shutdown")(() => settleWatches(true)),
+    tool_call: async (event, ctx) => {
+      await failOpen("tool_call.outcomes")(() => {
+        trackNextCall(event);
+        trackRefetch(event);
+      })(event, ctx);
+      if (event.toolName === "bash") return failOpen("tool_call.block")((e, c) => blockRead(e, c) ?? undefined)(event, ctx);
+      if (event.toolName === "task") return failOpen("tool_call.brief")((e, c) => briefTask(e, c) ?? undefined)(event, ctx);
+    },
+    tool_result: failOpen("tool_result")(async (event, ctx) => {
       const text = textOf(event.content);
       if (text === null) return;
       const reduced = await reduceResult(event, ctx, text);
       if (reduced) return { content: reduced };
     }),
-  );
+  });
+
+  return { hooks };
 }

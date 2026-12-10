@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -82,6 +83,16 @@ func costVersion(c any) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
+// extVersion hashes an intervention's config together with the SHA-256 of the extension source it
+// runs in, so either a config change or a code fix produces a new version.
+func extVersion(c any, src string) string {
+	sum := sha256.Sum256([]byte(src))
+	return costVersion(struct {
+		Config any    `json:"config"`
+		Code   string `json:"code"`
+	}{Config: c, Code: hex.EncodeToString(sum[:])})
+}
+
 type guardSwitch struct {
 	Intervention string `json:"intervention"`
 	Version      string `json:"version"`
@@ -101,47 +112,92 @@ type GuardConfig struct {
 	Brief  guardBrief  `json:"brief"`
 }
 
-func ompGuardConfig() GuardConfig {
+func ompGuardConfig() GuardConfig { return ompGuardConfigFor(ompGuardTS) }
+
+func ompGuardConfigFor(src string) GuardConfig {
 	g := GuardConfig{
 		Block:  guardSwitch{Intervention: "guard.block/1", Enabled: true},
 		Reduce: guardSwitch{Intervention: "guard.reduce/1", Enabled: true},
 		Brief:  guardBrief{Intervention: "guard.brief/1", Agents: []string{"sonic"}},
 	}
-	g.Block.Version = costVersion(g.Block)
-	g.Reduce.Version = costVersion(g.Reduce)
-	g.Brief.Version = costVersion(g.Brief)
+	g.Block.Version = extVersion(g.Block, src)
+	g.Reduce.Version = extVersion(g.Reduce, src)
+	g.Brief.Version = extVersion(g.Brief, src)
 	return g
 }
+
+//go:embed omp/paddock-reload.ts
+var ompReloadTS string
+
+//go:embed omp/paddock-guard-loader.ts
+var ompGuardLoaderTS string
 
 //go:embed omp/paddock-guard.ts
 var ompGuardTS string
 
-const ompGuardExt = "extensions/paddock-guard.ts"
-
-func ompGuardExtension(ctx *Ctx, g GuardConfig) []byte {
-	self, _ := json.Marshal(ctx.Self())
-	cfg, _ := json.Marshal(g)
-	return []byte(strings.NewReplacer("__PADDOCK__", string(self), "__GUARD__", string(cfg)).Replace(ompGuardTS))
-}
+//go:embed omp/paddock-route-loader.ts
+var ompRouteLoaderTS string
 
 //go:embed omp/paddock-route.ts
 var ompRouteTS string
 
-const ompRouteExt = "extensions/paddock-route.ts"
+const (
+	ompReloadFile = "paddock/paddock-reload.ts"
+	ompGuardExt   = "extensions/paddock-guard.ts"
+	ompGuardImpl  = "paddock/guard.impl.ts"
+	ompGuardJSON  = "paddock/guard.json"
+	ompRouteExt   = "extensions/paddock-route.ts"
+	ompRouteImpl  = "paddock/route.impl.ts"
+	ompRouteJSON  = "paddock/route.json"
+)
 
-// routeConfig is what paddock-route.ts reads: the routing config and its version.
+func ompGuardConfigJSON(g GuardConfig) []byte {
+	b, _ := json.Marshal(g)
+	return append(b, '\n')
+}
+
+// routeConfig is what paddock-route.ts reads: the routing config, its version, and the paddock binary path.
 type routeConfig struct {
 	config.Routing
 	Version string `json:"version"`
+	Paddock string `json:"paddock"`
 }
 
-// RouteVersion hashes a routing config for route/1 and swarm/1 decisions and config.json.
-func RouteVersion(r config.Routing) string { return costVersion(r) }
+// RouteVersion hashes a routing config and the route extension source for route/1 and swarm/1
+// decisions and config.json.
+func RouteVersion(r config.Routing) string { return extVersion(r, ompRouteTS) }
 
-func ompRouteExtension(ctx *Ctx, r config.Routing) []byte {
-	self, _ := json.Marshal(ctx.Self())
-	cfg, _ := json.Marshal(routeConfig{r, RouteVersion(r)})
-	return []byte(strings.NewReplacer("__PADDOCK__", string(self), "__ROUTING__", string(cfg)).Replace(ompRouteTS))
+func ompRouteConfigJSON(ctx *Ctx, r config.Routing) []byte {
+	b, _ := json.Marshal(routeConfig{Routing: r, Version: RouteVersion(r), Paddock: ctx.Self()})
+	return append(b, '\n')
+}
+
+type renderedFile struct {
+	name string
+	data []byte
+}
+
+// ompHotReloadFiles returns the stable extension loaders and their hot-reloaded impl + config files.
+// Config and impl files come before loaders so a fresh install never sees a loader without targets.
+func ompHotReloadFiles(ctx *Ctx, g GuardConfig, r config.Routing) []renderedFile {
+	return []renderedFile{
+		{ompReloadFile, []byte(ompReloadTS)},
+		{ompGuardJSON, ompGuardConfigJSON(g)},
+		{ompGuardImpl, []byte(ompGuardTS)},
+		{ompGuardExt, []byte(ompGuardLoaderTS)},
+		{ompRouteJSON, ompRouteConfigJSON(ctx, r)},
+		{ompRouteImpl, []byte(ompRouteTS)},
+		{ompRouteExt, []byte(ompRouteLoaderTS)},
+	}
+}
+
+// writeIfChanged writes data atomically only when the file does not already hold the same bytes,
+// so re-syncing unchanged hot-reloaded extensions does not bump mtime and trigger redundant imports.
+func writeIfChanged(path string, data []byte) error {
+	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
+		return nil
+	}
+	return fsx.Write(path, data)
 }
 
 type costIntervention struct {
