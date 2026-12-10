@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="396" viewBox="0 0 1000 396" role="img" aria-label="Cross-harness memory pipeline: project notes and session logs flow into lossless zstd archive and FTS5 index, powering automatic recall, MCP search, and instant restore">
+  <defs>
+    <marker id="arrSapphire" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#74c7ec"/>
+    </marker>
+    <marker id="arrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#94e2d5"/>
+    </marker>
+    <marker id="arrMauve" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#cba6f7"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#a6e3a1"/>
+    </marker>
+  </defs>
+
+  <rect x="2" y="2" width="996" height="392" rx="16" fill="#181825" stroke="#313244" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="34" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#a6adc8">MEMORY PIPELINE ACROSS EVERY HARNESS &amp; WORKTREE</text>
+
+  <!-- Column 1 Top: Project notes (flows cleanly across top to FTS5 index with zero crossings) -->
+  <rect x="32" y="56" width="196" height="92" rx="12" fill="#1e1e2e" stroke="#cba6f7" stroke-width="1.5"/>
+  <text x="48" y="82" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cba6f7">Project notes</text>
+  <text x="48" y="104" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" fill="#cdd6f4">MEMORY.md</text>
+  <text x="48" y="125" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#a6adc8">Shared per-project files</text>
+
+  <!-- Arrow Project notes -> FTS5 index (clean top lane, zero crossings) -->
+  <path d="M 228 102 L 496 102 L 496 130 L 518 130" fill="none" stroke="#cba6f7" stroke-width="2" marker-end="url(#arrMauve)"/>
+  <rect x="308" y="92" width="136" height="20" rx="10" fill="#181825"/>
+  <text x="376" y="106" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#cba6f7">indexed &amp; injected</text>
+
+  <!-- Column 1 Bottom: Session logs -->
+  <rect x="32" y="176" width="196" height="96" rx="12" fill="#1e1e2e" stroke="#89b4fa" stroke-width="1.5"/>
+  <text x="48" y="203" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#89b4fa">Session logs</text>
+  <text x="48" y="226" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">Claude Code &amp; omp</text>
+  <text x="48" y="247" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#a6adc8">Every project worktree</text>
+
+  <!-- Arrow Session logs -> Lossless archive -->
+  <line x1="228" y1="224" x2="270" y2="224" stroke="#74c7ec" stroke-width="2" marker-end="url(#arrSapphire)"/>
+  <text x="250" y="214" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#74c7ec">sync</text>
+
+  <!-- Column 2: Lossless Archive -->
+  <rect x="274" y="138" width="206" height="156" rx="12" fill="#1e1e2e" stroke="#74c7ec" stroke-width="2"/>
+  <text x="290" y="166" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#74c7ec">Lossless archive</text>
+  <text x="290" y="189" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">zstd-compressed bytes</text>
+  <text x="290" y="209" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#a6adc8">Host-only SQLite writes</text>
+  <line x1="290" y1="227" x2="464" y2="227" stroke="#313244" stroke-width="1"/>
+  <text x="290" y="250" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#a6e3a1">Safe disk pruning</text>
+  <text x="290" y="270" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#a6adc8">Idle 3+ days, verified first</text>
+
+  <!-- Arrow Lossless archive -> FTS5 index -->
+  <line x1="480" y1="216" x2="518" y2="216" stroke="#94e2d5" stroke-width="2" marker-end="url(#arrTeal)"/>
+  <text x="499" y="206" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#94e2d5">index</text>
+
+  <!-- Column 3: FTS5 Index -->
+  <rect x="522" y="100" width="194" height="162" rx="12" fill="#1e1e2e" stroke="#94e2d5" stroke-width="2"/>
+  <text x="538" y="128" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#94e2d5">FTS5 index</text>
+  <text x="538" y="150" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">Full-text search</text>
+  <line x1="538" y1="166" x2="700" y2="166" stroke="#313244" stroke-width="1"/>
+  <text x="538" y="190" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Turns &amp; tool I/O</text>
+  <text x="538" y="212" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Topic notes</text>
+  <text x="538" y="234" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Ranked by rarity</text>
+
+  <!-- Fan-out arrows Col 3 -> Col 4 -->
+  <path d="M 716 146 L 736 146 L 736 96 L 754 96" fill="none" stroke="#94e2d5" stroke-width="2" marker-end="url(#arrTeal)"/>
+  <line x1="716" y1="194" x2="754" y2="194" stroke="#94e2d5" stroke-width="2" marker-end="url(#arrTeal)"/>
+  <path d="M 716 234 L 736 234 L 736 286 L 754 286" fill="none" stroke="#94e2d5" stroke-width="2" marker-end="url(#arrTeal)"/>
+
+  <!-- Direct byte-exact restore path from Archive -> Instant resume (zero crossings!) -->
+  <path d="M 377 294 L 377 324 L 754 324" fill="none" stroke="#a6e3a1" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrGreen)"/>
+  <rect x="498" y="313" width="142" height="20" rx="10" fill="#181825"/>
+  <text x="569" y="327" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#a6e3a1">byte-exact restore</text>
+
+  <!-- Column 4: Three Consumers -->
+  <rect x="758" y="56" width="210" height="82" rx="10" fill="#1e1e2e" stroke="#89b4fa" stroke-width="1.5"/>
+  <text x="774" y="82" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#89b4fa">Automatic recall</text>
+  <text x="774" y="103" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Notes on session start;</text>
+  <text x="774" y="122" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">leads on every prompt</text>
+
+  <rect x="758" y="153" width="210" height="82" rx="10" fill="#1e1e2e" stroke="#cba6f7" stroke-width="1.5"/>
+  <text x="774" y="179" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#cba6f7">MCP search &amp; SQL</text>
+  <text x="774" y="200" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Read past turns verbatim</text>
+  <text x="774" y="219" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">before relying on memory</text>
+
+  <rect x="758" y="256" width="210" height="82" rx="10" fill="#1e1e2e" stroke="#a6e3a1" stroke-width="1.5"/>
+  <text x="774" y="282" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#a6e3a1">Instant resume</text>
+  <text x="774" y="303" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Search any past session,</text>
+  <text x="774" y="322" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">restore &amp; pick up live</text>
+
+  <!-- Footer note -->
+  <text x="32" y="372" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6c7086">Detached sync runs on launch so startup stays fast and sandboxes never write to the archive directly.</text>
+</svg>

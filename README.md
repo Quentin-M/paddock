@@ -1,279 +1,229 @@
-# paddock
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="paddock: One sandboxed operating layer for coding agents" width="100%">
+</p>
 
-A personal launcher, with devenv + seatbelt/bubblewrap sandbox support, FTS5 transcript archives,
-and shared config layer for coding harnesses. Write rules, skills, models and sandbox policies once,
-and every harness runs with the same operating loop, shared memory across sessions, and default-deny
-isolation.
+**paddock** is one harness-agnostic operating layer for coding agents. Write your rules, workflows,
+model roles, and sandbox boundaries once, and every harness runs with the same engineering loop,
+shared memory across sessions, default-deny isolation, and automatic cost control.
 
-```
-rules/ · skills/ · config/  (+ ~/.paddock/ machine layer)
-           │
-           ▼
-╭──────────────────────╮
-│ paddock              │   renders native harness configs + memory hooks + MCP
-╰──────────┬───────────╯
-           ▼
-╭──────────────────────╮
-│ devenv sandbox       │   nono (macOS) · bubblewrap (Linux)
-╰──────────┬───────────╯
-           ▼
-   coding harnesses
-```
+Coding agents normally live as separate silos: each keeps its own prompts, forgets what other
+sessions learned, interrupts you with permission dialogs, and spends frontier tokens on routine
+chores. paddock sits underneath Claude Code, omp, and any harness added through its driver registry,
+giving all of them one config, one sandbox boundary, one memory, and one cost-aware router.
 
-## Capabilities
+## Contents
 
-- **One operating system for every harness:** always-on rules (`rules/`) and on-demand workflows
-  (`skills/`) render straight into each harness's native config directory with no shadow dirs.
-- **Cross-harness memory:** every session transcript across all harnesses is archived byte for
-  byte, indexed with FTS5, recalled automatically on every prompt, and searchable via MCP or CLI.
-- **Project-scoped sandboxing:** each launch runs inside the project's `devenv.nix` sandbox
-  (`nono` on macOS, `bubblewrap` on Linux) with default-deny files and network, so agents run
-  unattended without permission prompts.
-- **Cross-family review & model routing:** `config/models.yaml` maps roles (`default`, `review`,
-  `fast`, `advisor`, `slow`, `smol`, `tiny`, `router`, `digest`) across Anthropic, OpenAI and
-  Google models through a gateway or native subscriptions.
-- **Automatic subagent routing & cost ledger:** omp `task` spawns classify into tiers on the
-  `router` role and draw arms by uniform A/B until 30 graded outcomes per arm, then Thompson
-  sampling; every decision, guard intervention, spend and timing row lands in `ledger.db`.
-- **Agent swarms in SQLite:** `paddock swarm` provides daemonless multi-harness rooms, host-relayed
-  sandboxed worktree workers routed through the same router and ledger, and a live TUI board.
-- **Session recovery & local judge:** sessions automatically resume in their Herdr panes after a
-  reboot, and `--judge` optionally gates unsandboxed host commands with a local model.
-- **Long sessions that stay cheap and on track:** at 380K tokens, 40K before compaction, main
-  sessions write a handoff file and update their initiative file; omp subagents get the same
-  handoff warning at 160K tokens (40K before their 200K cap). Both restore verbatim after
-  compaction. `paddock warm` keeps an idle Claude Code session's 1h prompt cache warm with short
-  pings, asks for that handoff, then compacts it.
+- [System overview](#system-overview)
+- [One config for every harness](#one-config-for-every-harness)
+- [Sandboxed by default](#sandboxed-by-default)
+- [Memory that spans every session](#memory-that-spans-every-session)
+- [Automatic model routing with A/B testing](#automatic-model-routing-with-ab-testing)
+- [Cost ledger and guardrails](#cost-ledger-and-guardrails)
+- [Long sessions and handoff](#long-sessions-and-handoff)
+- [Agent swarms](#agent-swarms)
+- [Rules and skills](#rules-and-skills)
+- [Getting started](#getting-started)
 
-## Rules
+## System overview
 
-Always-on instructions loaded into every session and subagent (`rules/`):
+<p align="center">
+  <img src="docs/assets/overview.svg" alt="Paddock system overview: config layers, launcher, devenv sandbox, harnesses, memory, model router, and swarms" width="100%">
+</p>
 
-| Rule | Focus |
-|---|---|
-| `autonomy.md` | Autonomous software-factory loop: reframe with upfront KPIs, prototype forks on the Pareto frontier, build red→green, introspect proof, run cross-family `/review`, harden with `/correct` |
-| `engineering.md` | Verifiable-first systems engineering: pure core, prod-input replay, budgets before code, access-pattern data structures, zero-alloc hot paths, PostgreSQL/Scylla/Aeron/Kafka discipline, merge gates |
-| `security.md` | Boundary validation, fail-closed authz, post-quantum crypto (ML-KEM-768, ML-DSA-65, X25519MLKEM768), secret handling ("use, never see"), and `/leak-check` before egress |
-| `subagents.md` | Standalone 5-line briefs (`GOAL`, `CONTEXT`, `SCOPE`, `RETURN`, `DONE`), parallel disjoint-slice fan-out, fresh-by-default retries, context hygiene |
-| `memory.md` | How agents search past sessions before answering about prior work and maintain shared per-project `MEMORY.md` topic files |
-| `communication.md` | Reply structure and output style (line-1 action/verdict, ASCII diagrams, boxed tables, concise spoken prose, no em-dashes) |
+## One config for every harness
 
-Machine-private rules, skills and `config/devenv.local.nix` live in `~/.paddock/` outside git and
-layer on top of this repo.
-
-## Skills
-
-On-demand workflows linked into every harness (`skills/`):
-
-| Category | Skills |
-|---|---|
-| **Frame & rethink** | `/rethink` (first-principles 3-architecture challenge), `/reframe`, `/refine`, `/architect`, `/sharpen`, `/why` |
-| **Ambition & Pareto** | `/ambition` (10x/100x cuts, codebase halving, bug-to-property mining, invariant hunting), `/unslop`, `/no-comments`, `/no-prose` |
-| **Competing designs** | `/arena` (parallel candidates + cross-judge + graft), `/interrogate`, `/swarm` & `/swarm-rooms` (multi-harness SQLite rooms) |
-| **Verification & proof** | `/proof` (UI/API/CLI/perf evidence capture), `/create-verification-skill`, `/create-formal-verification-skill` (TLA+/Lean/SMT), `/statechart`, `/benchmark-checklist`, `/tdd` |
-| **Review & hardening** | `/review` (local-first cross-family headless reviewer panel + GitHub PR thread triage/resolve), `/correct` (turn recurring mistakes into types/lints/CI), `/leak-check` |
-| **Ops & specialty** | `/homelab`, `/homelab-add-service`, `/homelab-node-red`, `/herdr`, `/leanrea` (reverse engineering), `/visual-explainer`, `/watup`, `/add-skill` |
-| **Engineering principles** | 24 concise `/principle-*` skills (`attack-the-premise`, `laziness-protocol`, `subtract-before-you-add`, `exhaust-the-design-space`, `prove-it-works`, `explain-the-number`, `encode-lessons-in-structure`, etc.) |
-
-## Memory system
-
-Two shared layers accessible to every harness and worktree of a project:
+Your engineering rules, on-demand skills, model catalog, and sandbox policy live in one repository
+and render straight into each harness's native home directory on launch. Private work config layers
+cleanly on top without touching git.
 
 ```
-╭───────────────────────────╮
-│ harness session logs      │
-╰────────────┬──────────────╯
-             │  detached sync on launch
-             ▼
-╭───────────────────────────╮
-│ archive.db (zstd bytes)   │   lossless store, host-only writes
-╰────────────┬──────────────╯
-             ▼
-╭───────────────────────────╮
-│ index.db (SQLite FTS5)    │   turns, tool I/O, and project memory files
-╰────────────┬──────────────╯
-             ▼
-  recall hook · MCP (search, read, sql) · paddock resume
+╭─────────────────────────────────────╮     ╭──────────────────────────╮
+│ shared repo                         │     │ machine layer            │
+│ rules/ · skills/ · models · devenv  │  +  │ ~/.paddock/ (private)    │
+╰──────────────────┬──────────────────╯     ╰────────────┬─────────────╯
+                   └──────────────────┬──────────────────┘
+                                      ▼
+                       ╭─────────────────────────────╮
+                       │ paddock sync (on launch)    │
+                       ╰──────────────┬──────────────╯
+                          ┌───────────┴───────────┐
+                          ▼                       ▼
+                  ╭───────────────╮       ╭───────────────╮
+                  │ Claude Code   │       │ omp           │
+                  ╰───────────────╯       ╰───────────────╯
 ```
 
-- **Automatic recall:** `SessionStart` injects the project's `MEMORY.md` index and latest sessions;
-  every prompt runs a bounded recall hook that surfaces matching past turns and notes.
-- **Direct search:** every harness gets the `memory` MCP server (`search`, `read`, `sql`) to
-  verify past decisions, measurements and commands word for word.
-- **Shared topic files:** per-project `MEMORY.md` and `<slug>.md` notes live in one directory
-  (`paddock memory path`), read and updated across every harness.
-- **Safe pruning & instant restore:** sessions idle for 3 days are pruned from disk only after a
-  byte-verified archive sync. `--resume`, `--continue` and `paddock resume [query]` restore pruned
-  sessions transparently before launching.
+- **Native rendering:** every harness reads its own standard config path with zero wrapper
+  directories or duplicate copies to drift out of sync.
+- **Role-based model catalog:** skills and agents refer to roles like default, review, fast, smol,
+  advisor, router, and digest across Anthropic, OpenAI, and Google models, routed through a gateway
+  or native subscriptions.
+- **Two-layer overrides:** machine-specific rules, skills, and local sandbox extras live in
+  `~/.paddock/` outside git and merge cleanly over the shared repo.
+- **Extensible driver registry:** built-in drivers cover Claude Code and omp, and adding another
+  harness takes a single self-registering driver file.
 
-## Subagent routing & cost ledger
+## Sandboxed by default
 
-Model selection runs per subagent spawn so the main session never switches models mid-conversation
-and never loses its prompt cache. An optional `main_ab` list in `config/models.yaml` picks the main
-omp model uniformly at launch (when `--model` and resume flags are omitted) and logs a `main.model`
-decision attributed to the full session's spend.
+Every launch runs inside the project's `devenv.nix` sandbox (`nono` on macOS, `bubblewrap` on
+Linux), with default-deny filesystem and network rules. Because the OS enforces the boundary,
+agents run unattended with zero permission prompts.
+
+- **Explicit project grants:** each project declares its own writable directories, allowed hosts,
+  browser login origins, and opt-in bridges for SSH, GitHub, AWS, Kubernetes, 1Password, clipboard,
+  and cross-session messaging.
+- **Tamper-resistant startup:** agent configs, skills, hooks, and key helpers stay read-only inside
+  the sandbox so a compromised run can never plant code that executes on the host later.
+- **Diff-checked policy changes:** edits to a project's `devenv.nix` display a diff for one-key
+  approval before the next launch.
+- **Host judge option:** when a task must run directly on the host outside the sandbox, paddock can
+  gate every command with a local judge model instead of falling back to manual click-throughs.
+
+## Memory that spans every session
+
+Past decisions, benchmark numbers, and tricky fixes should survive across harnesses, git worktrees,
+and weeks of work. paddock archives every session transcript losslessly, indexes it with SQLite
+FTS5, and surfaces relevant context automatically.
+
+<p align="center">
+  <img src="docs/assets/memory.svg" alt="Cross-harness memory pipeline: session logs and project notes flow into lossless zstd archive and FTS5 index, powering automatic recall, MCP search, and instant restore" width="100%">
+</p>
+
+- **Automatic recall:** new sessions open with the project's `MEMORY.md` index and recent sessions;
+  every prompt runs a bounded recall hook that pulls in past turns matching the prompt's rarest
+  terms without repeating leads already shown.
+- **Direct verification via MCP:** every harness receives a memory MCP server with search, verbatim
+  turn reading, and read-only SQL so agents verify past work word for word instead of guessing.
+- **Shared project notes:** per-project topic files live in one shared directory read and updated
+  by every harness and worktree.
+- **Safe pruning and instant restore:** transcripts idle for three days are pruned from disk only
+  after a byte-verified archive sync, and resuming any past session restores them transparently.
+
+## Automatic model routing with A/B testing
+
+Frontier models shine on open-ended design and debugging, while routine edits and command runs cost
+a fraction on smaller models. paddock routes each subagent spawn to the cheapest tier that passes
+and measures every pick against real outcomes.
+
+<p align="center">
+  <img src="docs/assets/router.svg" alt="Automatic subagent model routing, A/B testing, runtime cost guards, and versioned SQLite cost ledger" width="100%">
+</p>
+
+- **Prompt cache stays intact:** routing runs per subagent spawn, so the main session keeps one
+  model for the whole conversation and holds its prompt cache. An optional launch-time A/B splits
+  new main sessions evenly across candidate models.
+- **Cheap tier classification:** a small router model sorts each subagent assignment into routine,
+  standard, or demanding by how open the solution is, falling back to standard when confidence is
+  low.
+- **Uniform A/B to Thompson sampling:** inside a tier, candidate models split traffic evenly until
+  each arm reaches 30 graded outcomes, then shift to Thompson sampling with 10% ongoing exploration.
+  Any routing error fails open to the harness's default model.
+- **Automatic escalation:** if a routed subagent fails or gets canceled, retrying it skips the
+  classifier, moves one tier up, and records the rejection against the failed arm.
+- **Unbiased reviewer A/B:** code reviewers skip the classifier and stay on uniform splits, graded
+  only on evidence recorded after their verdict, so a rubber-stamp reviewer can never game the
+  bandit.
+
+## Cost ledger and guardrails
+
+Routing only works when you measure real cost per passing task and cut wasted tokens at the source.
+paddock pairs runtime guards with a versioned SQLite ledger that tracks every decision, guard
+intervention, dollar spent, and latency sample.
+
+- **Version-scoped reporting:** every recorded decision carries a hash of the active routing and
+  guard config, so reports compare apples to apples across pass rate (with 90% Wilson intervals),
+  cost per pass, refetch rate, review rates, median time to first token, and decode throughput.
+- **File-read redirect:** shell commands that only read worktree files are redirected to the native
+  read tool so files stay structured and line-bounded.
+- **Test and build log reduction:** verbose output from Go, pytest, Jest, Vitest, Mocha, Bun,
+  Cargo, Maven, and Gradle collapses down to pass counts, failing test names, and assertion lines.
+- **Large-output digest A/B:** oversized shell outputs run a 50/50 experiment comparing the default
+  cap against a short model digest, watching the next ten turns to measure whether the agent has to
+  refetch the raw data.
+- **Narrow runner briefs:** test-runner subagents receive a tight brief instructing them to run the
+  command and return counts and failures without burning turns reading source or diagnosing.
+
+## Long sessions and handoff
+
+Long engineering sessions degrade when compaction drops working state or when an idle session loses
+its prompt cache. paddock manages both automatically across harnesses.
 
 ```
-        task spawn (omp)
-               │
-               ▼
-╭──────────────────────────────╮
-│ classifier (@router)         │   routine · standard · demanding
-╰──────────────┬───────────────╯   (confidence < 0.7 → standard)
-               ▼
-╭──────────────────────────────╮
-│ paddock route pick           │   uniform until 30 graded/arm,
-╰──────────────┬───────────────╯   then Thompson + 10% uniform
-               ▼
-╭──────────────────────────────╮   fixed:reviewer skips classifier,
-│ subagent runs on picked arm  │   stays uniform across arms
-╰──────────────┬───────────────╯
-               │  fail / cancel → retry as Name~2 one tier up
-               ▼
-╭──────────────────────────────╮
-│ session transcript           │   paddock.decision + paddock.outcome
-╰──────────────┬───────────────╯   (with 12-hex config version hash)
-               ▼
-╭──────────────────────────────╮
-│ ledger.db (SQLite)           │   paddock cost ingest · report · dataset
-╰──────────────────────────────╯
+  context grows ──▶ 380K main / 160K subagent ──▶ write handoff + initiative
+                                                            │
+                                                            ▼
+                    restore both files verbatim ◀── compaction runs
 ```
 
-- **Tier classification & Thompson sampling:** `routing:` in `config/models.yaml` defines `tiers`
-  (`routine`, `standard`, `demanding`), a `classifier` (`@router`, default `gemini-4-hydrogen`) and
-  a confidence `floor` (`0.7`, below which a spawn defaults to `standard`). One batched classifier
-  call sorts all eligible `task` items by how open the solution is. Inside a tier,
-  `paddock route pick` reads `ledger.db` read-only and draws one arm: a lone arm wins outright,
-  multiple arms draw uniformly until every arm has 30 graded outcomes, then Thompson sampling on
-  `Beta(passed+1, verified-passed+1)` with 10% uniform exploration. Any error fails open to omp's
-  configured model.
-- **Escalating retries & manual labels:** when a routed subagent fails or is cancelled, the parent
-  gets a stamped retry name (`Name~2`, incrementing on further retries). Spawning under that name
-  skips the classifier, runs one tier up, and records `rejected_by` on the failed attempt. In omp,
-  `/route accept|reject [id or name]` records a manual grade.
-- **Reviewer A/B:** `routing.fixed` (such as `reviewer: [gpt-6.1-sol, gpt-6.2-sol]`) skips the
-  classifier and stays on uniform selection regardless of outcome counts, so a reviewer that
-  approves everything cannot win the bandit. Reviewer picks are graded only on evidence stamped
-  after the verdict: a `PASS` passes when the reviewed work is later confirmed without failing and
-  fails if it later fails; `CHANGES_NEEDED` fails when the reviewed work is later accepted without
-  retry.
-- **Cost guards & subagent handoffs:** `paddock-guard.ts` blocks `bash` file reads (`cat`, `nl`,
-  `head`, `tail`, `sed -n`) in favor of `read`, reduces verbose test and build logs (Go, pytest,
-  Jest/Vitest/Mocha/Bun, Cargo, Maven, Gradle) to summaries and failing assertions, runs a 50/50
-  A/B on large main-session tool outputs (>= 8 KB) between omp's cap and a <= 1 KB `@digest`
-  summary while watching 10 turns for refetches, and prepends a command-only brief to `sonic`
-  subagents. omp subagents compact at 200K tokens and receive a handoff warning at 160K tokens.
-- **Versioned ledger & reports:** every sync writes `cost/config.json` with a 12-hex SHA-256
-  version hash per intervention, copied into every `paddock.decision` entry so arm stats and
-  reports stay scoped to the active config version. `paddock cost ingest` reads transcripts into
-  `ledger.db`, `paddock cost report` prints pass rates with 90% Wilson intervals, `$/PASS`, refetch
-  rate, `CHANGES-NEEDED` rate, `$/REVIEW`, median TTFT and decode tok/s (p50/p10), and
-  `paddock cost dataset` exports redacted JSON lines.
+- **Proactive handoffs before compaction:** main sessions get a single prompt at 380K tokens (40K
+  before compaction) to write a compact handoff note and update their initiative file. Subagents in
+  omp get the same warning at 160K tokens ahead of their 200K cap.
+- **Verbatim restore:** right after compaction, hooks inject both files straight back into context
+  so the agent picks up without losing track of modified files or remaining steps.
+- **Idle cache warming:** for Claude Code sessions, a background warmer holds the one-hour prompt
+  cache alive with short pings while idle, requests a clean handoff on the final cycle, and then
+  compacts.
+- **Reboot recovery:** sessions running inside Herdr panes resume cleanly after a machine reboot.
 
-```sh
-paddock cost report --by intervention    # pass rates (90% CI), $/PASS, refetch, CHANGES-NEEDED
-paddock cost report --by model           # spend, tokens, context p50/p90, TTFT p50, decode tok/s
-paddock cost report --by agent           # breakdown by harness/agent kind with timing
-paddock cost dataset --kind route        # redacted decisions and outcomes as JSON lines
-```
+## Agent swarms
 
-## Swarm
+When a feature splits cleanly across files, `paddock swarm` lets a coordinator spin up headless
+workers in parallel git worktrees and watch the whole run from one live terminal board.
 
-`paddock swarm` coordinates multi-agent work through durable rooms stored in one SQLite database
-(`swarm.db` in WAL mode) with no daemon and no network. Claude Code, omp and sandboxed sessions
-share rooms directly.
+<p align="center">
+  <img src="docs/swarm-board.png" alt="paddock swarm board: eight agents on eight models from five providers building a payments ledger" width="100%">
+</p>
 
-<img src="docs/swarm-board.png" alt="paddock swarm board: eight agents on five models building a payments ledger" width="100%">
+<p align="center">
+  <img src="docs/assets/swarm.svg" alt="Swarm architecture: coordinator, daemonless SQLite room, host spawn relay, sandboxed worktree workers, verifier with signed verdicts, live TUI board, and cost ledger" width="100%">
+</p>
 
-```
-╭──────────────────────────────╮
-│ coordinator (host or sandbox)│   spawns or queues spawn_requests
-╰──────────────┬───────────────╯
-               ▼
-╭──────────────────────────────╮
-│ swarm.db (SQLite WAL)        │   rooms · members · messages · cursors
-╰──────────────┬───────────────╯   (board TUI reads swarm.db + live logs)
-               │  host relay validates paths, routes model
-               ▼
-╭──────────────────────────────╮
-│ workers & verifier (sandbox) │   own git worktrees, one token per turn
-╰──────────────┬───────────────╯
-               │  host worker loop grades verdicts
-               ▼
-╭──────────────────────────────╮
-│ swarm-journal/journal.db     │   host-only → ingested into ledger.db
-╰──────────────────────────────╯
-```
+- **Daemonless SQLite rooms:** rooms, members, threads, per-member read cursors, search, and
+  persistent worker notes live in one SQLite WAL database shared directly by host and sandboxed
+  sessions across harnesses.
+- **Host or sandboxed coordinator:** a coordinator on the host spawns workers directly. A
+  sandboxed one queues spawn requests, and the host launcher checks workspace grants, brief access
+  and allowed models before starting the worker. Every worker runs sandboxed in its own git
+  worktree.
+- **Shared router and signed verdicts:** a worker spawned without a model goes through the same
+  router and ledger, and verifiers draw from the reviewer models. Each worker turn gets a fresh
+  secret and signs its posts with it, so only verdicts with a valid signature grade the workers
+  they name and the verifier's own pick. The coordinator still decides each merge.
+- **Live TUI board:** `paddock swarm board` opens a live dashboard showing per-unit cards (state,
+  unread count, model, tokens, and spend tailed from transcripts), threads, worker logs, search,
+  and an inline message composer.
 
-- **Durable rooms & per-member cursors:** members `join` a room, publish `state` (`--doing`),
-  `send` targeted (`--to`, `@group`, `all`, `--cc`) or typed (`msg`, `question`, `verdict`, `fyi`,
-  `stop`, `done`) posts, and read via `poll` or blocking `wait` (`--wake-kinds`, `--kind`; exit
-  `0` delivered, `10` timeout, `11` shutdown). `inbox`, `tail`, `history`, `thread` and `search`
-  inspect messages without advancing cursors; `notes` (up to 16 KB) persist across respawns;
-  `room roll <old> <new>` moves roster and notes and redirects old-room commands.
-- **Sandboxed workers, host-relayed spawns:** `paddock swarm spawn` starts a headless worker in its
-  own git worktree, always inside a devenv sandbox. A coordinator on the host starts it directly; a
-  sandboxed one queues a request in `spawn_requests`, and the launcher on the host checks that the
-  coordinator's sandbox may write the workspace and read the brief, and that the harness and model
-  are in `config/models.yaml`, before starting the worker loop. Workers run their brief, sleep on
-  `wait` between turns, and resume their own session on respawn.
-- **Shared router, proven verdicts:** a spawn without `--model` goes through the same `routing:`
-  block. A `verifier` draws from `routing.fixed.reviewer`, a `deep` worker from `demanding`, and
-  any other worker has the `router` classifier tier its track brief (low confidence falls back to
-  `standard`). The pick runs `route.Choose` over the `swarm/1` outcomes in `ledger.db`. With no
-  `--harness` a routed spawn runs omp, so its own subagents are routed too; `--harness claude`
-  keeps only Anthropic arms. A classifier failure falls back to the role's model. The host
-  journals every decision in `swarm-journal/journal.db`, which no sandbox can write, and
-  `paddock cost` ingests it into `ledger.db`. Each turn gets a fresh secret (`SWARM_TURN_TOKEN`)
-  and its posts carry an HMAC-SHA256 proof of it. A `PASS` or `CHANGES_NEEDED` verdict grades the
-  workers it names, and the verifier's own pick, only when the proof matches that verifier turn.
-- **Live TUI board:** `paddock swarm board` opens a picker of live rooms (`--room R` opens one
-  directly, `--once` prints a snapshot, `--bell` rings on questions, failures and done). It shows
-  a card per member (state and time in it, unread count, tokens and dollars tailed from its
-  session transcripts, model, current task), the spawn queue, posts with threads, find and
-  per-member filters, the selected post in full, worker logs, and a compose line (`m`).
+## Rules and skills
 
-```sh
-export SWARM_ROOM=auth SWARM_AGENT=coordinator
-paddock swarm join --as coordinator --role coordinator --harness omp
-paddock swarm title "Auth refactor"
-paddock swarm spawn --as auth-db --track "Sessions" --workspace ../wt/auth-db --brief brief.md
-paddock swarm spawn --as verifier --role verifier --workspace ../wt/auth-db
-paddock swarm wait --wake-kinds question,verdict,done,system --timeout 1800
-paddock swarm board                      # pick a live room, watch it
-paddock swarm verify auth-db && paddock swarm done "Verified and merged."
-```
+Six always-on rules load into every session and subagent:
 
-## Sandbox & launch
+- `autonomy` - autonomous loop: frame with KPIs, prototype forks on the Pareto frontier, build
+  red-to-green, introspect proof, run cross-family review, and harden with lints.
+- `engineering` - verifiable-first systems engineering: pure core, prod-input replay, upfront
+  budgets, access-pattern data structures, zero-alloc hot paths, and database discipline.
+- `security` - boundary validation, fail-closed authz, post-quantum cryptography, secret handling
+  without exposing values, and pre-egress leak checks.
+- `subagents` - standalone five-line briefs, disjoint parallel fan-out, fresh-by-default retries,
+  and idle-agent hygiene.
+- `memory` - searching past sessions before answering about prior work and keeping per-project
+  topic notes clean and current.
+- `communication` - action-first replies, crisp diagrams, boxed tables, and direct spoken prose.
 
-```sh
-paddock                     # launch default harness in the project's sandbox
-paddock --model review      # launch with a specific role or model id
-paddock --no-sandbox        # run on the host with the harness's own approvals
-paddock --judge             # run on the host gated by the local command judge
-```
+Over 60 on-demand skills link into every harness:
 
-Each project's `devenv.nix` (or `config/devenv.nix` when none exists) declares its packages and
-`sandbox` grants: writable paths, allowed hosts, browser origins, and opt-in host bridges
-(`isolation.ssh`, `isolation.aws`, `isolation.kube`, `isolation.github`, `isolation."1password"`,
-messaging). Startup configs, skills and hooks stay read-only inside the sandbox. Changes
-to a project's `devenv.nix` show a diff for one-key approval before launch.
+| Category | Workflows |
+| --- | --- |
+| Frame and rethink | First-principles architecture challenges, reframing, interactive spec refinement |
+| Ambition and Pareto | 10x structural cuts, codebase trimming, comment and prose cleanup |
+| Competing designs | Parallel candidate arenas with cross-judging, interrogations, multi-agent swarms |
+| Verification and proof | UI/API/CLI evidence capture, TLA+/Lean formal verification, statecharts, benchmarks, TDD |
+| Review and hardening | Cross-family local review panels, PR thread triage, turning recurring bugs into lints, leak checks |
+| Ops and specialty | Homelab services and Node-RED flows, Herdr pane orchestration, reverse engineering, diagrams |
+| Engineering principles | 24 focused principle skills covering premise checks, root-cause fixes, boundaries, and proof |
 
-## Commands
+## Getting started
 
-| Command | Does |
-|---|---|
-| `paddock sync` | Force re-render of harness configs, rules and skill links |
-| `paddock doctor` | Check harness binaries, sandbox enforcer, gateway and state |
-| `paddock [--claude\|--omp] [--model M] cache` | Send each agent a one-line prompt through its gateway or subscription and print the TTL its cache write got; exit 1 on a 5-minute write |
-| `paddock resume [query]` | Search past sessions across all harnesses, restore if pruned, and resume |
-| `paddock memory search\|read\|sql\|status\|sync\|check` | Query, inspect, verify or sync the transcript archive and FTS5 index |
-| `paddock enter [cmd]` | Enter the project's devenv shell (sandboxed when enabled) |
-| `paddock approve` | Trust the current project's `devenv.nix` non-interactively |
-| `paddock hook zsh` | Print the zsh `cd` hook for automatic devenv entry |
-| `paddock audit\|transcript\|replay` | Inspect past `nono` sandbox sessions (macOS) |
-| `paddock diagrams <file.md>` | Lint box-drawing diagrams in Markdown files |
-| `paddock judge fetch\|train\|gate\|bench` | Manage and benchmark the local command judge |
-| `paddock cost ingest\|report\|dataset` | Ingest transcripts and swarm journal into `ledger.db`, report spend/routing/speed, or export redacted JSONL |
-| `paddock route pick` | Draw a model arm for a routing tier from `ledger.db` stats (JSON stdin/stdout) |
-| `paddock swarm <subcommand>` | SQLite agent rooms: `rooms`, `title`, `join`, `state`, `roster`, `send`, `poll`, `wait`, `inbox`, `tail`, `history`, `thread`, `search`, `notes`, `verify`, `stop`, `done`, `stats`, `board`, `room roll`, `archive`, `unarchive`, `clear`, `logs`, `spawn`, `doctor` |
+paddock installs alongside the `q` workspace (self-building its Go binary when sources change).
+From any repository, run `paddock` to sync configs and launch your default harness inside the
+project's sandbox; pass `--claude` or `--omp` to pick a harness, `--model` to choose a role or
+model, or `--judge` to run on the host behind the local command judge.
