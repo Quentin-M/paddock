@@ -1,7 +1,9 @@
 // Written by paddock at every launch; edits are lost.
-// Guard: cost rules that run in code. Bash file reads go through `read`, test and build output is
+// Guard: rules that run in code. Bash file reads go through `read`, test and build output is
 // reduced, test-runner subagents get a narrow brief. Every decision and its outcome is appended to
-// the session transcript for `paddock cost`.
+// the session transcript for `paddock cost`. A `!` handoff to Q is sent back to the agent to run with
+// pty, a `!` run that fails (or that the agent asked for) starts a turn, and a bash command that
+// times out 3 times in a row is blocked until Q writes again.
 // @ts-nocheck
 
 import { randomBytes } from "node:crypto";
@@ -18,6 +20,24 @@ const REDUCE_MAX_NAMES = 400;
 const REDUCE_MAX_LINE = 500;
 const BRIEF =
   "Run exactly the command(s) below. Return counts, failing test names and their assertion lines. Do not read source, edit files or diagnose.";
+const TIMEOUT_STRIKES = 3;
+const BANG_POLL_MS = 200;
+const BANG_WATCH_MS = 2 * 60 * 60 * 1000;
+const HANDOFF = /`!!? +([^`\n]+?)\s*`|^!!? +(\S.*)$/gm;
+const BACKGROUNDED = /^\[backgrounded as ([^\s,]+)/m;
+const RUN_IT =
+  "You handed Q a `!` command. Run it yourself with the bash tool and `pty: true`: Q types any password, MFA code or prompt answer in the overlay, and the result comes back to you. Keep the handoff only when pty cannot do it (a GUI click, a terminal outside omp), and say why in one line. If you only mentioned a `!` command without asking Q to run it, reply with nothing.";
+
+const strikeNote = (command, n) =>
+  `[paddock: \`${command}\` timed out ${n} times in a row. Stop retrying it: it is likely waiting on a browser, a prompt or a login nobody is answering. Tell Q what it needs and move on to other work. Reruns stay blocked until Q writes again.]`;
+
+/** The `!` commands a final assistant message (one with no tool calls) hands to Q. */
+function handoffsIn(message) {
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) return [];
+  if (message.content.some((c) => c?.type === "toolCall")) return [];
+  const text = message.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n");
+  return [...text.matchAll(HANDOFF)].map((m) => (m[1] ?? m[2]).trim());
+}
 
 const bytes = (text) => Buffer.byteLength(text, "utf8");
 
@@ -325,7 +345,7 @@ function callSummary(event) {
 }
 
 export function create(pi, config, state = createGuardState()) {
-  const { watches, pendingBlocks, warned } = state;
+  const { watches, pendingBlocks, warned, timeouts, handoffs } = state;
 
   const failOpen = (hook) => (handler) => async (event, ctx) => {
     try {
@@ -528,6 +548,79 @@ export function create(pi, config, state = createGuardState()) {
     }
   }
 
+  const commandKey = (event) => String(event.input?.command ?? "").trim();
+
+  function blockRetry(event) {
+    const key = commandKey(event);
+    const n = timeouts.get(key) ?? 0;
+    return n >= TIMEOUT_STRIKES ? { block: true, reason: strikeNote(key, n) } : null;
+  }
+
+  function strike(key, timedOut) {
+    if (!timedOut) {
+      timeouts.delete(key);
+      return 0;
+    }
+    const n = (timeouts.get(key) ?? 0) + 1;
+    timeouts.set(key, n);
+    return n;
+  }
+
+  /** Strikes for a bash result; a run omp moved to the background is counted when its job result arrives. */
+  function resultStrikes(event, text) {
+    const key = commandKey(event);
+    if (key === "") return 0;
+    const job = text === null ? null : BACKGROUNDED.exec(text)?.[1];
+    if (job) {
+      state.jobs.set(job, key);
+      return 0;
+    }
+    return strike(key, event.details?.timedOut === true);
+  }
+
+  function jobStrikes(message) {
+    if (message?.role !== "custom" || message.customType !== "async-result") return;
+    const timedOut = typeof message.content === "string" && message.content.includes("[timed out after ");
+    for (const job of message.details?.jobs ?? []) {
+      const key = state.jobs.get(job.jobId);
+      if (key === undefined) continue;
+      state.jobs.delete(job.jobId);
+      const n = strike(key, timedOut && job.status === "failed");
+      if (n >= TIMEOUT_STRIKES) {
+        pi.sendMessage({ customType: "paddock-strikes", content: strikeNote(key, n), display: true }, { deliverAs: "aside" });
+      }
+    }
+  }
+
+  function stopBang() {
+    if (state.bang === null) return;
+    clearInterval(state.bang);
+    state.bang = null;
+  }
+
+  /** Waits for Q's `!` run to land in the transcript, then starts a turn when it failed or the agent asked for it. */
+  function watchBang(event, ctx) {
+    stopBang();
+    const { command } = event;
+    const key = command.trim();
+    const since = Date.now();
+    const tick = failOpen("user_bash.watch")(() => {
+      if (!ctx.isIdle() || Date.now() - since > BANG_WATCH_MS) return stopBang();
+      const leaf = ctx.sessionManager.getLeafEntry();
+      const run = leaf?.type === "message" ? leaf.message : null;
+      if (run?.role !== "bashExecution" || run.command !== command || run.timestamp < since) return;
+      stopBang();
+      const asked = handoffs.delete(key);
+      if (run.cancelled || (run.exitCode === 0 && !asked)) return;
+      const content =
+        run.exitCode === 0
+          ? `Q ran \`!${key}\` as you asked and it exited 0. Continue.`
+          : `Q ran \`!${key}\` and it exited ${run.exitCode ?? "without a code"}. Its output is above. Find the cause, fix it, and rerun it yourself with bash \`pty: true\`.`;
+      pi.sendMessage({ customType: "paddock-bang", content, display: true }, { triggerTurn: true });
+    });
+    state.bang = setInterval(() => void tick(), BANG_POLL_MS);
+  }
+
   const hooks = bindHooks(GUARD_HOOKS, {
     session_start: failOpen("session_start")((_event, ctx) => {
       if (state.decided || identity(ctx).kind !== "main" || !process.env.PADDOCK_MAIN_DECISION) return;
@@ -547,20 +640,46 @@ export function create(pi, config, state = createGuardState()) {
       state.turn++;
       settleWatches(false);
     }),
-    session_shutdown: failOpen("session_shutdown")(() => settleWatches(true)),
+    session_shutdown: failOpen("session_shutdown")(() => {
+      stopBang();
+      settleWatches(true);
+    }),
     tool_call: async (event, ctx) => {
       await failOpen("tool_call.outcomes")(() => {
         trackNextCall(event);
         trackRefetch(event);
       })(event, ctx);
-      if (event.toolName === "bash") return failOpen("tool_call.block")((e, c) => blockRead(e, c) ?? undefined)(event, ctx);
+      if (event.toolName === "bash") {
+        return failOpen("tool_call.block")((e, c) => blockRetry(e) ?? blockRead(e, c) ?? undefined)(event, ctx);
+      }
       if (event.toolName === "task") return failOpen("tool_call.brief")((e, c) => briefTask(e, c) ?? undefined)(event, ctx);
     },
     tool_result: failOpen("tool_result")(async (event, ctx) => {
       const text = textOf(event.content);
-      if (text === null) return;
-      const reduced = await reduceResult(event, ctx, text);
+      const strikes = event.toolName === "bash" ? resultStrikes(event, text) : 0;
+      const reduced = text === null ? null : await reduceResult(event, ctx, text);
+      if (strikes >= TIMEOUT_STRIKES) {
+        return { content: [...(reduced ?? event.content ?? []), { type: "text", text: strikeNote(commandKey(event), strikes) }] };
+      }
       if (reduced) return { content: reduced };
+    }),
+    message_end: failOpen("message_end")((event, ctx) => {
+      jobStrikes(event.message);
+      if (identity(ctx).kind !== "main") return;
+      const found = handoffsIn(event.message);
+      if (found.length === 0) return;
+      for (const command of found) handoffs.add(command);
+      if (state.nudged) return;
+      state.nudged = true;
+      pi.sendMessage({ customType: "paddock-run-it", content: RUN_IT, display: true }, { deliverAs: "followUp", triggerTurn: true });
+    }),
+    input: failOpen("input")(() => {
+      timeouts.clear();
+      state.nudged = false;
+    }),
+    user_bash: failOpen("user_bash")((event, ctx) => {
+      if (event.excludeFromContext || identity(ctx).kind !== "main" || !ctx.isIdle()) return;
+      watchBang(event, ctx);
     }),
   });
 

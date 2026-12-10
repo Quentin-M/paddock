@@ -65,8 +65,11 @@ Turn the chosen design into minimal, production-ready code following `engineerin
   legacy callers in the same wave (`/principle-subtract-before-you-add`,
   `/principle-migrate-callers-then-delete-legacy-apis`).
 - **Stay scoped & autonomous.** Touch only what the brief requires; file unrelated findings as
-  follow-ups. Run all commands, scripts and `sudo` locally; only for unavoidable human interaction
-  (OAuth, MFA, interactive login), write one `/tmp/<name>.sh` and hand Q `! bash /tmp/<name>.sh`.
+  follow-ups. Run all commands, scripts and `sudo` locally. For interactive steps (OAuth, MFA,
+  login, `sudo` password), omp runs them itself with `bash` `pty: true`: Q types into the overlay
+  and the result comes back to the agent. Hand Q a command only when the harness has no
+  interactive terminal (Claude Code, Codex) or the step needs a GUI click: one `/tmp/<name>.sh`
+  as `! bash /tmp/<name>.sh`, and say why in one line.
 
 ## 4. Verify & introspect proof
 
