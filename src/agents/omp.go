@@ -28,7 +28,7 @@ func (omp) Spec() Spec {
 		Name: "omp", Flags: []string{"--omp"}, Bin: "omp", ModelFlag: "--model",
 		Modes: map[Mode][]string{Sandboxed: {"--approval-mode=yolo"}},
 		Judge: func(extension string) []string { return []string{"-e", extension} },
-		Env:   []string{"PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR", MainDecisionEnv},
+		Env:   []string{"PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR", "PI_TUI_RESIZE_IN_PLACE", MainDecisionEnv},
 		// models.yml holds the key command, config.yml the extensions omp loads.
 		Protected: []string{"config.yml", "models.yml", "AGENTS.md", "APPEND_SYSTEM.md",
 			"WATCHDOG.yml", "extensions", "skills"},
@@ -269,6 +269,11 @@ func (omp) Env(ctx *Ctx) error {
 	}
 	if ctx.Env["HERDR_ENV"] == "1" || ctx.Env["TERM_PROGRAM"] == "herdr" {
 		ctx.Env.SetDefault("PI_FORCE_IMAGE_PROTOCOL", "kitty")
+	}
+	// Upstream 8451265d2f repaints Herdr desktop panes in place on resize, which leaves the
+	// transcript hard-wrapped at the old width; the replay path rewraps tables and prose.
+	if ctx.Env["HC_TERMINAL_ID"] != "" {
+		ctx.Env.SetDefault("PI_TUI_RESIZE_IN_PLACE", "0")
 	}
 	return nil
 }
