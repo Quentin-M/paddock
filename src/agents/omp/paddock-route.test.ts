@@ -192,6 +192,14 @@ describe("spawn routing", () => {
     expect(sent.items.map((i: any) => i.task)).toEqual(["free"]);
     expect(decisions()[0].action.tier).toBe("routine");
   });
+
+  test("classifier system prompt includes the blast-radius rule and safe-work bias", async () => {
+    handlers.tool_call({ toolName: "task", toolCallId: "c7", input: flat() });
+    await handlers.before_subagent_spawn(spawn("c7"), ctxOf());
+    const system = completions[0].systemPrompt.join("\n");
+    expect(system).toMatch(/deletes.*terminates.*standard or higher/i);
+    expect(system).toMatch(/read-only or locally reversible.*routine/i);
+  });
 });
 
 describe("fail open", () => {

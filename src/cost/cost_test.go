@@ -420,7 +420,6 @@ func TestInterventionRowsFollowConfigVersions(t *testing.T) {
 	check("dropped", rows(), []row{
 		row4096(i64(3_000_000)),
 		row2048(nil),
-		{"route/1", "cccccccccccc", "route", `{"agents":["task"]}`, "sha3", 3_000_000, i64(4_000_000)},
 	})
 
 	clock = time.UnixMilli(5_000_000)
@@ -431,7 +430,6 @@ func TestInterventionRowsFollowConfigVersions(t *testing.T) {
 	check("reverted", rows(), []row{
 		row4096(nil),
 		row2048(i64(5_000_000)),
-		{"route/1", "cccccccccccc", "route", `{"agents":["task"]}`, "sha3", 3_000_000, i64(4_000_000)},
 	})
 }
 
@@ -500,7 +498,7 @@ func TestReportByInterventionComparesVariantsAndGuardRefetches(t *testing.T) {
 	routeFixture(f)
 	var a armFixture
 	for _, id := range []string{"g1", "g2", "g3"} {
-		a.lines = append(a.lines, ompCustom("c-"+id, "2026-12-09T10:10:00.000Z", "paddock.decision", decision(id, "guard.digest", "guard.digest/1", "digest", "", "")))
+		a.lines = append(a.lines, ompCustom("c-"+id, "2026-12-09T10:10:00.000Z", "paddock.decision", decision(id, "guard.reduce", "guard.reduce/1", "reduce", "", "")))
 	}
 	a.outcome("g1", "10:20:00", m{"refetch": true})
 	a.outcome("g2", "10:20:00", m{"refetch": false})
@@ -539,9 +537,9 @@ func TestReportByInterventionComparesVariantsAndGuardRefetches(t *testing.T) {
 	if b.RefetchRate != nil {
 		t.Errorf("route row has a refetch rate: %+v", b)
 	}
-	dg := byKey["guard.digest/1|digest"]
-	if dg.N != 3 || dg.Outcomes != 2 || dg.Refetches != 1 || *dg.RefetchRate != 0.5 || dg.PassRate != nil || dg.USDPerPass != nil {
-		t.Errorf("digest row = %+v", dg)
+	rd := byKey["guard.reduce/1|reduce"]
+	if rd.N != 3 || rd.Outcomes != 2 || rd.Refetches != 1 || *rd.RefetchRate != 0.5 || rd.PassRate != nil || rd.USDPerPass != nil {
+		t.Errorf("reduce row = %+v", rd)
 	}
 	if o := byKey["route/1|other"]; o.N != 1 || o.Passed != 1 {
 		t.Errorf("other variant = %+v", o)

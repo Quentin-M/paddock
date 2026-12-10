@@ -110,9 +110,6 @@ intervention, dollar spent, and latency sample.
   read tool so files stay structured and line-bounded.
 - **Test and build log reduction:** verbose output from Go, pytest, Jest, Vitest, Mocha, Bun,
   Cargo, Maven, and Gradle collapses down to pass counts, failing test names, and assertion lines.
-- **Large-output digest A/B:** oversized shell outputs run a 50/50 experiment comparing the default
-  cap against a short model digest, watching the next ten turns to measure whether the agent has to
-  refetch the raw data.
 - **Narrow runner briefs:** test-runner subagents receive a tight brief instructing them to run the
   command and return counts and failures without burning turns reading source or diagnosing.
 
@@ -176,8 +173,8 @@ cleanly on top without touching git.
 - **Native rendering:** every harness reads its own standard config path with zero wrapper
   directories or duplicate copies to drift out of sync.
 - **Role-based model catalog:** skills and agents refer to roles like default, review, fast, smol,
-  advisor, router, and digest across Anthropic, OpenAI, and Google models, routed through a gateway
-  or native subscriptions.
+  advisor, and router across Anthropic, OpenAI, and Google models, routed through a gateway or
+  native subscriptions.
 - **Two-layer overrides:** machine-specific rules, skills, and local sandbox extras live in
   `~/.paddock/` outside git and merge cleanly over the shared repo.
 - **Extensible driver registry:** built-in drivers cover Claude Code and omp, and adding another

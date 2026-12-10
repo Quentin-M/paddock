@@ -25,7 +25,7 @@ const swarmClassifierTimeout = 12 * time.Second
 // falls back to the role's model from models.yaml, journaled as fail-open.
 func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) {
 	m := ctx.Models
-	_, routed := m.Routing("omp")
+	ompRouting, routed := m.Routing("omp")
 	routed = routed && m.Gateway.URL != ""
 	if req.Harness == "" {
 		switch {
@@ -48,7 +48,7 @@ func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 	id := swarm.NewDecisionID()
 	brief := swarmTrackText(req)
 	decision := map[string]any{
-		"v": 1, "id": id, "kind": "route", "intervention": swarm.Intervention, "version": "",
+		"v": 1, "id": id, "kind": "route", "intervention": swarm.Intervention, "version": agents.RouteVersion(ompRouting),
 		"agent": map[string]string{"kind": "swarm", "id": req.Room + "/" + req.Agent, "name": req.Agent},
 		"input": map[string]string{"task": brief, "solutionSpace": "", "context": "", "name": req.Agent, "agent": req.Role},
 		"links": map[string]string{"room": req.Room, "agent": req.Agent, "track": req.Track},

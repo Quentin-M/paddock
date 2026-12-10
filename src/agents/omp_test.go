@@ -385,6 +385,7 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 		SHA           string
 		Interventions []struct {
 			ID      string
+			Kind    string
 			Version string
 			Config  map[string]any
 		}
@@ -403,11 +404,17 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 		if iv.ID == "guard.cap/1" && (iv.Config["tools.artifactSpillThreshold"] != 8.0 || iv.Config["tools.artifactHeadBytes"] != 4.0 || iv.Config["tools.outputMaxColumns"] != 256.0) {
 			t.Errorf("guard.cap = %v", iv.Config)
 		}
+		if iv.ID == "swarm/1" && iv.Kind != "route" {
+			t.Errorf("swarm/1 kind = %q, want route", iv.Kind)
+		}
 	}
-	want := []string{"guard.cap/1", "guard.block/1", "guard.reduce/1", "guard.digest/1", "guard.brief/1", "route/1",
+	want := []string{"guard.cap/1", "guard.block/1", "guard.reduce/1", "guard.brief/1", "route/1", "swarm/1",
 		"compaction.subagent/1", "mcp.eval/1", "role.task/1", "context.dedupe/1"}
 	if !slices.Equal(ids, want) {
 		t.Errorf("interventions = %v, want %v", ids, want)
+	}
+	if versions["swarm/1"] != versions["route/1"] {
+		t.Errorf("swarm/1 version = %q, want route/1 version %q", versions["swarm/1"], versions["route/1"])
 	}
 	sum := sha256.Sum256([]byte(`{"model":"gw/small"}`))
 	if got, want := versions["role.task/1"], hex.EncodeToString(sum[:])[:12]; got != want {
@@ -418,7 +425,7 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 		if len(v) != 12 || strings.Trim(v, "0123456789abcdef") != "" {
 			t.Errorf("%s version = %q, want 12 hex", id, v)
 		}
-		if other, dup := seen[v]; dup {
+		if other, dup := seen[v]; dup && !(id == "swarm/1" && other == "route/1" || id == "route/1" && other == "swarm/1") {
 			t.Errorf("%s and %s share version %s", id, other, v)
 		}
 		seen[v] = id
@@ -434,7 +441,6 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 	guard, _ := os.ReadFile(filepath.Join(d, ompGuardExt))
 	wantGuard := `{"block":{"intervention":"guard.block/1","version":"` + versions["guard.block/1"] + `","enabled":true},` +
 		`"reduce":{"intervention":"guard.reduce/1","version":"` + versions["guard.reduce/1"] + `","enabled":true},` +
-		`"digest":{"intervention":"guard.digest/1","version":"` + versions["guard.digest/1"] + `","role":"@digest","share":0.5,"min_bytes":8192,"main_only":true,"timeout_ms":8000,"tools":["bash"]},` +
 		`"brief":{"intervention":"guard.brief/1","version":"` + versions["guard.brief/1"] + `","agents":["sonic"]}}`
 	if !strings.Contains(string(guard), wantGuard) || strings.Contains(string(guard), "__") {
 		t.Errorf("guard extension = %q, want %s", guard, wantGuard)

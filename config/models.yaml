@@ -20,7 +20,6 @@
 # vision    omp vision
 # tiny      omp tiny/memory/judge
 # router    omp subagent router: classifies a task into a tier
-# digest    omp tool-result digests
 # slow      omp slow (Thinking); default when unset
 # A `:low|:medium|:high` suffix pins omp's thinking level.
 #
@@ -73,7 +72,6 @@ roles:
   vision: gpt-6.1-terra
   tiny: gpt-6-luna
   router: gemini-4-hydrogen
-  digest: gemini-4-hydrogen
 
 overrides:
   # omp runs on Gemini 4 Neon, with Hydrogen (the cheap one) for the read-only and small roles.

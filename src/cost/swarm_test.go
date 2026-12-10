@@ -67,14 +67,14 @@ func TestSwarmVerdictsReachTheArmStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	d, err := l.ingestSwarm(ctx, state)
+	d, err := l.ingestSwarm(ctx, state, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d.decisions != 3 || d.outcomes != 2 {
 		t.Fatalf("ingested %d decisions, %d outcomes; want 3, 2", d.decisions, d.outcomes)
 	}
-	if again, _ := l.ingestSwarm(ctx, state); again.decisions+again.outcomes != 0 {
+	if again, _ := l.ingestSwarm(ctx, state, nil); again.decisions+again.outcomes != 0 {
 		t.Fatalf("second ingest re-read %+v", again)
 	}
 	got, err := l.ArmStats(ctx, swarm.Intervention, "standard")

@@ -279,3 +279,161 @@ func TestMainModelVariantTakesSpendFromTheSessionsRequests(t *testing.T) {
 	approx(t, "main.model $", rows[0].CostUSD, 2)
 	approx(t, "main.model $/pass", *rows[0].USDPerPass, 2)
 }
+
+func TestRetiredInterventionIsDeletedAndSkippedOnReingest(t *testing.T) {
+	f := newFixture(t)
+	clock := time.UnixMilli(1_000_000)
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	type entry struct{ id, kind, version string }
+	writeConfig := func(entries ...entry) {
+		var interventions []m
+		for _, e := range entries {
+			interventions = append(interventions, m{"id": e.id, "kind": e.kind, "version": e.version, "config": m{"v": e.version}})
+		}
+		must(t, os.MkdirAll(filepath.Join(f.state, "cost"), 0o700))
+		must(t, os.WriteFile(ConfigPath(f.state), []byte(js(m{"sha": "sha", "interventions": interventions})), 0o600))
+	}
+	live := entry{"route/1", "route", "111111111111"}
+	oldV1 := entry{"guard.old/1", "guard.old", "aaaaaaaaaaaa"}
+	oldV2 := entry{"guard.old/1", "guard.old", "bbbbbbbbbbbb"}
+
+	dLive := decision("d-live-1", "route", "route/1", "gw/a", "gw/a", "routine")
+	dLive["version"] = live.version
+	dOld1 := decision("d-old-1", "guard.old", "guard.old/1", "old", "", "")
+	dOld1["version"] = oldV1.version
+	dOld2 := decision("d-old-2", "guard.old", "guard.old/1", "old", "", "")
+	dOld2["version"] = oldV2.version
+	dUnlisted := decision("d-unlisted", "guard.other", "guard.other/1", "other", "", "")
+
+	// Seed an unlisted id before config.json exists so it lives only in decision/outcome.
+	f.put(ompMain,
+		ompAssistant("a1", "2026-12-09T10:00:01.000Z", "claude-opus-5-5", ompUsageOf(10, 5, 0, 0, 0, m{"total": 0.25})),
+		ompCustom("c-unlisted", "2026-12-09T10:00:02.000Z", "paddock.decision", dUnlisted),
+		ompCustom("o-unlisted", "2026-12-09T10:00:03.000Z", "paddock.outcome", outcome("d-unlisted", "guard.other", m{"refetch": true})),
+	)
+	f.ingest()
+
+	writeConfig(live, oldV1)
+	f.append(ompMain, strings.Join([]string{
+		ompCustom("c-live-1", "2026-12-09T10:10:00.000Z", "paddock.decision", dLive),
+		ompCustom("c-old-1", "2026-12-09T10:10:01.000Z", "paddock.decision", dOld1),
+	}, "\n")+"\n")
+	f.put(ompSub,
+		ompCustom("o-live-1", "2026-12-09T10:11:00.000Z", "paddock.outcome", outcome("d-live-1", "route", m{"exit_code": 0, "tests": tests(true, true), "cost_usd": 1})),
+		ompCustom("o-old-1", "2026-12-09T10:11:01.000Z", "paddock.outcome", outcome("d-old-1", "guard.old", m{"refetch": false})),
+	)
+	f.ingest()
+
+	// Advance guard.old/1 to a second version so it has both an ended and an open intervention row.
+	clock = time.UnixMilli(2_000_000)
+	writeConfig(live, oldV2)
+	f.append(ompMain, ompCustom("c-old-2", "2026-12-09T10:20:00.000Z", "paddock.decision", dOld2)+"\n")
+	f.append(ompSub, ompCustom("o-old-2", "2026-12-09T10:21:00.000Z", "paddock.outcome", outcome("d-old-2", "guard.old", m{"refetch": true}))+"\n")
+	f.ingest()
+
+	l := f.ledger()
+	if rowCount(t, l, "intervention") != 3 || rowCount(t, l, "decision") != 3 || rowCount(t, l, "outcome") != 3 {
+		t.Fatalf("before retire: iv=%d d=%d o=%d, want 3/3/3 (guard.other/1 already purged)",
+			rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome"))
+	}
+
+	// Retire guard.old/1 and also append late retired/unknown lines plus a new live decision.
+	clock = time.UnixMilli(3_000_000)
+	writeConfig(live)
+	dLive2 := decision("d-live-2", "route", "route/1", "gw/a", "gw/a", "routine")
+	dLive2["version"] = live.version
+	dOld3 := decision("d-old-3", "guard.old", "guard.old/1", "old", "", "")
+	dOld3["version"] = oldV2.version
+	f.append(ompMain, strings.Join([]string{
+		ompCustom("c-live-2", "2026-12-09T10:30:00.000Z", "paddock.decision", dLive2),
+		ompCustom("c-old-3", "2026-12-09T10:30:01.000Z", "paddock.decision", dOld3),
+	}, "\n")+"\n")
+	f.append(ompSub, strings.Join([]string{
+		ompCustom("o-live-2", "2026-12-09T10:31:00.000Z", "paddock.outcome", outcome("d-live-2", "route", m{"exit_code": 0, "tests": tests(true, true), "cost_usd": 2})),
+		ompCustom("o-old-3", "2026-12-09T10:31:01.000Z", "paddock.outcome", outcome("d-old-3", "guard.old", m{"refetch": true})),
+		ompCustom("o-ghost", "2026-12-09T10:31:02.000Z", "paddock.outcome", outcome("d-never", "route", m{"exit_code": 0})),
+	}, "\n")+"\n")
+	st := f.ingest()
+	if st.Decisions != 1 || st.Outcomes != 1 {
+		t.Fatalf("after retire ingest = %+v, want 1 live decision and 1 live outcome", st)
+	}
+
+	verifyClean := func(step string) {
+		t.Helper()
+		l := f.ledger()
+		if got := [4]int{rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome"), rowCount(t, l, "request")}; got != [4]int{1, 2, 2, 1} {
+			t.Fatalf("%s counts [iv d o req] = %v, want [1 2 2 1]", step, got)
+		}
+		var retired int
+		must(t, l.db.QueryRow(`SELECT count(*) FROM decision WHERE intervention != 'route/1'`).Scan(&retired))
+		if retired != 0 {
+			t.Fatalf("%s left %d non-live decisions", step, retired)
+		}
+		got, err := l.ArmStats(ctx, "route/1", "routine")
+		must(t, err)
+		if want := (ArmStat{N: 2, Verified: 2, Passed: 2, CostUSD: 3}); got["gw/a"] != want {
+			t.Fatalf("%s live ArmStats = %+v, want %+v", step, got["gw/a"], want)
+		}
+	}
+	verifyClean("after retire")
+
+	// Incremental re-ingest adds nothing.
+	if again := f.ingest(); again.Decisions+again.Outcomes+again.Interventions != 0 {
+		t.Fatalf("incremental re-ingest = %+v, want 0", again)
+	}
+	verifyClean("after incremental re-ingest")
+
+	// Full rebuild from the same archived transcripts keeps retired ids gone and preserves live ids.
+	must(t, os.Remove(LedgerPath(f.state)))
+	f.ingest()
+	verifyClean("after full rebuild")
+}
+
+func TestMissingOrUnreadableConfigDeletesNothing(t *testing.T) {
+	f := newFixture(t)
+	must(t, os.MkdirAll(filepath.Join(f.state, "cost"), 0o700))
+	cfg := js(m{"sha": "sha1", "interventions": []m{
+		{"id": "route/1", "kind": "route", "version": "111111111111", "config": m{}},
+		{"id": "guard.cap/1", "kind": "guard.cap", "version": "222222222222", "config": m{}},
+	}})
+	must(t, os.WriteFile(ConfigPath(f.state), []byte(cfg), 0o600))
+	f.put(ompMain,
+		ompCustom("c1", "2026-12-09T10:10:00.000Z", "paddock.decision", decision("d1", "route", "route/1", "gw/a", "gw/a", "routine")),
+		ompCustom("o1", "2026-12-09T10:11:00.000Z", "paddock.outcome", outcome("d1", "route", m{"exit_code": 0})),
+		ompCustom("c2", "2026-12-09T10:10:01.000Z", "paddock.decision", decision("d2", "guard.cap", "guard.cap/1", "cap", "", "")),
+		ompCustom("o2", "2026-12-09T10:11:01.000Z", "paddock.outcome", outcome("d2", "guard.cap", m{"refetch": false})),
+	)
+	f.ingest()
+
+	// Missing config.json: deletes nothing and still ingests any intervention.
+	must(t, os.Remove(ConfigPath(f.state)))
+	f.append(ompMain, strings.Join([]string{
+		ompCustom("c3", "2026-12-09T10:20:00.000Z", "paddock.decision", decision("d3", "other", "other/1", "v", "", "")),
+		ompCustom("o3", "2026-12-09T10:21:00.000Z", "paddock.outcome", outcome("d3", "other", m{"exit_code": 0})),
+	}, "\n")+"\n")
+	f.ingest()
+	l := f.ledger()
+	if got := [3]int{rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome")}; got != [3]int{2, 3, 3} {
+		t.Fatalf("missing config counts [iv d o] = %v, want [2 3 3]", got)
+	}
+
+	// Corrupt JSON: returns error and deletes nothing.
+	must(t, os.WriteFile(ConfigPath(f.state), []byte("{corrupt"), 0o600))
+	if _, err := Ingest(ctx, f.state); err == nil {
+		t.Fatal("corrupt config.json succeeded")
+	}
+	if got := [3]int{rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome")}; got != [3]int{2, 3, 3} {
+		t.Fatalf("corrupt config counts [iv d o] = %v, want [2 3 3]", got)
+	}
+
+	// Read error (directory at config.json path): returns error and deletes nothing.
+	must(t, os.Remove(ConfigPath(f.state)))
+	must(t, os.Mkdir(ConfigPath(f.state), 0o700))
+	if _, err := Ingest(ctx, f.state); err == nil {
+		t.Fatal("directory at config.json succeeded")
+	}
+	if got := [3]int{rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome")}; got != [3]int{2, 3, 3} {
+		t.Fatalf("read error counts [iv d o] = %v, want [2 3 3]", got)
+	}
+}
