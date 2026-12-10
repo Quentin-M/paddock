@@ -14,6 +14,7 @@ const CONFIG = __GUARD__;
 
 const REFETCH_WINDOW_TURNS = 10;
 const REDUCE_MIN_BYTES = 4096;
+const MIN_REDUCED_BYTES = 64;
 const REDUCE_MAX_LINES = 150;
 const REDUCE_MAX_NAMES = 400;
 const REDUCE_MAX_LINE = 500;
@@ -125,28 +126,24 @@ function replacementRead(command, cwd) {
 const GO_FAIL = { re: /^\s*--- FAIL: /, after: 12, cont: /^\s+\S/ };
 const PROFILES = {
   go: {
-    command: /\bgo\s+test\b/,
     shape: /^(ok|FAIL)\s+\S+\s+(\d|\(cached\))|^\s*--- FAIL: /m,
     summary: /^(FAIL\b|exit status \d+|# \S+|\S+\.go:\d+:\d+: )/,
     names: [GO_FAIL, { re: /^panic: /, after: 8, cont: /\S/ }],
     evidence: /^\s+(\S+\.go:\d+(:\d+)?: |Error Trace:|Error:|Messages:|expected:|actual\s*:)/,
   },
   pytest: {
-    command: /\b(pytest|py\.test)\b/,
     shape: /^={3,} (test session starts|FAILURES|short test summary)/m,
     summary: /^(={3,} (?!test session starts).* ={3,}$|(FAILED|ERROR) \S+)/,
     names: [{ re: /^_{3,} .+ _{3,}$/, after: 0 }],
     evidence: /^(E\s|\S+\.py:\d+: )/,
   },
   js: {
-    command: /\b(jest|vitest|mocha)\b|\b(npm|pnpm|yarn)\s+(run\s+)?test\b|\bbun\s+(run\s+)?test\b/,
     shape: /^\s*(Tests:|Test Suites:|Test Files\s)|^\(fail\) |^bun test v/m,
     summary: /^\s*(Tests?:|Test Suites:|Test Files\s|Snapshots:|Time:|Duration|Ran \d+ tests|\d+ (pass|fail|passing|failing|skipped)\b|Tests\s+\d)/,
     names: [{ re: /^\s*(●|\(fail\)|FAIL\s|✕|×|✗)/, after: 0 }],
     evidence: /^\s*(expect\(|Expected|Received|- Expected|\+ Received|AssertionError|\w*Error:|error:|>\s*\d+ \||at .*\.(test|spec)\.\w+:\d+)/,
   },
   cargo: {
-    command: /\bcargo\s+(\S+\s+)*(test|nextest)\b/,
     shape: /^test result: /m,
     summary: /^(test result:|error(\[E\d+\])?: |\s+--> )/,
     names: [
@@ -157,31 +154,127 @@ const PROFILES = {
     evidence: /^\s*(thread '.*' panicked at|assertion|left:|right:)/,
   },
   mvn: {
-    command: /\b(mvn|mvnw)\b/,
     shape: /^\[INFO\] BUILD /m,
     summary: /^(\[ERROR\] |\[INFO\] (BUILD|Results:|Reactor Summary)|BUILD |.*Tests run:.*Skipped: \d+$)/,
     names: [],
-    evidence: /^$^/,
+    evidence: /(?!)/,
   },
   gradle: {
-    command: /\b(gradle|gradlew)\b/,
     shape: /^BUILD (SUCCESSFUL|FAILED)/m,
     summary: /^(BUILD (SUCCESSFUL|FAILED)|\d+ tests? completed|FAILURE: |> Task \S+ FAILED|Execution failed for task)/,
     names: [
       { re: /^\S.* > .* FAILED$/, after: 6, cont: /^\s+\S/ },
       { re: /^\* What went wrong:/, after: 3, cont: /\S/ },
     ],
-    evidence: /^$^/,
+    evidence: /(?!)/,
   },
 };
 
+const CD_LIKE = new Set(["cd", "pushd", "popd", "export", "set", "unset"]);
+const WRAPPERS = new Set(["make", "just", "tox", "nox"]);
+const PASS_THROUGH = new Set(["time", "env", "nice", "nohup", "exec", "command"]);
+
+function shellSegments(command) {
+  const segments = [];
+  let words = [];
+  let word = "";
+  let started = false;
+  const endWord = () => {
+    if (started) words.push(word);
+    word = "";
+    started = false;
+  };
+  const endSegment = () => {
+    endWord();
+    if (words.length > 0) segments.push(words);
+    words = [];
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      for (; j < command.length && command[j] !== c; j++) {
+        if (c === '"' && command[j] === "\\") j++;
+        word += command[j] ?? "";
+      }
+      if (j >= command.length) return null;
+      started = true;
+      i = j;
+    } else if (c === "\\") {
+      word += command[++i] ?? "";
+      started = true;
+    } else if (c === " " || c === "\t") {
+      endWord();
+    } else if (c === "|" || c === ";" || c === "\n" || (c === "&" && command[i - 1] !== ">" && command[i - 1] !== "<" && command[i + 1] !== ">")) {
+      endSegment();
+    } else {
+      word += c;
+      started = true;
+    }
+  }
+  endSegment();
+  return segments;
+}
+
+function programOf(words) {
+  let i = 0;
+  for (; i < words.length; i++) {
+    if (/^[A-Za-z_]\w*=/.test(words[i]) || PASS_THROUGH.has(words[i])) continue;
+    if (words[i] === "timeout") {
+      while (words[i + 1]?.startsWith("-")) i++;
+      i++;
+      continue;
+    }
+    break;
+  }
+  return words.slice(i);
+}
+
+function runnerOfSegment(words) {
+  const [first, ...args] = words;
+  if (first === undefined) return null;
+  const program = first.split("/").pop();
+  const subcommand = args.find((a) => !a.startsWith("-") && !a.startsWith("+"));
+  if (program === "go") return args[0] === "test" ? "go" : false;
+  if (program === "gotestsum") return "go";
+  if (program === "pytest" || program === "py.test") return "pytest";
+  if (/^python[\d.]*$/.test(program)) return args[args.indexOf("-m") + 1] === "pytest" && args.includes("-m") ? "pytest" : false;
+  if (["jest", "vitest", "mocha"].includes(program)) return "js";
+  if (["npx", "bunx", "pnpx"].includes(program)) return ["jest", "vitest", "mocha"].includes(subcommand) ? "js" : false;
+  if (["npm", "pnpm", "yarn", "bun"].includes(program)) {
+    const script = subcommand === "run" || subcommand === "exec" ? args.filter((a) => !a.startsWith("-"))[1] : subcommand;
+    return script === "test" || ["jest", "vitest", "mocha"].includes(script) ? "js" : false;
+  }
+  if (program === "mvn" || program === "mvnw") return "mvn";
+  if (program === "gradle" || program === "gradlew") return "gradle";
+  if (program === "cargo") return ["test", "build", "nextest"].includes(subcommand) ? "cargo" : false;
+  if (WRAPPERS.has(program)) return "wrapper";
+  return false;
+}
+
+/** The runner a command invokes, or null unless every segment of it is a runner (or a harmless `cd`), so `git diff build.gradle` never counts. */
+function commandRunner(command) {
+  const segments = shellSegments(command);
+  if (!segments) return null;
+  let runner = null;
+  for (const words of segments) {
+    const run = programOf(words);
+    if (run.length === 0 || CD_LIKE.has(run[0])) continue;
+    const found = runnerOfSegment(run);
+    if (!found) return null;
+    runner ??= found;
+  }
+  return runner;
+}
+
 function runnerOf(command, text) {
-  for (const [name, p] of Object.entries(PROFILES)) if (p.command.test(command)) return name;
+  const runner = commandRunner(command);
+  if (runner !== "wrapper") return runner;
   for (const [name, p] of Object.entries(PROFILES)) if (p.shape.test(text)) return name;
   return null;
 }
 
-/** The summary, failing names and bounded assertion lines of a test or build log; null when nothing recognisable is kept. */
+/** The summary, failing names and bounded assertion lines of a test or build log; `recognized` counts the summary and failure-name lines among them. */
 function reduceLog(runner, text) {
   const profile = PROFILES[runner];
   const lines = text.split("\n");
@@ -190,6 +283,7 @@ function reduceLog(runner, text) {
   let remaining = 0;
   let evidenceKept = 0;
   let extra = 0;
+  let recognized = 0;
   for (const line of lines) {
     const clipped = line.length > REDUCE_MAX_LINE ? `${line.slice(0, REDUCE_MAX_LINE)}…` : line;
     const named = profile.names.find((n) => n.re.test(line));
@@ -197,9 +291,11 @@ function reduceLog(runner, text) {
       window = named;
       remaining = named.after;
       evidenceKept = 0;
+      recognized++;
       if (kept.length < REDUCE_MAX_NAMES) kept.push(clipped);
     } else if (profile.summary.test(line)) {
       window = null;
+      recognized++;
       if (kept.length < REDUCE_MAX_NAMES) kept.push(clipped);
     } else if (window && remaining > 0 && window.cont.test(line)) {
       remaining--;
@@ -216,7 +312,7 @@ function reduceLog(runner, text) {
       }
     }
   }
-  return kept.length > 0 ? { body: kept.join("\n"), dropped: lines.length - kept.length } : null;
+  return { body: kept.join("\n"), dropped: lines.length - kept.length, recognized };
 }
 
 function hashFraction(id) {
@@ -391,9 +487,26 @@ export default function (pi) {
     const bytesIn = located.size;
     if (bytesIn <= REDUCE_MIN_BYTES) return null;
     const reduced = reduceLog(runner, located.raw ?? text);
-    if (!reduced) return null;
     const bytesOut = bytes(reduced.body);
-    if (bytesOut >= bytesIn * 0.9) return null;
+    const skip = reduced.recognized < 1
+      ? "no summary or failure lines recognised"
+      : bytesOut < MIN_REDUCED_BYTES && bytesIn > 1024
+        ? `reduction of ${bytesOut} bytes is too small`
+        : bytesOut >= bytesIn * 0.9
+          ? "reduction saves under 10%"
+          : null;
+    if (skip) {
+      decision(
+        ctx,
+        "guard.reduce",
+        section,
+        "skip",
+        { tool: "bash", command, runner, bytes: bytesIn },
+        { reduced: false, reason: skip, bytes_in: bytesIn, bytes_out: bytesOut },
+        { tool_call_id: event.toolCallId },
+      );
+      return null;
+    }
     const log = await spillOutput(ctx, located, text);
     const id = decision(
       ctx,

@@ -324,6 +324,89 @@ describe("test output reducer", () => {
     expect(kept).not.toContain("case_7 ... ok");
   });
 
+  describe("only runner invocations reduce", () => {
+    const diff = [
+      "diff --git a/mordor-distro/build.gradle b/mordor-distro/build.gradle",
+      "--- a/mordor-distro/build.gradle",
+      "+++ b/mordor-distro/build.gradle",
+      ...Array.from({ length: 300 }, (_, i) => `+    implementation 'org.example:lib${i}:1.${i}.0'`),
+      "BUILD SUCCESSFUL in 3s",
+    ].join("\n");
+    const grepOut = Array.from({ length: 250 }, (_, i) => `abtest/Case${i}.java:${i + 1}:  async-profiler.sample(${i});`).join("\n");
+    const show = ["package abtest;", "", ...Array.from({ length: 200 }, (_, i) => `// test result: line ${i} of distro`), ""].join("\n");
+    const untouched: [string, string][] = [
+      ['git diff -U2 "$b" "$s" -- mordor-distro/build.gradle | rg implementation', diff],
+      ["git diff --check \"$b\" \"$s\"; git grep -nE 'async-profiler.*sample'", grepOut],
+      ['git show "$s:tijuana/tooling/chronicle-cmdtools/abtest/distro.java"', show],
+      ["cat build.gradle", diff],
+      ["rg -n FAIL -- test.go", diff],
+      ["go test ./... | tee out.log", GO_PASS + "\n" + GO_FAIL],
+    ];
+    for (const [command, body] of untouched) {
+      test(`${command.slice(0, 50)} is not reduced`, async () => {
+        expect(Buffer.byteLength(body)).toBeGreaterThan(4096);
+        expect(await reduce(command, body)).toBeUndefined();
+        expect(decisions("guard.reduce")).toEqual([]);
+      });
+    }
+
+    const GRADLE = [
+      ...Array.from({ length: 150 }, (_, i) => `> Task :mod${i}:compileJava UP-TO-DATE`),
+      "> Task :x:test FAILED",
+      "",
+      "com.acme.TotalTest > adds items FAILED",
+      "    org.opentest4j.AssertionFailedError: expected: <4> but was: <3>",
+      "        at com.acme.TotalTest.adds(TotalTest.java:21)",
+      "",
+      "FAILURE: Build failed with an exception.",
+      "* What went wrong:",
+      "Execution failed for task ':x:test'.",
+      "BUILD FAILED in 9s",
+    ].join("\n");
+
+    test("./gradlew :x:test still reduces and keeps the failure", async () => {
+      const r = await reduce("cd app && ./gradlew :x:test --info", GRADLE);
+      expect(r.content[0].text).toContain("com.acme.TotalTest > adds items FAILED");
+      expect(r.content[0].text).toContain("BUILD FAILED in 9s");
+      expect(r.content[0].text).not.toContain("compileJava UP-TO-DATE");
+      expect(decisions("guard.reduce")[0]).toMatchObject({ variant: "reduce", input: { runner: "gradle" } });
+    });
+
+    test("env prefixes, timeout and redirections keep the runner", async () => {
+      const out = GO_PASS + "\n" + GO_FAIL;
+      for (const command of ["CGO_ENABLED=0 timeout 300 go test ./... 2>&1", "time go test -run X ./pkg", "gotestsum ./..."]) {
+        entries = [];
+        expect((await reduce(command, out)).content[0].text).toContain("--- FAIL: TestTotal (0.01s)");
+      }
+    });
+
+    test("runner output with no recognisable summary passes through and logs a skip", async () => {
+      const noise = Array.from({ length: 150 }, (_, i) => `   Downloading artifact-${i}.jar (12 kB)`).join("\n");
+      expect(await reduce("./gradlew build", noise)).toBeUndefined();
+      expect(decisions("guard.reduce")).toEqual([
+        {
+          v: 1,
+          id: expect.stringMatching(/^[0-9a-f]{16}$/),
+          kind: "guard.reduce",
+          intervention: "guard.reduce/1",
+          version: "bbbbbbbbbbbb",
+          variant: "skip",
+          agent: { kind: "main", id: "Main", name: "main" },
+          input: { tool: "bash", command: "./gradlew build", runner: "gradle", bytes: Buffer.byteLength(noise) },
+          action: { reduced: false, reason: "no summary or failure lines recognised", bytes_in: Buffer.byteLength(noise), bytes_out: 0 },
+          links: { tool_call_id: "r1" },
+        },
+      ]);
+      expect(artifacts).toEqual([]);
+    });
+
+    test("a reduction under 64 bytes of a large output is skipped", async () => {
+      const body = "[INFO] BUILD SUCCESS\n" + Array.from({ length: 100 }, () => "y".repeat(60)).join("\n");
+      expect(await reduce("mvn test", body)).toBeUndefined();
+      expect(decisions("guard.reduce")[0]).toMatchObject({ variant: "skip", action: { reduced: false, reason: "reduction of 20 bytes is too small" } });
+    });
+  });
+
   test("short passing output is untouched", async () => {
     expect(await reduce("go test ./...", "ok  \tgithub.com/acme/app\t0.1s")).toBeUndefined();
     expect(decisions()).toEqual([]);
