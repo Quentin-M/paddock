@@ -420,6 +420,7 @@ func TestInterventionRowsFollowConfigVersions(t *testing.T) {
 	check("dropped", rows(), []row{
 		row4096(i64(3_000_000)),
 		row2048(nil),
+		{"route/1", "cccccccccccc", "route", `{"agents":["task"]}`, "sha3", 3_000_000, i64(4_000_000)},
 	})
 
 	clock = time.UnixMilli(5_000_000)
@@ -430,6 +431,7 @@ func TestInterventionRowsFollowConfigVersions(t *testing.T) {
 	check("reverted", rows(), []row{
 		row4096(nil),
 		row2048(i64(5_000_000)),
+		{"route/1", "cccccccccccc", "route", `{"agents":["task"]}`, "sha3", 3_000_000, i64(4_000_000)},
 	})
 }
 

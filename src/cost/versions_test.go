@@ -280,95 +280,108 @@ func TestMainModelVariantTakesSpendFromTheSessionsRequests(t *testing.T) {
 	approx(t, "main.model $/pass", *rows[0].USDPerPass, 2)
 }
 
-func TestRetiredInterventionIsDeletedAndSkippedOnReingest(t *testing.T) {
+func TestRetiredInterventionIsDeletedAndSkippedWhileAbsentIdKeepsData(t *testing.T) {
 	f := newFixture(t)
 	clock := time.UnixMilli(1_000_000)
 	now = func() time.Time { return clock }
 	t.Cleanup(func() { now = time.Now })
 	type entry struct{ id, kind, version string }
-	writeConfig := func(entries ...entry) {
+	writeConfig := func(retired []string, entries ...entry) {
 		var interventions []m
 		for _, e := range entries {
 			interventions = append(interventions, m{"id": e.id, "kind": e.kind, "version": e.version, "config": m{"v": e.version}})
 		}
 		must(t, os.MkdirAll(filepath.Join(f.state, "cost"), 0o700))
-		must(t, os.WriteFile(ConfigPath(f.state), []byte(js(m{"sha": "sha", "interventions": interventions})), 0o600))
+		must(t, os.WriteFile(ConfigPath(f.state), []byte(js(m{"sha": "sha", "interventions": interventions, "retired": retired})), 0o600))
 	}
 	live := entry{"route/1", "route", "111111111111"}
+	absent := entry{"guard.brief/1", "guard.brief", "222222222222"}
 	oldV1 := entry{"guard.old/1", "guard.old", "aaaaaaaaaaaa"}
 	oldV2 := entry{"guard.old/1", "guard.old", "bbbbbbbbbbbb"}
 
 	dLive := decision("d-live-1", "route", "route/1", "gw/a", "gw/a", "routine")
 	dLive["version"] = live.version
+	dAbsent := decision("d-absent-1", "guard.brief", "guard.brief/1", "brief", "", "")
+	dAbsent["version"] = absent.version
 	dOld1 := decision("d-old-1", "guard.old", "guard.old/1", "old", "", "")
 	dOld1["version"] = oldV1.version
 	dOld2 := decision("d-old-2", "guard.old", "guard.old/1", "old", "", "")
 	dOld2["version"] = oldV2.version
-	dUnlisted := decision("d-unlisted", "guard.other", "guard.other/1", "other", "", "")
+	dRetOnly := decision("d-retonly", "guard.retonly", "guard.retonly/1", "r", "", "")
 
-	// Seed an unlisted id before config.json exists so it lives only in decision/outcome.
+	// Seed an id without an intervention row so retiring it exercises decision/outcome-only deletion.
 	f.put(ompMain,
 		ompAssistant("a1", "2026-12-09T10:00:01.000Z", "claude-opus-5-5", ompUsageOf(10, 5, 0, 0, 0, m{"total": 0.25})),
-		ompCustom("c-unlisted", "2026-12-09T10:00:02.000Z", "paddock.decision", dUnlisted),
-		ompCustom("o-unlisted", "2026-12-09T10:00:03.000Z", "paddock.outcome", outcome("d-unlisted", "guard.other", m{"refetch": true})),
+		ompCustom("c-retonly", "2026-12-09T10:00:02.000Z", "paddock.decision", dRetOnly),
+		ompCustom("o-retonly", "2026-12-09T10:00:03.000Z", "paddock.outcome", outcome("d-retonly", "guard.retonly", m{"refetch": true})),
 	)
 	f.ingest()
 
-	writeConfig(live, oldV1)
+	writeConfig(nil, live, absent, oldV1)
 	f.append(ompMain, strings.Join([]string{
 		ompCustom("c-live-1", "2026-12-09T10:10:00.000Z", "paddock.decision", dLive),
-		ompCustom("c-old-1", "2026-12-09T10:10:01.000Z", "paddock.decision", dOld1),
+		ompCustom("c-absent-1", "2026-12-09T10:10:01.000Z", "paddock.decision", dAbsent),
+		ompCustom("c-old-1", "2026-12-09T10:10:02.000Z", "paddock.decision", dOld1),
 	}, "\n")+"\n")
 	f.put(ompSub,
 		ompCustom("o-live-1", "2026-12-09T10:11:00.000Z", "paddock.outcome", outcome("d-live-1", "route", m{"exit_code": 0, "tests": tests(true, true), "cost_usd": 1})),
-		ompCustom("o-old-1", "2026-12-09T10:11:01.000Z", "paddock.outcome", outcome("d-old-1", "guard.old", m{"refetch": false})),
+		ompCustom("o-absent-1", "2026-12-09T10:11:01.000Z", "paddock.outcome", outcome("d-absent-1", "guard.brief", m{"refetch": false})),
+		ompCustom("o-old-1", "2026-12-09T10:11:02.000Z", "paddock.outcome", outcome("d-old-1", "guard.old", m{"refetch": false})),
 	)
 	f.ingest()
 
 	// Advance guard.old/1 to a second version so it has both an ended and an open intervention row.
 	clock = time.UnixMilli(2_000_000)
-	writeConfig(live, oldV2)
+	writeConfig(nil, live, absent, oldV2)
 	f.append(ompMain, ompCustom("c-old-2", "2026-12-09T10:20:00.000Z", "paddock.decision", dOld2)+"\n")
 	f.append(ompSub, ompCustom("o-old-2", "2026-12-09T10:21:00.000Z", "paddock.outcome", outcome("d-old-2", "guard.old", m{"refetch": true}))+"\n")
 	f.ingest()
 
 	l := f.ledger()
-	if rowCount(t, l, "intervention") != 3 || rowCount(t, l, "decision") != 3 || rowCount(t, l, "outcome") != 3 {
-		t.Fatalf("before retire: iv=%d d=%d o=%d, want 3/3/3 (guard.other/1 already purged)",
-			rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome"))
+	if got := [3]int{rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome")}; got != [3]int{4, 5, 5} {
+		t.Fatalf("before retire [iv d o] = %v, want [4 5 5]", got)
 	}
 
-	// Retire guard.old/1 and also append late retired/unknown lines plus a new live decision.
+	// Retire guard.old/1 and guard.retonly/1; merely drop guard.brief/1 from interventions (NOT retired).
 	clock = time.UnixMilli(3_000_000)
-	writeConfig(live)
+	writeConfig([]string{"guard.old/1", "guard.retonly/1"}, live)
 	dLive2 := decision("d-live-2", "route", "route/1", "gw/a", "gw/a", "routine")
 	dLive2["version"] = live.version
+	dAbsent2 := decision("d-absent-2", "guard.brief", "guard.brief/1", "brief", "", "")
+	dAbsent2["version"] = absent.version
 	dOld3 := decision("d-old-3", "guard.old", "guard.old/1", "old", "", "")
 	dOld3["version"] = oldV2.version
 	f.append(ompMain, strings.Join([]string{
 		ompCustom("c-live-2", "2026-12-09T10:30:00.000Z", "paddock.decision", dLive2),
-		ompCustom("c-old-3", "2026-12-09T10:30:01.000Z", "paddock.decision", dOld3),
+		ompCustom("c-absent-2", "2026-12-09T10:30:01.000Z", "paddock.decision", dAbsent2),
+		ompCustom("c-old-3", "2026-12-09T10:30:02.000Z", "paddock.decision", dOld3),
 	}, "\n")+"\n")
 	f.append(ompSub, strings.Join([]string{
 		ompCustom("o-live-2", "2026-12-09T10:31:00.000Z", "paddock.outcome", outcome("d-live-2", "route", m{"exit_code": 0, "tests": tests(true, true), "cost_usd": 2})),
-		ompCustom("o-old-3", "2026-12-09T10:31:01.000Z", "paddock.outcome", outcome("d-old-3", "guard.old", m{"refetch": true})),
-		ompCustom("o-ghost", "2026-12-09T10:31:02.000Z", "paddock.outcome", outcome("d-never", "route", m{"exit_code": 0})),
+		ompCustom("o-absent-2", "2026-12-09T10:31:01.000Z", "paddock.outcome", outcome("d-absent-2", "guard.brief", m{"refetch": false})),
+		ompCustom("o-old-3", "2026-12-09T10:31:02.000Z", "paddock.outcome", outcome("d-old-3", "guard.old", m{"refetch": true})),
+		ompCustom("o-ghost", "2026-12-09T10:31:03.000Z", "paddock.outcome", outcome("d-never", "route", m{"exit_code": 0})),
 	}, "\n")+"\n")
 	st := f.ingest()
-	if st.Decisions != 1 || st.Outcomes != 1 {
-		t.Fatalf("after retire ingest = %+v, want 1 live decision and 1 live outcome", st)
+	if st.Decisions != 2 || st.Outcomes != 2 {
+		t.Fatalf("after retire ingest = %+v, want 2 decisions (live + absent) and 2 outcomes", st)
 	}
 
-	verifyClean := func(step string) {
+	verify := func(step string, wantIV int) {
 		t.Helper()
 		l := f.ledger()
-		if got := [4]int{rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome"), rowCount(t, l, "request")}; got != [4]int{1, 2, 2, 1} {
-			t.Fatalf("%s counts [iv d o req] = %v, want [1 2 2 1]", step, got)
+		if got := [4]int{rowCount(t, l, "intervention"), rowCount(t, l, "decision"), rowCount(t, l, "outcome"), rowCount(t, l, "request")}; got != [4]int{wantIV, 4, 4, 1} {
+			t.Fatalf("%s counts [iv d o req] = %v, want [%d 4 4 1]", step, got, wantIV)
 		}
 		var retired int
-		must(t, l.db.QueryRow(`SELECT count(*) FROM decision WHERE intervention != 'route/1'`).Scan(&retired))
+		must(t, l.db.QueryRow(`SELECT count(*) FROM decision WHERE intervention IN ('guard.old/1', 'guard.retonly/1')`).Scan(&retired))
 		if retired != 0 {
-			t.Fatalf("%s left %d non-live decisions", step, retired)
+			t.Fatalf("%s left %d retired decisions", step, retired)
+		}
+		var absentDecisions int
+		must(t, l.db.QueryRow(`SELECT count(*) FROM decision WHERE intervention = 'guard.brief/1'`).Scan(&absentDecisions))
+		if absentDecisions != 2 {
+			t.Fatalf("%s absent id decisions = %d, want 2", step, absentDecisions)
 		}
 		got, err := l.ArmStats(ctx, "route/1", "routine")
 		must(t, err)
@@ -376,18 +389,24 @@ func TestRetiredInterventionIsDeletedAndSkippedOnReingest(t *testing.T) {
 			t.Fatalf("%s live ArmStats = %+v, want %+v", step, got["gw/a"], want)
 		}
 	}
-	verifyClean("after retire")
+	// guard.brief/1 is merely absent: its open intervention row ended at clock=3_000_000, data kept.
+	var absentEnded *int64
+	must(t, l.db.QueryRow(`SELECT ended FROM intervention WHERE id = 'guard.brief/1'`).Scan(&absentEnded))
+	if absentEnded == nil || *absentEnded != 3_000_000 {
+		t.Fatalf("absent id ended = %v, want 3000000", absentEnded)
+	}
+	verify("after retire", 2)
 
 	// Incremental re-ingest adds nothing.
 	if again := f.ingest(); again.Decisions+again.Outcomes+again.Interventions != 0 {
 		t.Fatalf("incremental re-ingest = %+v, want 0", again)
 	}
-	verifyClean("after incremental re-ingest")
+	verify("after incremental re-ingest", 2)
 
-	// Full rebuild from the same archived transcripts keeps retired ids gone and preserves live ids.
+	// Full rebuild from the same transcripts keeps retired ids gone and preserves both live and absent decisions.
 	must(t, os.Remove(LedgerPath(f.state)))
 	f.ingest()
-	verifyClean("after full rebuild")
+	verify("after full rebuild", 1)
 }
 
 func TestMissingOrUnreadableConfigDeletesNothing(t *testing.T) {
