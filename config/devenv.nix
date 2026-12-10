@@ -9,11 +9,7 @@
 #
 # Every package comes from those flake sources, read-only in the nix store; bump it to upgrade.
 # input nixpkgs: github:NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356
-# input qpkgs: github:Quentin-M/nix
 { pkgs, lib, options, inputs, ... }:
-let
-  qpkgs = inputs.qpkgs.overlays.default pkgs pkgs;
-in
 {
   imports = [ ./.devenv/sandbox.nix ];
 
