@@ -509,7 +509,7 @@ func TestMainABPicksOneModelAndRecordsIt(t *testing.T) {
 	if !found {
 		t.Errorf("main.model/1 not registered in config.json: %s", cfgRaw)
 	}
-	for _, args := range [][]string{{"--model", "gw/big"}, {"-m", "gw/big"}, {"--model=gw/big"}, {"--resume", "abc"}, {"-r", "abc"}, {"--continue"}, {"-c"}} {
+	for _, args := range [][]string{{"--model", "gw/big"}, {"-m", "gw/big"}, {"--model=gw/big"}, {"--resume", "abc"}, {"--resume=abc"}, {"-r", "abc"}, {"--continue"}, {"-c"}, {"--restore", "abc"}, {"--restore=abc"}} {
 		p, err = Prepare(ctx, omp{}, Launch{Args: args})
 		if err != nil {
 			t.Fatal(err)

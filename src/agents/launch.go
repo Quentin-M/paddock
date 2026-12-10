@@ -207,7 +207,7 @@ func Prepare(ctx *Ctx, d Driver, l Launch) (Plan, error) {
 const MainDecisionEnv = "PADDOCK_MAIN_DECISION"
 
 // ompKeepsModel are the omp flags that already fix the session's model: a resume keeps its own.
-var ompKeepsModel = []string{"--model", "-m", "--resume", "-r", "--continue", "-c"}
+var ompKeepsModel = []string{"--model", "-m", "--resume", "-r", "--continue", "-c", "--restore"}
 
 // pickArm draws an index in [0, n) uniformly; tests replace it.
 var pickArm = func(n int) int {
