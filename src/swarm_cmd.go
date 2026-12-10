@@ -31,7 +31,7 @@ Room & messaging:
   join --as ID [...]        register presence & cursor
   state [--as ID] STATE [--doing TEXT]
   roster                    list room members
-  send [--from ID] [--to LIST] [--cc LIST] [--topic T] [--kind K] [--reply-to ID] [--sha SHA] [--status S] [BODY|-]
+  send [--from ID] [--to LIST] [--cc LIST] [--topic T] [--kind K] [--urgent] [--reply-to ID] [--sha SHA] [--status S] [BODY|-]
   poll [--as ID] [--kind K,K] [--wake-kinds K,K]
   wait [--as ID] [--timeout SEC] [--kind K,K] [--wake-kinds K,K]
   inbox [--as ID]           peek unread messages (cursor untouched)
@@ -41,7 +41,7 @@ Room & messaging:
   search <term> [--agent ID] [--regex] [-n N]
   notes [--as ID] [TEXT|-]  print or replace member notes
   verify <agent>            mark member's track verified
-  stop <agent> [reason]     retire one worker gracefully
+  stop [--urgent] <agent> [reason]  retire one worker (gracefully, or preempt with --urgent)
   done [--from ID] [summary] end the swarm and mark room finished
   stats [--hours N]         message/byte/wake stats
   board [--once] [--bell] [-n N]   live TUI: pick a live room, then units, posts, logs (? for keys)
@@ -234,20 +234,29 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 		}
 		return 0, nil
 	case "stop":
-		if len(rest) == 0 {
-			return 2, errors.New("usage: paddock swarm stop <agent> [reason]")
+		var urgent bool
+		var pos []string
+		for _, a := range rest {
+			if a == "--urgent" {
+				urgent = true
+			} else {
+				pos = append(pos, a)
+			}
 		}
-		target := rest[0]
+		if len(pos) == 0 {
+			return 2, errors.New("usage: paddock swarm stop [--urgent] <agent> [reason]")
+		}
+		target := pos[0]
 		reason := "stopped by coordinator"
-		if len(rest) > 1 {
-			reason = strings.Join(rest[1:], " ")
+		if len(pos) > 1 {
+			reason = strings.Join(pos[1:], " ")
 		}
 		from := defaultAgent
 		if from == "" {
 			from = "coordinator"
 		}
 		msg, err := store.Send(ctx, swarm.SendOpts{
-			Room: g.room, From: from, To: target, Kind: "stop", Body: reason,
+			Room: g.room, From: from, To: target, Kind: "stop", Urgent: urgent, Body: reason,
 		})
 		if err != nil {
 			return 1, err
@@ -455,6 +464,8 @@ func swarmSend(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []st
 				i++
 				opts.Kind = rest[i]
 			}
+		case "--urgent":
+			opts.Urgent = true
 		case "--reply-to":
 			if i+1 < len(rest) {
 				i++

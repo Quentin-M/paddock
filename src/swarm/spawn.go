@@ -350,8 +350,27 @@ func workerEnv(env []string, room, agent string) []string {
 	return append(out, "SWARM_ROOM="+room, "SWARM_AGENT="+agent, RequireSandboxEnv+"=1")
 }
 
-// TurnRunner runs one agent turn; token goes into that turn's environment only, as TurnTokenEnv.
-type TurnRunner func(ctx context.Context, prompt, sessionID string, resume bool, token string) error
+// Steer delivers an urgent message or an abort signal to a running turn.
+type Steer struct {
+	Text  string
+	Abort bool
+	Ack   chan<- error
+}
+
+// Turn describes one agent turn passed to a TurnRunner.
+type Turn struct {
+	Prompt    string
+	SessionID string
+	Resume    bool
+	Token     string
+	Steer     <-chan Steer
+}
+
+// TurnRunner runs one agent turn; Turn.Token goes into that turn's environment only, as TurnTokenEnv.
+type TurnRunner func(ctx context.Context, t Turn) error
+
+// abortTimeout is how long the urgent watcher waits for an in-band abort before cancelling the turn.
+var abortTimeout = 10 * time.Second
 
 // TurnTokenEnv carries a turn's secret into its sandbox: `paddock swarm send` there proves its
 // posts with it, and no other session ever holds it.
@@ -402,12 +421,24 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 	}
 	doing := "reading the brief"
 	for {
-		if runOneTurn(ctx, cfg, prompt, sid, resume, doing) == nil {
+		preempted, pending, turnErr := runOneTurn(ctx, cfg, prompt, sid, resume, doing)
+		if turnErr == nil {
 			if !resume {
 				resume = true
 				_ = s.SetSessionID(ctx, req.Room, req.Agent, sid)
 			}
-			_ = s.SetState(ctx, req.Room, req.Agent, "idle", "")
+			if !preempted {
+				_ = s.SetState(ctx, req.Room, req.Agent, "idle", "")
+			}
+		}
+		if len(pending) > 0 {
+			_ = s.MarkUrgent(ctx, req.Room, req.Agent, pending[len(pending)-1].ID)
+			prompt = buildWakePrompt(req, pending)
+			last := pending[len(pending)-1]
+			if doing = last.Topic; doing == "" {
+				doing = "replying to " + last.From
+			}
+			continue
 		}
 		msgs, code, err := s.Wait(ctx, ReadOpts{Room: req.Room, Agent: req.Agent})
 		if err != nil {
@@ -432,42 +463,162 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 	}
 }
 
-// runOneTurn runs one turn, then journals what it graded: a failed turn fails the member's own
-// pick, and each verdict the member posted during the turn grades the picks it names. The loop
-// runs on the host, so these outcomes never come from inside a sandbox.
-func runOneTurn(ctx context.Context, cfg WorkerConfig, prompt, sid string, resume bool, doing string) error {
+// runOneTurn runs one turn, watches for urgent messages to steer or preempt it, then journals what
+// it graded: a failed turn fails the member's own pick, and each verdict the member posted during
+// the turn grades the picks it names. The loop runs on the host, so these outcomes never come from
+// inside a sandbox.
+func runOneTurn(ctx context.Context, cfg WorkerConfig, prompt, sid string, resume bool, doing string) (preempted bool, pending []Message, err error) {
 	s, j, req := cfg.Store, cfg.Journal, cfg.Req
 	_ = s.SetState(ctx, req.Room, req.Agent, "working", doing)
 	mark, _ := s.LastID(ctx, req.Room)
 	token := randomID() + randomID()
+
+	turnCtx, cancelTurn := context.WithCancel(ctx)
+	defer cancelTurn()
+
 	// A turn can run far past PresenceTTL; the loop is alive, so keep the member present.
-	beat := make(chan struct{})
+	turnDone := make(chan struct{})
 	go func() {
 		t := time.NewTicker(s.heartbeat)
 		defer t.Stop()
 		for {
 			select {
-			case <-beat:
+			case <-turnDone:
 				return
 			case <-t.C:
 				_ = s.TouchPresence(context.Background(), req.Room, req.Agent)
 			}
 		}
 	}()
-	err := cfg.RunTurn(ctx, prompt, sid, resume, token)
-	close(beat)
+
+	steerCh := make(chan Steer)
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		interval := s.pollInterval
+		if interval <= 0 {
+			interval = 200 * time.Millisecond
+		}
+		t := time.NewTicker(interval)
+		defer t.Stop()
+
+		sendAbort := func() {
+			timer := time.NewTimer(abortTimeout)
+			defer timer.Stop()
+			ack := make(chan error, 1)
+			select {
+			case steerCh <- Steer{Abort: true, Ack: ack}:
+				preempted = true
+			case <-turnDone:
+				return
+			case <-timer.C:
+				preempted = true
+				cancelTurn()
+				return
+			}
+			select {
+			case ackErr := <-ack:
+				if ackErr != nil {
+					cancelTurn()
+					return
+				}
+			case <-turnDone:
+				return
+			case <-timer.C:
+				cancelTurn()
+				return
+			}
+			select {
+			case <-turnDone:
+			case <-timer.C:
+				cancelTurn()
+			}
+		}
+
+		// steer hands msgs to the runner and waits for its ack; a stalled runner counts as a refusal.
+		steer := func(msgs []Message) error {
+			timer := time.NewTimer(abortTimeout)
+			defer timer.Stop()
+			ack := make(chan error, 1)
+			select {
+			case steerCh <- Steer{Text: buildWakePrompt(req, msgs), Ack: ack}:
+			case <-turnDone:
+				return errTurnClosing
+			case <-timer.C:
+				return errors.New("runner took no steer")
+			}
+			select {
+			case err := <-ack:
+				return err
+			case <-turnDone:
+			case <-timer.C:
+			}
+			select {
+			case err := <-ack:
+				return err
+			default:
+			}
+			select {
+			case <-turnDone:
+				return errTurnClosing
+			default:
+				return errors.New("runner never acked the steer")
+			}
+		}
+
+		for {
+			select {
+			case <-turnDone:
+				return
+			case <-t.C:
+				msgs, uerr := s.UrgentPending(turnCtx, req.Room, req.Agent)
+				if uerr != nil || len(msgs) == 0 {
+					continue
+				}
+				if slices.ContainsFunc(msgs, func(m Message) bool { return m.Kind == "stop" }) {
+					sendAbort()
+					return
+				}
+				err := steer(msgs)
+				if err == nil {
+					_ = s.MarkUrgent(context.Background(), req.Room, req.Agent, msgs[len(msgs)-1].ID)
+					continue
+				}
+				if errors.Is(err, errTurnClosing) {
+					return
+				}
+				pending = msgs
+				sendAbort()
+				return
+			}
+		}
+	}()
+
+	runErr := cfg.RunTurn(turnCtx, Turn{
+		Prompt:    prompt,
+		SessionID: sid,
+		Resume:    resume,
+		Token:     token,
+		Steer:     steerCh,
+	})
+	close(turnDone)
+	<-watcherDone
+
 	if j != nil {
 		if verdicts, verr := s.Verdicts(ctx, req.Room, req.Agent, token, mark); verr == nil {
 			_ = j.GradeVerdicts(ctx, s, verdicts)
 		}
 	}
-	if err == nil {
-		return nil
+	if preempted {
+		return true, pending, nil
+	}
+	if runErr == nil {
+		return false, nil, nil
 	}
 	_ = s.SetState(ctx, req.Room, req.Agent, "blocked", "turn failed")
 	if j != nil {
 		code := 1
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		if exit, ok := errors.AsType[*exec.ExitError](runErr); ok {
 			code = exit.ExitCode()
 		}
 		_ = j.Outcome(ctx, req.Decision, map[string]any{"exit_code": code})
@@ -477,9 +628,9 @@ func runOneTurn(ctx context.Context, cfg WorkerConfig, prompt, sid string, resum
 		From: req.Agent,
 		To:   "coordinator",
 		Kind: "system",
-		Body: fmt.Sprintf("worker %s turn failed: %v\nlog: %s", req.Agent, err, cfg.LogPath),
+		Body: fmt.Sprintf("worker %s turn failed: %v\nlog: %s", req.Agent, runErr, cfg.LogPath),
 	})
-	return err
+	return false, nil, runErr
 }
 
 // roomRules is what every worker turn needs to talk to the room. SWARM_ROOM and SWARM_AGENT are
@@ -534,49 +685,6 @@ func buildWakePrompt(req SpawnRequest, msgs []Message) string {
 	}
 	b.WriteString("Act on what is addressed to you, then reply with paddock swarm send if someone waits on you.\n")
 	return b.String()
-}
-
-// DefaultTurnRunner executes one headless turn through `paddock`, so the worker runs inside
-// its worktree's sandbox.
-func DefaultTurnRunner(paddockBin string, env []string, req SpawnRequest) TurnRunner {
-	return func(ctx context.Context, prompt, sessionID string, resume bool, token string) error {
-		var argv []string
-		harness := req.Harness
-		if harness == "" {
-			harness = "claude"
-		}
-		argv = append(argv, "--"+harness)
-		if req.Model != "" {
-			argv = append(argv, "--model", req.Model)
-		}
-		argv = append(argv, "--")
-		switch harness {
-		case "claude":
-			if resume {
-				argv = append(argv, "--resume", sessionID)
-			} else if sessionID != "" {
-				argv = append(argv, "--session-id", sessionID)
-			}
-		case "omp":
-			if resume {
-				if sessionID == "continue" {
-					// Legacy member rows from before omp sessions were pinned hold "continue".
-					argv = append(argv, "--continue")
-				} else {
-					argv = append(argv, "--resume", sessionID)
-				}
-			} else if sessionID != "" {
-				argv = append(argv, "--session-id", sessionID)
-			}
-		}
-		argv = append(argv, "-p", prompt)
-		cmd := exec.CommandContext(ctx, paddockBin, argv...)
-		cmd.Dir = req.Workspace
-		cmd.Env = append(workerEnv(env, req.Room, req.Agent), TurnTokenEnv+"="+token)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		return cmd.Run()
-	}
 }
 
 func newUUID() string {

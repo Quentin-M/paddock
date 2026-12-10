@@ -122,7 +122,13 @@ Every post addressed to a member starts a turn for it.
 | A member to act | `--to ID` (at most 2 recipients) |
 | A member to know, no reply | `--cc ID` |
 | An acknowledgment or status note | `--kind fyi` |
+| A member to act now, mid-turn | `--to ID --urgent` (not with `--to all`, `fyi` or `ack`) |
 | A verifier's result | `--kind verdict --sha COMMIT --status PASS\|CHANGES_NEEDED` (`CHANGES_NEEDED`: `--to` branch owner `--cc` coordinator; `PASS`: `--to` coordinator `--cc` branch owner) |
+
+An urgent post reaches a busy member without waiting for its turn to end. The worker steers it
+into the running turn, where the agent reads it after its current tool call. When the steer fails,
+the worker aborts the turn and resumes the session with the post. Keep it for course corrections
+and blockers.
 
 `paddock swarm stats` shows posts, bytes, wakes and ack share per member. A room grown too large
 moves with `paddock swarm room roll OLD NEW`: roster and notes follow, every command naming the old
@@ -137,8 +143,9 @@ waits on it:
 paddock swarm stop auth-db "shipped in #41"
 ```
 
-`stop` lets a running turn finish. Never `kill` a worker. A respawn with the same `--as` resumes
-its session. Keep the verifier until the last track is verified.
+`stop` lets a running turn finish; `stop --urgent <agent>` aborts the turn and retires it. Never
+`kill` a worker. A respawn with the same `--as` resumes its session. Keep the verifier until the
+last track is verified.
 
 ## 7. Verify and finish
 
