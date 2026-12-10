@@ -17,14 +17,10 @@ pstack      eae858f3b0c8f6feb1cc2b37095d13133261fc58  https://github.com/cursor/
 rethink     e26e872850de59db8bfe0ee6ac65184aa407fe57  https://gist.github.com/STRML/933e0c0be07ef7f36310daec2f4e7a38
 ambition    3469b24ae0713487e48d4121e47cdd81fc1fde68  https://gist.github.com/STRML/c8518592c24f55f7ca9e3face517003f
 refine      8f2977f552e24e0171cbe5710f15560c23e51658                                         https://github.com/STRML/refine
-swarm       dc8dcf57ff233be47efd22805b2d416ebee134b4  https://github.com/STRML/swarm
 '
 
 # Upstream path -> skills/ path. `dir/*` maps every dir under it to the same name here. An upstream
 # license maps to the one skills/LICENSE: `update` checks its copyright line and text are there.
-# swarm's headroom/ is left out: it scores subscription quotas, and every model here goes through
-# the gateway. Retiring swarm also takes config/swarm.yaml, the swarm lines in config/devenv.nix,
-# and infra/nix conf/swarm.nix with its import in src/home.nix.
 # name      upstream path        skills/ path
 MAPS='
 pstack      pstack/skills/*      *
@@ -34,14 +30,11 @@ rethink     rethink.md           rethink/SKILL.md
 ambition    SKILL.md             ambition/SKILL.md
 refine      skills/refine        refine
 refine      LICENSE              LICENSE
-swarm       skills/swarm         swarm
-swarm       skills/rooms         swarm-rooms
-swarm       LICENSE              LICENSE
 '
 
 # Upstream dirs a `/*` map skips. make-bot-ui wakes a Grok bot; pstack's swarm runs Cursor cloud
-# agents, and STRML's holds the name; setup-pstack writes Cursor rules, paddock renders the
-# models from pstack-sheet.yaml instead.
+# agents, and paddock's own swarm skill holds the name; setup-pstack writes Cursor rules, paddock
+# renders the models from pstack-sheet.yaml instead.
 SKIP='pstack/skills/make-bot-ui pstack/skills/swarm pstack/skills/setup-pstack'
 
 SKILLS=$(cd "$(dirname "$0")" && pwd)

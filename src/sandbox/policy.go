@@ -120,23 +120,35 @@ func expand(p, home, project string) (string, error) {
 }
 
 // Covers reports whether the policy or the grants let a session read path: the project, or a
-// path under a read or write grant.
+// path under a read or write grant. path is named as the kernel names it first, so a path typed
+// in another case than the grant still matches it.
 func Covers(p Project, pol *Policy, g Grants, home, path string) bool {
-	under := func(root string) bool { return path == root || strings.HasPrefix(path, root+"/") }
-	if under(p.Dir) {
-		return true
+	path = canonical(path)
+	return under(path, p.Dir) || within(p, home, path, slices.Concat(pol.Filesystem.Read, pol.Filesystem.Write), slices.Concat(g.Read, g.Write))
+}
+
+// Writes reports whether the policy or the grants let a session write path: the project, or a
+// path under a write grant, and not under a denied or protected one.
+func Writes(p Project, pol *Policy, g Grants, home, path string) bool {
+	path = canonical(path)
+	if within(p, home, path, pol.Filesystem.Deny, g.Protect) {
+		return false
 	}
-	for _, raw := range slices.Concat(pol.Filesystem.Read, pol.Filesystem.Write) {
-		if abs, err := expand(raw, home, p.Dir); err == nil && under(abs) {
+	return under(path, p.Dir) || within(p, home, path, pol.Filesystem.Write, g.Write)
+}
+
+// within is whether path sits under a policy path in raw or a grant in abs.
+func within(p Project, home, path string, raw, abs []string) bool {
+	for _, r := range raw {
+		if a, err := expand(r, home, p.Dir); err == nil && under(path, a) {
 			return true
 		}
 	}
-	for _, abs := range slices.Concat(g.Read, g.Write) {
-		if under(canonical(abs)) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(abs, func(a string) bool { return under(path, canonical(a)) })
+}
+
+func under(path, root string) bool {
+	return root != "" && (path == root || strings.HasPrefix(path, root+"/"))
 }
 
 // taskScript turns devenv's task file into the commands that precede enterShell, dependencies

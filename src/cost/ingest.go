@@ -78,6 +78,13 @@ func Ingest(ctx context.Context, state string) (Stats, error) {
 		st.Decisions += d.decisions
 		st.Outcomes += d.outcomes
 	}
+	d, err := l.ingestSwarm(ctx, state)
+	if err != nil {
+		st.Failed = append(st.Failed, fmt.Sprintf("%s: %v", swarmJournal, err))
+	}
+	st.Bytes += d.bytes
+	st.Decisions += d.decisions
+	st.Outcomes += d.outcomes
 	return st, nil
 }
 
@@ -308,13 +315,11 @@ func parseOmp(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line
 	if json.Unmarshal(line, &e) != nil {
 		return nil
 	}
-	switch {
-	case e.Type == "custom" && custom:
+	if e.Type == "custom" && custom {
 		return ingestCustom(ctx, tx, f, e)
-	case e.Type == "message" && e.Message != nil && e.Message.Role == "assistant" && e.Message.Usage != nil:
-		return ingestOmpUsage(ctx, tx, f, kind, e, qualified(e.Message.Provider, e.Message.Model), e.Message.Usage, timing{e.Message.Duration, e.Message.TTFT})
-	case e.Type == "model_usage" && e.Usage != nil:
-		return ingestOmpUsage(ctx, tx, f, kind, e, qualified(e.Provider, e.Model), e.Usage, timing{e.Duration, e.TTFT})
+	}
+	if key, model, ts, t, s, total, tm, ok := ompRequest(e); ok {
+		return insertRequest(ctx, tx, key, f, kind, model, ts, t, s, total, tm)
 	}
 	return nil
 }
@@ -326,22 +331,31 @@ func qualified(provider, model string) string {
 	return provider + "/" + model
 }
 
-func ingestOmpUsage(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, e ompLine, model string, u *ompUsage, tm timing) error {
-	t := tokens{input: u.Input, output: u.Output, cacheRead: u.CacheRead,
+func ompRequest(e ompLine) (key, model string, ts int64, t tokens, s spend, total float64, tm timing, ok bool) {
+	var u *ompUsage
+	switch {
+	case e.Type == "message" && e.Message != nil && e.Message.Role == "assistant" && e.Message.Usage != nil:
+		model, u, tm = qualified(e.Message.Provider, e.Message.Model), e.Message.Usage, timing{e.Message.Duration, e.Message.TTFT}
+	case e.Type == "model_usage" && e.Usage != nil:
+		model, u, tm = qualified(e.Provider, e.Model), e.Usage, timing{e.Duration, e.TTFT}
+	default:
+		return
+	}
+	t = tokens{input: u.Input, output: u.Output, cacheRead: u.CacheRead,
 		cacheWrite5m: u.CacheWrite - u.Cttl.Ephemeral1h, cacheWrite1h: u.Cttl.Ephemeral1h}
 	if t.cacheWrite5m < 0 {
 		t.cacheWrite5m, t.cacheWrite1h = u.CacheWrite, 0
 	}
 	if t == (tokens{}) && u.Cost.Total == 0 {
-		return nil
+		return
 	}
-	s := spend{input: u.Cost.Input, output: u.Cost.Output, cacheRead: u.Cost.CacheRead, cacheWrite: u.Cost.CacheWrite}
-	total := u.Cost.Total
+	s = spend{input: u.Cost.Input, output: u.Cost.Output, cacheRead: u.Cost.CacheRead, cacheWrite: u.Cost.CacheWrite}
+	total = u.Cost.Total
 	if total == 0 && t != (tokens{}) {
 		s = priceOf(model).spend(t)
 		total = s.total()
 	}
-	return insertRequest(ctx, tx, "omp:"+e.ID+":"+e.Timestamp, f, kind, model, unixMilli(e.Timestamp), t, s, total, tm)
+	return "omp:" + e.ID + ":" + e.Timestamp, model, unixMilli(e.Timestamp), t, s, total, tm, true
 }
 
 type claudeUsage struct {
@@ -365,25 +379,33 @@ type claudeLine struct {
 	} `json:"message"`
 }
 
-func parseClaude(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line []byte) error {
+func claudeRequest(line []byte) (key, model string, ts int64, t tokens, s spend, total float64, ok bool) {
 	if !bytes.Contains(line, usageMark) {
-		return nil
+		return
 	}
 	var e claudeLine
 	if json.Unmarshal(line, &e) != nil || e.Type != "assistant" || e.Message == nil || e.Message.Usage == nil || e.Message.ID == "" {
-		return nil
+		return
 	}
 	u := e.Message.Usage
-	t := tokens{input: u.Input, output: u.Output, cacheRead: u.CacheRead,
+	t = tokens{input: u.Input, output: u.Output, cacheRead: u.CacheRead,
 		cacheWrite5m: u.Creation.Ephemeral5m, cacheWrite1h: u.Creation.Ephemeral1h}
 	if t.cacheWrite5m+t.cacheWrite1h == 0 {
 		t.cacheWrite5m = u.CacheCreation
 	}
 	if t == (tokens{}) {
+		return
+	}
+	s = priceOf(e.Message.Model).spend(t)
+	return "claude:" + e.Message.ID, e.Message.Model, unixMilli(e.Timestamp), t, s, s.total(), true
+}
+
+func parseClaude(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line []byte) error {
+	key, model, ts, t, s, total, ok := claudeRequest(line)
+	if !ok {
 		return nil
 	}
-	s := priceOf(e.Message.Model).spend(t)
-	return insertRequest(ctx, tx, "claude:"+e.Message.ID, f, kind, e.Message.Model, unixMilli(e.Timestamp), t, s, s.total(), timing{})
+	return insertRequest(ctx, tx, key, f, kind, model, ts, t, s, total, timing{})
 }
 
 type decisionData struct {

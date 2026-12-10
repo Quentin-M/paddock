@@ -1,0 +1,402 @@
+package swarm
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+var DefaultWakeKinds = []string{"msg", "question", "verdict", "done", "stop"}
+
+const (
+	ExitOK       = 0
+	ExitTimeout  = 10
+	ExitShutdown = 11
+)
+
+type Message struct {
+	ID        int64  `json:"id"`
+	Room      string `json:"room"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	CC        string `json:"cc,omitempty"`
+	Topic     string `json:"topic,omitempty"`
+	Kind      string `json:"kind"`
+	ReplyTo   int64  `json:"reply_to,omitempty"`
+	SHA       string `json:"sha,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Body      string `json:"body"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type SendOpts struct {
+	Room    string
+	From    string
+	To      string
+	CC      string
+	Topic   string
+	Kind    string
+	ReplyTo int64
+	SHA     string
+	Status  string
+	Body    string
+	// TurnToken is the secret the host gave the turn posting this (SWARM_TURN_TOKEN). The post
+	// then carries a proof of it, which the host checks before a verdict grades anything.
+	TurnToken string
+}
+
+// Proof binds a post's content to a turn's token: HMAC-SHA256 over the fields a grade reads.
+// The store is readable from every sandbox, so a copied proof cannot vouch for other content.
+func Proof(token string, o SendOpts) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	for _, f := range []string{o.Room, o.From, o.To, o.CC, o.Kind, o.Status, o.SHA, o.Body} {
+		fmt.Fprintf(mac, "%d:%s;", len(f), f)
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+type ReadOpts struct {
+	Room      string
+	Agent     string
+	Kinds     []string // if non-empty, only return these kinds (skip others)
+	WakeKinds []string // kinds that trigger a wake (default DefaultWakeKinds)
+	Timeout   time.Duration
+}
+
+func (s *Store) Send(ctx context.Context, opts SendOpts) (Message, error) {
+	if opts.Room == "" {
+		opts.Room = DefaultRoom
+	}
+	if !ValidName(opts.From) {
+		return Message{}, fmt.Errorf("swarm: invalid sender %q", opts.From)
+	}
+	if len(opts.Body) > MaxBodySize {
+		return Message{}, fmt.Errorf("swarm: message body exceeds %d bytes", MaxBodySize)
+	}
+	if opts.To == "" {
+		opts.To = "all"
+	}
+	if opts.Kind == "" {
+		opts.Kind = "msg"
+	}
+	if err := s.ensureRoom(ctx, opts.Room); err != nil {
+		return Message{}, err
+	}
+	now := s.nowMs()
+	proof := ""
+	if opts.TurnToken != "" {
+		proof = Proof(opts.TurnToken, opts)
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO messages(room, sender, to_list, cc_list, topic, kind, reply_to, sha, status, body, proof, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		opts.Room, opts.From, opts.To, opts.CC, opts.Topic, opts.Kind, opts.ReplyTo, opts.SHA, opts.Status, opts.Body, proof, now)
+	if err != nil {
+		return Message{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Message{}, err
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE rooms SET updated_at = ? WHERE name = ?`, now, opts.Room)
+	_ = s.TouchPresence(ctx, opts.Room, opts.From)
+	return Message{
+		ID: id, Room: opts.Room, From: opts.From, To: opts.To, CC: opts.CC,
+		Topic: opts.Topic, Kind: opts.Kind, ReplyTo: opts.ReplyTo,
+		SHA: opts.SHA, Status: opts.Status, Body: opts.Body, CreatedAt: now,
+	}, nil
+}
+
+func matchesTarget(list, agent, grp string) bool {
+	for _, tok := range splitTokens(list) {
+		if tok == "all" || tok == agent || tok == "@"+agent {
+			return true
+		}
+		if grp != "" && tok == "@"+grp {
+			return true
+		}
+	}
+	return false
+}
+
+func isWakeKind(kind string, wakeKinds []string) bool {
+	if kind == "fyi" || kind == "ack" {
+		return false
+	}
+	if len(wakeKinds) == 0 {
+		wakeKinds = DefaultWakeKinds
+	}
+	return slices.Contains(wakeKinds, kind)
+}
+
+func scanMessages(rows *sql.Rows) ([]Message, error) {
+	var out []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.Room, &m.From, &m.To, &m.CC, &m.Topic, &m.Kind, &m.ReplyTo, &m.SHA, &m.Status, &m.Body, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+const selectMsgCols = `SELECT id, room, sender, to_list, cc_list, topic, kind, reply_to, sha, status, body, created_at FROM messages`
+
+// fetchUnread returns unread messages addressed to agent (in to_list or cc_list),
+// whether any message is a waking message, whether a shutdown (done/stop) arrived,
+// and the highest message id seen in the room.
+func (s *Store) fetchUnread(ctx context.Context, opts ReadOpts) (delivered []Message, wake, shutdown bool, maxID int64, err error) {
+	var cursor int64
+	var grp string
+	err = s.db.QueryRowContext(ctx, `SELECT cursor, grp FROM members WHERE room = ? AND agent = ?`, opts.Room, opts.Agent).Scan(&cursor, &grp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, false, 0, fmt.Errorf("swarm: member %q not in room %q (run join first)", opts.Agent, opts.Room)
+	}
+	if err != nil {
+		return nil, false, false, 0, err
+	}
+
+	rows, err := s.db.QueryContext(ctx, selectMsgCols+` WHERE room = ? AND id > ? ORDER BY id ASC`, opts.Room, cursor)
+	if err != nil {
+		return nil, false, false, 0, err
+	}
+	defer rows.Close()
+	all, err := scanMessages(rows)
+	if err != nil {
+		return nil, false, false, 0, err
+	}
+	maxID = cursor
+	for _, m := range all {
+		if m.ID > maxID {
+			maxID = m.ID
+		}
+		if m.From == opts.Agent {
+			continue
+		}
+		inTo := matchesTarget(m.To, opts.Agent, grp)
+		inCC := matchesTarget(m.CC, opts.Agent, grp)
+		if !inTo && !inCC {
+			continue
+		}
+		if len(opts.Kinds) > 0 && !slices.Contains(opts.Kinds, m.Kind) {
+			continue
+		}
+		delivered = append(delivered, m)
+		if inTo && isWakeKind(m.Kind, opts.WakeKinds) {
+			wake = true
+			if m.Kind == "done" || m.Kind == "stop" {
+				shutdown = true
+			}
+		}
+	}
+	return delivered, wake, shutdown, maxID, nil
+}
+
+// Poll reads all unread messages addressed to agent, advances the cursor, and refreshes presence.
+func (s *Store) Poll(ctx context.Context, opts ReadOpts) ([]Message, bool, error) {
+	msgs, _, shutdown, maxID, err := s.fetchUnread(ctx, opts)
+	if err != nil {
+		return nil, false, err
+	}
+	now := s.nowMs()
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE members SET cursor = MAX(cursor, ?), last_seen = ? WHERE room = ? AND agent = ?`,
+		maxID, now, opts.Room, opts.Agent); err != nil {
+		return nil, false, err
+	}
+	return msgs, shutdown, nil
+}
+
+// Inbox peeks unread messages addressed to agent without advancing the cursor.
+func (s *Store) Inbox(ctx context.Context, opts ReadOpts) ([]Message, error) {
+	msgs, _, _, _, err := s.fetchUnread(ctx, opts)
+	return msgs, err
+}
+
+// Wait blocks until a waking message arrives for agent, a shutdown (done/stop) arrives,
+// or opts.Timeout expires. Returns (messages, exitCode, error) where exitCode is
+// ExitOK (0), ExitTimeout (10), or ExitShutdown (11).
+func (s *Store) Wait(ctx context.Context, opts ReadOpts) ([]Message, int, error) {
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
+	interval := s.pollInterval
+	if interval <= 0 {
+		interval = 200 * time.Millisecond
+	}
+	lastBeat := time.Time{}
+
+	for {
+		msgs, wake, shutdown, maxID, err := s.fetchUnread(ctx, opts)
+		if err != nil {
+			return nil, 1, err
+		}
+		if wake {
+			now := s.nowMs()
+			if _, err := s.db.ExecContext(ctx,
+				`UPDATE members SET cursor = MAX(cursor, ?), last_seen = ? WHERE room = ? AND agent = ?`,
+				maxID, now, opts.Room, opts.Agent); err != nil {
+				return nil, 1, err
+			}
+			if shutdown {
+				return msgs, ExitShutdown, nil
+			}
+			return msgs, ExitOK, nil
+		}
+		if s.now().Sub(lastBeat) >= 30*time.Second {
+			_ = s.TouchPresence(ctx, opts.Room, opts.Agent)
+			lastBeat = s.now()
+		}
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				_ = s.TouchPresence(context.Background(), opts.Room, opts.Agent)
+				return nil, ExitTimeout, nil
+			}
+			return nil, ExitTimeout, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (s *Store) Tail(ctx context.Context, room string, n int) ([]Message, error) {
+	if n <= 0 {
+		n = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, room, sender, to_list, cc_list, topic, kind, reply_to, sha, status, body, created_at
+		FROM (SELECT * FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?)
+		ORDER BY id ASC`, room, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanMessages(rows)
+}
+
+func (s *Store) History(ctx context.Context, room string, n int) ([]Message, error) {
+	if n <= 0 {
+		n = 50
+	}
+	rows, err := s.db.QueryContext(ctx, selectMsgCols+` WHERE room = ? ORDER BY id ASC LIMIT ?`, room, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanMessages(rows)
+}
+
+func (s *Store) Thread(ctx context.Context, room string, msgID int64) ([]Message, error) {
+	// Walk up to root of the reply chain.
+	root := msgID
+	for range 64 {
+		var parent int64
+		err := s.db.QueryRowContext(ctx, `SELECT reply_to FROM messages WHERE room = ? AND id = ?`, room, root).Scan(&parent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("swarm: message %d not found in room %q", msgID, room)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if parent == 0 {
+			break
+		}
+		root = parent
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		WITH RECURSIVE chain(id) AS (
+			SELECT id FROM messages WHERE room = ? AND id = ?
+			UNION ALL
+			SELECT m.id FROM messages m JOIN chain c ON m.reply_to = c.id WHERE m.room = ?
+		)
+		`+selectMsgCols+` WHERE room = ? AND id IN (SELECT id FROM chain) ORDER BY id ASC`,
+		room, root, room, room)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanMessages(rows)
+}
+
+func (s *Store) Search(ctx context.Context, room, term, agent string, useRegex bool, limit int) ([]Message, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	var re *regexp.Regexp
+	if useRegex {
+		var err error
+		re, err = regexp.Compile(term)
+		if err != nil {
+			return nil, fmt.Errorf("swarm: invalid regex: %w", err)
+		}
+	}
+	q := selectMsgCols + ` WHERE room = ?`
+	args := []any{room}
+	if agent != "" {
+		q += ` AND sender = ?`
+		args = append(args, agent)
+	}
+	q += ` ORDER BY id DESC`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all, err := scanMessages(rows)
+	if err != nil {
+		return nil, err
+	}
+	lower := strings.ToLower(term)
+	var out []Message
+	for _, m := range all {
+		hay := m.Topic + "\n" + m.Body
+		hit := false
+		if re != nil {
+			hit = re.MatchString(hay)
+		} else {
+			hit = strings.Contains(strings.ToLower(hay), lower)
+		}
+		if hit {
+			out = append(out, m)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	slices.Reverse(out)
+	return out, nil
+}
+
+func FormatMessage(m Message) string {
+	ts := time.UnixMilli(m.CreatedAt).Local().Format("15:04:05")
+	var hdr strings.Builder
+	fmt.Fprintf(&hdr, "#%d [%s] %s -> %s", m.ID, ts, m.From, m.To)
+	if m.CC != "" {
+		fmt.Fprintf(&hdr, " (cc %s)", m.CC)
+	}
+	fmt.Fprintf(&hdr, " [%s]", m.Kind)
+	if m.Topic != "" {
+		fmt.Fprintf(&hdr, " topic=%s", m.Topic)
+	}
+	if m.Status != "" {
+		fmt.Fprintf(&hdr, " status=%s", m.Status)
+	}
+	if m.SHA != "" {
+		fmt.Fprintf(&hdr, " sha=%s", m.SHA)
+	}
+	if m.ReplyTo > 0 {
+		fmt.Fprintf(&hdr, " reply_to=#%d", m.ReplyTo)
+	}
+	return hdr.String() + "\n" + strings.TrimRight(m.Body, "\n") + "\n"
+}

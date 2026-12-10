@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/Quentin-M/paddock/judge"
 	"github.com/Quentin-M/paddock/memory"
 	"github.com/Quentin-M/paddock/sandbox"
+	"github.com/Quentin-M/paddock/swarm"
 	"github.com/Quentin-M/paddock/sys"
 )
 
@@ -51,6 +53,9 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		// state dir is read-only here.
 		return host(ctx, a.agent, l, false)
 	case inside, a.noSandbox, !sandbox.Supported:
+		if env.Get(swarm.RequireSandboxEnv) == "1" {
+			return 2, errors.New("a swarm worker only runs sandboxed: this launch would run on the host")
+		}
 		l.Mode = agents.Prompted
 	}
 	if l.Mode != agents.Sandboxed {
@@ -80,6 +85,9 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		return 1, err
 	}
 	if !e.Sandboxed() {
+		if env.Get(swarm.RequireSandboxEnv) == "1" {
+			return 1, fmt.Errorf("%s has no sandbox.enable: a swarm worker only runs sandboxed", p.Dir)
+		}
 		fmt.Fprintf(os.Stderr, "paddock: %s has no sandbox.enable: %s runs on the host with its own approvals\n", p.Dir, a.agent.Spec().Name)
 		l.Mode = agents.Prompted
 	}
@@ -101,6 +109,15 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		}
 	}
 	spawnSync(ctx.Env, ctx.State, true)
+	if e.Sandboxed() {
+		pol := e.Policy()
+		stop := startSwarmRelay(ctx, swarm.SpawnPolicy{
+			AllowWorkspace: func(path string) bool { return sandbox.Writes(p, pol, grants, ctx.Sys.Home, path) },
+			AllowBrief:     func(path string) bool { return sandbox.Covers(p, pol, grants, ctx.Sys.Home, path) },
+		})
+		defer stop()
+		pl.Env.Set(swarm.RelayEnv, strconv.Itoa(os.Getpid()))
+	}
 	return sb.Run(p, e, sandbox.Session{Argv: pl.Argv, Env: pl.Env.Environ(), Grants: grants})
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/Quentin-M/paddock/fsx"
 	"github.com/Quentin-M/paddock/memory"
 	"github.com/Quentin-M/paddock/sandbox"
+	"github.com/Quentin-M/paddock/swarm"
 	"github.com/Quentin-M/paddock/sys"
 )
 
@@ -255,12 +256,13 @@ func gives(args, flags []string) bool {
 func Grants(ctx *Ctx) sandbox.Grants {
 	// Inside, the archive and the cost ledger are read-only: a session there restores from the
 	// archive, reads arm stats from the ledger and indexes into its own dir, and only the host
-	// archives, ingests and prunes.
+	// archives, ingests and prunes. The swarm store is shared read-write: rooms span sandboxes.
 	g := sandbox.Grants{
 		Read:  append(slices.Clone(ctx.Layers.Dirs), ctx.Self(), filepath.Join(ctx.State, "memory"), filepath.Join(ctx.State, "cost")),
-		Write: []string{memory.IndexDir(ctx.State)},
+		Write: []string{memory.IndexDir(ctx.State), swarm.Dir(ctx.State)},
 		Hosts: ctx.Models.Gateway.Hosts(),
-		Env:   append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_DEFAULT", "REVIEW_AUTHOR_MODEL"}, config.GatewayVars...),
+		Env: append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_DEFAULT", "REVIEW_AUTHOR_MODEL",
+			"SWARM_ROOM", "SWARM_AGENT", swarm.TurnTokenEnv, swarm.RelayEnv, swarm.RequireSandboxEnv}, config.GatewayVars...),
 	}
 	for _, d := range drivers {
 		sp := d.Spec()
