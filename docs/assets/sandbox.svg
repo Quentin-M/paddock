@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="542" viewBox="0 0 1000 542" role="img" aria-label="Sandboxed by default: devenv.nix policy and Nix toolchain, diff-checked paddock launch, nono on macOS and bubblewrap on Linux, default-deny filesystem and allowlisted network proxy, unattended agent run, and optional host security classifier">
+  <defs>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#89b4fa"/>
+    </marker>
+    <marker id="arrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#94e2d5"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#a6e3a1"/>
+    </marker>
+    <marker id="arrYellow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#f9e2af"/>
+    </marker>
+  </defs>
+
+  <!-- Outer card -->
+  <rect x="2" y="2" width="996" height="538" rx="16" fill="#181825" stroke="#313244" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="34" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="1.6" fill="#a6adc8">SANDBOXED BY DEFAULT: OS-ENFORCED ISOLATION</text>
+
+  <!-- TOP BAND: Launch Pipeline -->
+  <rect x="28" y="50" width="944" height="206" rx="14" fill="#11111b" stroke="#313244" stroke-width="1.5"/>
+  <circle cx="48" cy="72" r="4" fill="#94e2d5"/>
+  <text x="60" y="76" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#94e2d5">Edits to devenv.nix show a diff for one-key approval before entering the sandbox</text>
+
+  <!-- Stage 1: Project devenv.nix -->
+  <rect x="44" y="92" width="194" height="146" rx="10" fill="#1e1e2e" stroke="#cba6f7" stroke-width="1.5"/>
+  <text x="58" y="118" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#cba6f7">1. devenv.nix</text>
+  <text x="58" y="141" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Nix-pinned toolchain</text>
+  <text x="58" y="162" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Per-project policy:</text>
+  <text x="58" y="183" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">paths, hosts &amp; bridges</text>
+  <text x="58" y="218" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cba6f7">Default fallback if none</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="238" y1="165" x2="266" y2="165" stroke="#89b4fa" stroke-width="2" marker-end="url(#arrBlue)"/>
+
+  <!-- Stage 2: paddock launch -->
+  <rect x="270" y="92" width="196" height="146" rx="10" fill="#1e1e2e" stroke="#89b4fa" stroke-width="1.5"/>
+  <text x="284" y="118" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#89b4fa">2. paddock launch</text>
+  <text x="284" y="141" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Checks input hashes</text>
+  <text x="284" y="162" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Diff + [y/N] on change</text>
+  <text x="284" y="183" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Merges agent grants</text>
+  <text x="284" y="218" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#89b4fa">Refuses if headless</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="466" y1="165" x2="494" y2="165" stroke="#94e2d5" stroke-width="2" marker-end="url(#arrTeal)"/>
+
+  <!-- Stage 3: OS sandbox backend -->
+  <rect x="498" y="92" width="240" height="146" rx="10" fill="#1e1e2e" stroke="#94e2d5" stroke-width="2"/>
+  <text x="512" y="117" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#94e2d5">3. OS sandbox backend</text>
+
+  <rect x="512" y="128" width="212" height="46" rx="7" fill="#181825" stroke="#313244" stroke-width="1"/>
+  <text x="522" y="147" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#cdd6f4">macOS: nono</text>
+  <text x="522" y="165" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Apple Seatbelt + L7 proxy</text>
+
+  <rect x="512" y="182" width="212" height="46" rx="7" fill="#181825" stroke="#313244" stroke-width="1"/>
+  <text x="522" y="201" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#cdd6f4">Linux: bubblewrap</text>
+  <text x="522" y="219" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Namespaces + host proxy</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="738" y1="165" x2="766" y2="165" stroke="#a6e3a1" stroke-width="2" marker-end="url(#arrGreen)"/>
+
+  <!-- Stage 4: Unattended agent -->
+  <rect x="770" y="92" width="186" height="146" rx="10" fill="#1e1e2e" stroke="#a6e3a1" stroke-width="1.5"/>
+  <text x="784" y="118" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#a6e3a1">4. Agent session</text>
+  <text x="784" y="141" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Runs unattended</text>
+  <text x="784" y="162" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">No permission prompts</text>
+  <text x="784" y="183" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Claude Code or omp</text>
+  <text x="784" y="218" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6e3a1">OS enforces every limit</text>
+
+  <!-- Connectors Top Band -> Bottom Band (straight vertical lines, zero crossings) -->
+  <!-- Straight fork from paddock launch down to Optional host mode -->
+  <line x1="315" y1="238" x2="315" y2="318" stroke="#f9e2af" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrYellow)"/>
+  <rect x="224" y="276" width="182" height="22" rx="11" fill="#181825"/>
+  <text x="315" y="291" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f9e2af">optional: outside sandbox</text>
+
+  <!-- Enforcement link from OS backend down to Default-deny boundary -->
+  <line x1="618" y1="238" x2="618" y2="318" stroke="#94e2d5" stroke-width="2" marker-end="url(#arrTeal)"/>
+  <rect x="546" y="276" width="144" height="22" rx="11" fill="#181825"/>
+  <text x="618" y="291" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#94e2d5">enforces boundary</text>
+
+  <!-- BOTTOM LEFT: Optional host mode -->
+  <rect x="28" y="322" width="332" height="196" rx="12" fill="#1e1e2e" stroke="#f9e2af" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="46" y="350" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#f9e2af">Optional host mode</text>
+  <rect x="270" y="334" width="74" height="22" rx="11" fill="#313244"/>
+  <text x="307" y="349" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f9e2af">host only</text>
+  <text x="46" y="372" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">When a task must run directly on the host</text>
+
+  <rect x="46" y="388" width="296" height="54" rx="8" fill="#181825" stroke="#313244" stroke-width="1"/>
+  <text x="58" y="410" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#cdd6f4">Security classifier (omp)</text>
+  <text x="58" y="430" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Local model gates every command</text>
+
+  <rect x="46" y="452" width="296" height="50" rx="8" fill="#181825" stroke="#313244" stroke-width="1"/>
+  <text x="58" y="473" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#cdd6f4">Standard host fallback</text>
+  <text x="58" y="492" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">--no-sandbox keeps harness approvals</text>
+
+  <!-- BOTTOM RIGHT: Default-deny boundary -->
+  <rect x="382" y="322" width="590" height="196" rx="12" fill="#1e1e2e" stroke="#94e2d5" stroke-width="1.5"/>
+  <text x="400" y="350" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#94e2d5">Default-deny boundary</text>
+  <rect x="854" y="334" width="100" height="22" rx="11" fill="#313244"/>
+  <text x="904" y="349" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#94e2d5">OS enforced</text>
+  <text x="400" y="372" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Everything outside the declared grants is denied by the kernel</text>
+
+  <!-- Inset 1: Filesystem -->
+  <rect x="400" y="388" width="272" height="114" rx="8" fill="#181825" stroke="#313244" stroke-width="1"/>
+  <text x="414" y="410" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#94e2d5">Filesystem</text>
+  <text x="414" y="432" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Worktree + granted paths writable</text>
+  <text x="414" y="453" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• /nix/store &amp; OS dirs read-only</text>
+  <text x="414" y="474" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Configs, skills &amp; hooks read-only</text>
+  <text x="414" y="493" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">• Denied paths hidden or blocked</text>
+
+  <!-- Inset 2: Network & bridges -->
+  <rect x="684" y="388" width="270" height="114" rx="8" fill="#181825" stroke="#313244" stroke-width="1"/>
+  <text x="698" y="410" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#74c7ec">Network &amp; bridges</text>
+  <text x="698" y="432" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Allowlisted hosts via proxy</text>
+  <text x="698" y="453" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• L7 method/path rules on macOS</text>
+  <text x="698" y="474" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Private IPs blocked on Linux</text>
+  <text x="698" y="493" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">• Opt-in SSH, gh, AWS, kube, 1P</text>
+</svg>

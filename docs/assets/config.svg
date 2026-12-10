@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="402" viewBox="0 0 1000 402" role="img" aria-label="One config for every harness: shared repo layer plus private machine layer rendered by paddock sync on launch into Claude Code, omp, and extensible harness drivers">
+  <defs>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#89b4fa"/>
+    </marker>
+    <marker id="arrPeach" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#fab387"/>
+    </marker>
+    <marker id="arrMauve" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#cba6f7"/>
+    </marker>
+  </defs>
+
+  <!-- Outer card -->
+  <rect x="2" y="2" width="996" height="398" rx="16" fill="#181825" stroke="#313244" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="34" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="1.6" fill="#a6adc8">ONE CONFIG FOR EVERY HARNESS: TWO-LAYER NATIVE SYNC</text>
+
+  <!-- Column 1 Top: Shared repo layer -->
+  <rect x="32" y="56" width="286" height="148" rx="12" fill="#1e1e2e" stroke="#cba6f7" stroke-width="1.5"/>
+  <text x="48" y="83" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cba6f7">Shared repo layer</text>
+  <rect x="252" y="67" width="52" height="22" rx="11" fill="#313244"/>
+  <text x="278" y="82" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#cba6f7">in git</text>
+  <line x1="48" y1="98" x2="302" y2="98" stroke="#313244" stroke-width="1"/>
+  <text x="48" y="121" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" fill="#cdd6f4">rules/</text>
+  <text x="148" y="121" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">6 always-on rules</text>
+  <text x="48" y="144" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" fill="#cdd6f4">skills/</text>
+  <text x="148" y="144" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">60+ workflows</text>
+  <text x="48" y="167" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" fill="#cdd6f4">models.yaml</text>
+  <text x="148" y="167" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">roles &amp; gateways</text>
+  <text x="48" y="190" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" fill="#cdd6f4">devenv.nix</text>
+  <text x="148" y="190" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">default sandbox</text>
+
+  <!-- Plus connector between layers -->
+  <circle cx="175" cy="222" r="12" fill="#313244"/>
+  <text x="175" y="227" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#cdd6f4">+</text>
+
+  <!-- Column 1 Bottom: Machine layer -->
+  <rect x="32" y="240" width="286" height="132" rx="12" fill="#1e1e2e" stroke="#b4befe" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="48" y="267" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#b4befe">Machine layer</text>
+  <rect x="240" y="251" width="64" height="22" rx="11" fill="#313244"/>
+  <text x="272" y="266" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#b4befe">private</text>
+  <text x="48" y="291" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#cdd6f4">~/.paddock/</text>
+  <text x="48" y="316" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Private rules &amp; machine-only skills</text>
+  <text x="48" y="337" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Local devenv.local.nix overrides</text>
+  <text x="48" y="358" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#b4befe">Merges over shared repo, outside git</text>
+
+  <!-- Merge arrows Col 1 -> Col 2 -->
+  <path d="M 318 130 L 342 130 L 342 214 L 364 214" fill="none" stroke="#89b4fa" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <path d="M 318 306 L 342 306 L 342 214" fill="none" stroke="#89b4fa" stroke-width="2"/>
+
+  <!-- Column 2: paddock sync -->
+  <rect x="368" y="102" width="242" height="224" rx="12" fill="#1e1e2e" stroke="#89b4fa" stroke-width="2"/>
+  <text x="384" y="131" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="800" fill="#89b4fa">paddock sync</text>
+  <rect x="518" y="114" width="78" height="22" rx="11" fill="#313244"/>
+  <text x="557" y="129" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#89b4fa">on launch</text>
+  <text x="384" y="155" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Renders native configs directly</text>
+  <line x1="384" y1="170" x2="594" y2="170" stroke="#313244" stroke-width="1"/>
+  <text x="384" y="195" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Hashes inputs (sync.stamp)</text>
+  <text x="384" y="219" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Skips work when unchanged</text>
+  <text x="384" y="243" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Resolves roles &amp; gateways</text>
+  <text x="384" y="267" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Links shared skills &amp; MCP</text>
+  <text x="384" y="291" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#94e2d5">• Zero wrapper directories</text>
+
+  <!-- Fan-out arrows Col 2 -> Col 3 -->
+  <path d="M 610 164 L 632 164 L 632 108 L 650 108" fill="none" stroke="#fab387" stroke-width="2" marker-end="url(#arrPeach)"/>
+  <line x1="610" y1="224" x2="650" y2="224" stroke="#89b4fa" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <path d="M 610 284 L 632 284 L 632 332 L 650 332" fill="none" stroke="#cba6f7" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrMauve)"/>
+
+  <!-- Column 3: Native Harness Configs -->
+  <!-- Card 1: Claude Code -->
+  <rect x="654" y="56" width="314" height="104" rx="12" fill="#1e1e2e" stroke="#fab387" stroke-width="1.5"/>
+  <circle cx="672" cy="80" r="5" fill="#fab387"/>
+  <text x="685" y="85" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cdd6f4">Claude Code</text>
+  <rect x="866" y="69" width="88" height="22" rx="11" fill="#313244"/>
+  <text x="910" y="84" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#fab387">~/.claude/</text>
+  <text x="670" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" fill="#cdd6f4">CLAUDE.md · settings.json</text>
+  <text x="670" y="138" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Hooks, linked skills &amp; memory MCP</text>
+
+  <!-- Card 2: omp -->
+  <rect x="654" y="172" width="314" height="104" rx="12" fill="#1e1e2e" stroke="#89b4fa" stroke-width="1.5"/>
+  <circle cx="672" cy="196" r="5" fill="#89b4fa"/>
+  <text x="685" y="201" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cdd6f4">omp</text>
+  <rect x="844" y="185" width="110" height="22" rx="11" fill="#313244"/>
+  <text x="899" y="200" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#89b4fa">~/.omp/agent/</text>
+  <text x="670" y="230" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#cdd6f4">AGENTS.md · config.yml · models.yml</text>
+  <text x="670" y="254" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Extensions, skills &amp; model roles</text>
+
+  <!-- Card 3: Extensible driver registry -->
+  <rect x="654" y="288" width="314" height="84" rx="12" fill="#1e1e2e" stroke="#cba6f7" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <circle cx="672" cy="312" r="5" fill="#cba6f7"/>
+  <text x="685" y="317" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cdd6f4">Driver registry</text>
+  <rect x="872" y="301" width="82" height="22" rx="11" fill="#313244"/>
+  <text x="913" y="316" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#cba6f7">extensible</text>
+  <text x="670" y="348" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Add any harness with one driver file</text>
+</svg>
