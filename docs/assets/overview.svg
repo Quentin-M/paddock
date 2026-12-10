@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="608" viewBox="0 0 1000 608" role="img" aria-label="Paddock system overview: config layers, launcher, devenv sandbox, harnesses, memory, model router, and swarms">
+  <defs>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#89b4fa"/>
+    </marker>
+    <marker id="arrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#94e2d5"/>
+    </marker>
+    <marker id="arrSapphire" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#74c7ec"/>
+    </marker>
+    <marker id="arrPeach" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#fab387"/>
+    </marker>
+    <marker id="arrPink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#f5c2e7"/>
+    </marker>
+    <clipPath id="card1Clip"><rect x="36" y="452" width="296" height="132" rx="12"/></clipPath>
+    <clipPath id="card2Clip"><rect x="352" y="452" width="296" height="132" rx="12"/></clipPath>
+    <clipPath id="card3Clip"><rect x="668" y="452" width="296" height="132" rx="12"/></clipPath>
+  </defs>
+
+  <!-- Outer card -->
+  <rect x="2" y="2" width="996" height="604" rx="16" fill="#181825" stroke="#313244" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="36" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#a6adc8">SYSTEM OVERVIEW</text>
+  <g font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#a6adc8">
+    <circle cx="716" cy="32" r="4" fill="#89b4fa"/>
+    <text x="726" y="36">host</text>
+    <circle cx="778" cy="32" r="4" fill="#94e2d5"/>
+    <text x="788" y="36">sandbox</text>
+    <circle cx="866" cy="32" r="4" fill="#cba6f7"/>
+    <text x="876" y="36">shared state</text>
+  </g>
+
+  <!-- BAND 1: Config Layers -->
+  <rect x="36" y="56" width="560" height="78" rx="12" fill="#1e1e2e" stroke="#cba6f7" stroke-width="1.5"/>
+  <text x="56" y="81" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cba6f7">Shared config layer</text>
+  <text x="56" y="103" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#cdd6f4">rules/ · skills/ · config/models.yaml · devenv.nix</text>
+  <text x="56" y="122" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#a6adc8">Write rules, workflows, models and sandbox policy once in git</text>
+
+  <text x="609" y="102" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#6c7086">+</text>
+
+  <rect x="636" y="56" width="328" height="78" rx="12" fill="#1e1e2e" stroke="#b4befe" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="656" y="81" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#b4befe">Machine layer</text>
+  <text x="656" y="103" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#cdd6f4">~/.paddock/</text>
+  <text x="656" y="122" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#a6adc8">Private rules, skills &amp; local sandbox extras</text>
+
+  <!-- Merge arrows from Band 1 to Band 2 -->
+  <path d="M 316 134 L 316 150 L 500 150 L 500 164" fill="none" stroke="#89b4fa" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <path d="M 800 134 L 800 150 L 500 150" fill="none" stroke="#89b4fa" stroke-width="2"/>
+
+  <!-- BAND 2: paddock launcher -->
+  <rect x="140" y="168" width="720" height="68" rx="12" fill="#1e1e2e" stroke="#89b4fa" stroke-width="2"/>
+  <text x="164" y="196" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="800" fill="#89b4fa">paddock</text>
+  <rect x="252" y="179" width="114" height="22" rx="11" fill="#313244"/>
+  <text x="264" y="194" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#89b4fa">host launcher</text>
+  <text x="164" y="220" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13.5" fill="#cdd6f4">Renders native harness configs, hooks, MCP servers, model roles &amp; sandbox grants</text>
+
+  <!-- Arrow Band 2 to Band 3 -->
+  <line x1="500" y1="236" x2="500" y2="262" stroke="#94e2d5" stroke-width="2" marker-end="url(#arrTeal)"/>
+
+  <!-- BAND 3: devenv sandbox + harnesses -->
+  <rect x="36" y="266" width="928" height="128" rx="14" fill="#11111b" stroke="#94e2d5" stroke-width="2"/>
+  <text x="56" y="289" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.4" fill="#94e2d5">DEVENV SANDBOX</text>
+  <text x="944" y="289" text-anchor="end" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">nono (macOS) · bubblewrap (Linux) · default-deny files &amp; network</text>
+
+  <!-- Harness 1: Claude Code -->
+  <rect x="56" y="302" width="276" height="78" rx="10" fill="#1e1e2e" stroke="#45475a" stroke-width="1.5"/>
+  <circle cx="74" cy="323" r="5" fill="#fab387"/>
+  <text x="87" y="328" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cdd6f4">Claude Code</text>
+  <text x="70" y="349" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Native hooks, MCP, 1h cache warm</text>
+  <text x="70" y="368" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94e2d5">Runs unattended, no prompts</text>
+
+  <!-- Harness 2: omp -->
+  <rect x="362" y="302" width="276" height="78" rx="10" fill="#1e1e2e" stroke="#45475a" stroke-width="1.5"/>
+  <circle cx="380" cy="323" r="5" fill="#89b4fa"/>
+  <text x="393" y="328" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cdd6f4">omp</text>
+  <text x="376" y="349" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Subagent router, guards &amp; handoff</text>
+  <text x="376" y="368" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94e2d5">Runs unattended, no prompts</text>
+
+  <!-- Harness 3: Extensible / Host judge -->
+  <rect x="668" y="302" width="276" height="78" rx="10" fill="#1e1e2e" stroke="#45475a" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <circle cx="686" cy="323" r="5" fill="#f9e2af"/>
+  <text x="699" y="328" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#cdd6f4">Drivers &amp; host judge</text>
+  <text x="682" y="349" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">One-file driver registry per harness</text>
+  <text x="682" y="368" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#f9e2af">Optional local model gate on host</text>
+
+  <!-- Connectors Band 3 <-> Band 4 -->
+  <line x1="184" y1="398" x2="184" y2="448" stroke="#74c7ec" stroke-width="2" marker-start="url(#arrSapphire)" marker-end="url(#arrSapphire)"/>
+  <rect x="122" y="413" width="124" height="20" rx="10" fill="#181825"/>
+  <text x="184" y="427" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#74c7ec">sync &amp; recall</text>
+
+  <line x1="500" y1="398" x2="500" y2="448" stroke="#fab387" stroke-width="2" marker-start="url(#arrPeach)" marker-end="url(#arrPeach)"/>
+  <rect x="424" y="413" width="152" height="20" rx="10" fill="#181825"/>
+  <text x="500" y="427" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#fab387">route, guard &amp; log</text>
+
+  <line x1="816" y1="398" x2="816" y2="448" stroke="#f5c2e7" stroke-width="2" marker-start="url(#arrPink)" marker-end="url(#arrPink)"/>
+  <rect x="742" y="413" width="148" height="20" rx="10" fill="#181825"/>
+  <text x="816" y="427" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#f5c2e7">rooms &amp; relay</text>
+
+  <!-- BAND 4: Three Core Subsystems -->
+  <!-- Subsystem 1: Memory -->
+  <g clip-path="url(#card1Clip)">
+    <rect x="36" y="452" width="296" height="132" fill="#1e1e2e"/>
+    <rect x="36" y="452" width="296" height="5" fill="#74c7ec"/>
+  </g>
+  <rect x="36" y="452" width="296" height="132" rx="12" fill="none" stroke="#74c7ec" stroke-width="1.5"/>
+  <text x="54" y="482" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#74c7ec">Memory archive &amp; recall</text>
+  <text x="54" y="509" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Lossless zstd transcript store</text>
+  <text x="54" y="532" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• FTS5 index + prompt recall</text>
+  <text x="54" y="555" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Shared MCP &amp; instant restore</text>
+
+  <!-- Subsystem 2: Router & Cost Ledger -->
+  <g clip-path="url(#card2Clip)">
+    <rect x="352" y="452" width="296" height="132" fill="#1e1e2e"/>
+    <rect x="352" y="452" width="296" height="5" fill="#fab387"/>
+  </g>
+  <rect x="352" y="452" width="296" height="132" rx="12" fill="none" stroke="#fab387" stroke-width="1.5"/>
+  <text x="370" y="482" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#fab387">Model router &amp; cost ledger</text>
+  <text x="370" y="509" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Cheap classifier + A/B tiers</text>
+  <text x="370" y="532" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Thompson sampling &amp; retries</text>
+  <text x="370" y="555" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Cost guards &amp; versioned stats</text>
+
+  <!-- Subsystem 3: Swarm -->
+  <g clip-path="url(#card3Clip)">
+    <rect x="668" y="452" width="296" height="132" fill="#1e1e2e"/>
+    <rect x="668" y="452" width="296" height="5" fill="#f5c2e7"/>
+  </g>
+  <rect x="668" y="452" width="296" height="132" rx="12" fill="none" stroke="#f5c2e7" stroke-width="1.5"/>
+  <text x="686" y="482" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#f5c2e7">Agent swarms</text>
+  <text x="686" y="509" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Daemonless SQLite rooms</text>
+  <text x="686" y="532" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Sandboxed worktree workers</text>
+  <text x="686" y="555" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Signed verdicts &amp; live board</text>
+</svg>
