@@ -266,6 +266,8 @@ type Routing struct {
 	TimeoutMS    int                 `json:"timeout_ms"`
 	Order        []string            `json:"order"`
 	Tiers        map[string][]string `json:"tiers"`
+	// Fixed maps an agent kind outside Agents to the models its spawns are A/B'd across, no classifier.
+	Fixed map[string][]string `json:"fixed,omitempty"`
 }
 
 const (
@@ -273,7 +275,7 @@ const (
 	routeTimeoutMS    = 4000
 )
 
-// Routing is the routing block for agent, ok false when unset or when the agent reaches no tier model.
+// Routing is the routing block for agent, ok false when unset or when the agent reaches no tier or fixed model.
 func (c *Models) Routing(agent string) (Routing, bool) {
 	raw := c.Map("routing")
 	if raw == nil {
@@ -300,7 +302,22 @@ func (c *Models) Routing(agent string) (Routing, bool) {
 			r.Tiers[tier] = refs
 		}
 	}
-	return r, len(r.Order) > 0
+	fixed, _ := raw["fixed"].(map[string]any)
+	for _, kind := range fsx.Keys(fixed) {
+		var refs []string
+		for _, id := range strList(fixed[kind]) {
+			if c.serves(agent, id) {
+				refs = append(refs, c.Ref(agent, id))
+			}
+		}
+		if len(refs) > 0 {
+			if r.Fixed == nil {
+				r.Fixed = map[string][]string{}
+			}
+			r.Fixed[kind] = refs
+		}
+	}
+	return r, len(r.Order) > 0 || len(r.Fixed) > 0
 }
 
 // MainAB is the `main_ab` model list qualified for agent, nil when unset or fewer than two are reachable.

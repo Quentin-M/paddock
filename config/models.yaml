@@ -26,6 +26,8 @@
 #
 # routing (omp): `task` spawns run on the arm of the tier `classifier` picks, below `floor`
 # confidence the tier is `standard`. A tier lists model ids; several are an A/B within the tier.
+# routing.fixed (omp, optional): agent kind -> model ids; spawns of that kind skip the classifier and
+# A/B across the list, e.g. `fixed: {reviewer: [gpt-6.1-sol, gpt-6.2-sol]}`.
 # main_ab (omp, optional): a list of model ids; a launch without --model picks one at random
 # and records the pick, e.g. `main_ab: [claude-opus-5-5, gemini-4-neon]`.
 provider: agentgateway
@@ -90,3 +92,5 @@ routing:
     routine: [gemini-4-hydrogen, amazon-ergo-1.0]
     standard: [gemini-4-neon]
     demanding: [claude-opus-5-5]
+  fixed:
+    reviewer: [gpt-6.1-sol, gpt-6.2-sol]

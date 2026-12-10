@@ -12,6 +12,7 @@ const ROUTING = {
   timeout_ms: 2000,
   classifier_timeout_ms: 80,
   order: ["routine", "standard", "demanding"],
+  fixed: { reviewer: ["gw/sol1", "gw/sol2"] },
   tiers: {
     routine: ["gw/hydrogen", "gw/ergo"],
     standard: ["gw/neon"],
@@ -30,11 +31,11 @@ let completions: any[];
 let verdict: (items: any[]) => any;
 let n = 0;
 
-function fakePaddock(model: (tier: string) => string = tier => ROUTING.tiers[tier][0]) {
+function fakePaddock(model: (tier: string) => string = tier => (tier.startsWith("fixed:") ? ROUTING.fixed[tier.slice(6)][0] : ROUTING.tiers[tier][0])) {
   const bin = join(dir, "paddock");
   writeFileSync(
     bin,
-    `#!/bin/sh\necho "$@" >> "${dir}/argv"\nIN=$(cat)\necho "$IN" > "${dir}/stdin"\nTIER=$(echo "$IN" | sed -n 's/.*"tier":"\\([a-z]*\\)".*/\\1/p')\ncase $TIER in\nroutine) M=${model("routine")};;\nstandard) M=${model("standard")};;\ndemanding) M=${model("demanding")};;\nesac\necho "{\\"model\\":\\"$M\\",\\"policy\\":\\"uniform\\",\\"stats\\":{}}"\n`,
+    `#!/bin/sh\necho "$@" >> "${dir}/argv"\nIN=$(cat)\necho "$IN" > "${dir}/stdin"\nTIER=$(echo "$IN" | sed -n 's/.*"tier":"\\([a-z:]*\\)".*/\\1/p')\ncase $TIER in\nfixed:reviewer) M=${model("fixed:reviewer")};;\nroutine) M=${model("routine")};;\nstandard) M=${model("standard")};;\ndemanding) M=${model("demanding")};;\nesac\necho "{\\"model\\":\\"$M\\",\\"policy\\":\\"uniform\\",\\"stats\\":{}}"\n`,
   );
   chmodSync(bin, 0o755);
   return bin;
@@ -808,5 +809,137 @@ describe("live-session regressions", () => {
     verdictFor("b3", "Step 3 task agent Flaky-2 created flaky.txt containing ok", "review flaky.txt", second.id);
     verdictFor("b4", "Flaky was cancelled before it did anything", "review flaky.txt", second.id);
     verdictFor("b5", "Flaky-2 and Flaky both ran", "review", second.id);
+  });
+});
+
+describe("fixed arms", () => {
+  const assistant = (extra: any = {}) => ({
+    role: "assistant",
+    provider: "gw",
+    model: "sol1",
+    stopReason: "stop",
+    usage: { input: 10, output: 5, cacheWrite: 0, cost: { total: 0.03 } },
+    ...extra,
+  });
+  const reviewerCtx = (id: string, prompt: string) => {
+    const ctx = ctxOf("sub", id, userPrompt(prompt));
+    ctx.agent.name = "reviewer";
+    return ctx;
+  };
+  async function reviewerSpawn(call: string, name: string, task: string, extra: any = {}) {
+    handlers.tool_call({ toolName: "task", toolCallId: call, input: batch(item({ agent: "reviewer", name, task, ...extra })) });
+    const r = await handlers.before_subagent_spawn(spawn(call, 0, { agent: "reviewer", spawnKey: name }), ctxOf());
+    return { r, decision: decisions().at(-1) };
+  }
+  async function taskSpawn(call: string, name: string, task: string) {
+    verdict = ok(["routine", 0.9]);
+    handlers.tool_call({ toolName: "task", toolCallId: call, input: flat({ name, task }) });
+    await handlers.before_subagent_spawn(spawn(call, 0, { spawnKey: name }), ctxOf());
+    return decisions().at(-1).id;
+  }
+  const bindRow = (call: string, id: string, agent: string) =>
+    handlers.tool_result({ toolName: "task", toolCallId: call, details: { progress: [{ id, index: 0, agent }], results: [] } }, ctxOf());
+  const reviewJob = (id: string, output: string, status = "completed") => ({
+    toolName: "wait",
+    toolCallId: `fw${n++}`,
+    details: { op: "wait", jobs: [{ id, type: "task", status, agentUrlId: id, durationMs: 3, resultText: `<task-result id="${id}" agent="reviewer" status="${status}">\n<output>\n${output}\n</output>\n</task-result>` }] },
+  });
+
+  test("a fixed agent skips the classifier and picks among its arms", async () => {
+    const { r, decision } = await reviewerSpawn("x1", "Rev", "review the diff");
+    expect(r).toEqual({ model: "gw/sol1", note: "Routed to gw/sol1 by uniform pick (fixed arms for reviewer)." });
+    expect(completions).toEqual([]);
+    expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8"))).toEqual({
+      intervention: "route/1",
+      tier: "fixed:reviewer",
+      arms: ["gw/sol1", "gw/sol2"],
+      seed: "Rev",
+    });
+    expect(decision).toMatchObject({
+      kind: "route",
+      variant: "gw/sol1",
+      action: { model: "gw/sol1", tier: "fixed:reviewer", policy: "uniform", stats: {}, basis: "fixed arms for reviewer" },
+      input: { task: "review the diff", agent: "reviewer", name: "Rev" },
+      links: { spawn_key: "Rev" },
+    });
+    expect(decision.classifier).toBeUndefined();
+  });
+
+  test("explicit models, other agents and eval spawns are left alone; task agents still classify", async () => {
+    handlers.tool_call({ toolName: "task", toolCallId: "x2", input: batch(item({ agent: "reviewer", model: "x/y" })) });
+    expect(await handlers.before_subagent_spawn(spawn("x2", 0, { agent: "reviewer" }), ctxOf())).toBeUndefined();
+    handlers.tool_call({ toolName: "task", toolCallId: "x3", input: flat({ agent: "explore" }) });
+    expect(await handlers.before_subagent_spawn(spawn("x3", 0, { agent: "explore" }), ctxOf())).toBeUndefined();
+    expect(await handlers.before_subagent_spawn(spawn("x3", 0, { agent: "reviewer", invocationKind: "eval" }), ctxOf())).toBeUndefined();
+    expect(decisions()).toEqual([]);
+    verdict = ok(["routine", 0.9]);
+    handlers.tool_call({ toolName: "task", toolCallId: "x4", input: flat() });
+    await handlers.before_subagent_spawn(spawn("x4"), ctxOf());
+    expect(completions).toHaveLength(1);
+    expect(decisions()[0].action.tier).toBe("routine");
+  });
+
+  test("a pick failure fails open, records the decision, and the child's outcome still attaches", async () => {
+    await load(join(dir, "missing-binary"));
+    const { r, decision } = await reviewerSpawn("x5", "Rev", "review the diff");
+    expect(r).toBeUndefined();
+    expect(decision.action).toEqual({ model: "", fail_open: true, reason: "paddock route pick failed" });
+    const child = reviewerCtx("Rev", "review the diff");
+    mount().agent_end({ messages: [assistant()] }, child);
+    expect(outcomes().map(o => [o.decision, o.signals.exit_code])).toEqual([[decision.id, 0]]);
+  });
+
+  test("the reviewer child's own outcome lands on its decision", async () => {
+    const { decision } = await reviewerSpawn("x6", "Rev", "review the diff");
+    const child = reviewerCtx("Rev-2", "<assignment>review the diff</assignment>");
+    const run = mount();
+    run.agent_start({}, child);
+    run.agent_end({ messages: [assistant(), assistant()] }, child);
+    expect(outcomes()).toHaveLength(1);
+    expect(outcomes()[0]).toMatchObject({ decision: decision.id, kind: "route" });
+    expect(outcomes()[0].signals).toMatchObject({ exit_code: 0, aborted: false, cost_usd: 0.06, tokens: 30, requests: 2, model: "gw/sol1" });
+  });
+
+  test("a verdict writes the reviewer outcome on the reviewed decision and on the reviewer's own", async () => {
+    const reviewed = await taskSpawn("x7", "Alpha", "write alpha.txt");
+    bindRow("x7", "Alpha", "task");
+    const { decision } = await reviewerSpawn("x8", "Rev", "Review Alpha's change");
+    bindRow("x8", "Rev", "reviewer");
+    handlers.tool_result(reviewJob("Rev", "CHANGES_NEEDED\nalpha.txt is empty"), ctxOf());
+    expect(outcomes()).toEqual([
+      { v: 1, decision: reviewed, kind: "route", signals: { reviewer: "CHANGES_NEEDED" } },
+      { v: 1, decision: decision.id, kind: "route", signals: { reviewer: "CHANGES_NEEDED", reviewed } },
+      { v: 1, decision: decision.id, kind: "route", signals: { exit_code: 0, aborted: false, duration_ms: 3 } },
+    ]);
+  });
+
+  test("a verdict with no target still lands on the reviewer's own decision, reviewed empty", async () => {
+    const { decision } = await reviewerSpawn("x9", "Rev", "Review something unnamed");
+    bindRow("x9", "Rev", "reviewer");
+    handlers.tool_result(reviewJob("Rev", "PASS"), ctxOf());
+    expect(outcomes().filter(o => o.signals.reviewer)).toEqual([
+      { v: 1, decision: decision.id, kind: "route", signals: { reviewer: "PASS", reviewed: "" } },
+    ]);
+  });
+
+  test("the sync task result does the same, and a reviewer never reviews itself", async () => {
+    const reviewed = await taskSpawn("y1", "Alpha", "write alpha.txt");
+    const { decision } = await reviewerSpawn("y2", "Rev", "Review Alpha and Rev");
+    handlers.tool_result({ toolName: "task", toolCallId: "y2", details: { results: [{ id: "Rev", index: 0, agent: "reviewer", exitCode: 0, task: "Review Alpha and Rev", output: "Verdict: PASS" }] } }, ctxOf());
+    expect(outcomes().filter(o => o.signals.reviewer)).toEqual([
+      { v: 1, decision: reviewed, kind: "route", signals: { reviewer: "PASS" } },
+      { v: 1, decision: decision.id, kind: "route", signals: { reviewer: "PASS", reviewed } },
+    ]);
+  });
+
+  test("a failed reviewer records its failure and gets no retry line", async () => {
+    const { decision } = await reviewerSpawn("y3", "Rev", "review");
+    bindRow("y3", "Rev", "reviewer");
+    expect(handlers.tool_result(reviewJob("Rev", "crashed", "failed"), ctxOf())).toBeUndefined();
+    expect(outcomes()).toEqual([{ v: 1, decision: decision.id, kind: "route", signals: { exit_code: 1, aborted: false, duration_ms: 3 } }]);
+    handlers.tool_call({ toolName: "task", toolCallId: "y4", input: flat({ agent: "reviewer", name: "Rev~2", task: "review" }) });
+    await handlers.before_subagent_spawn(spawn("y4", 0, { agent: "reviewer", spawnKey: "Rev~2" }), ctxOf());
+    expect(decisions().at(-1).action.tier).toBe("fixed:reviewer");
+    expect(decisions().at(-1).links.retry_of).toBeUndefined();
   });
 });

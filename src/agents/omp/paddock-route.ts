@@ -220,6 +220,7 @@ export default function (pi) {
   }
 
   function retryLine(record, reason) {
+    if (record.tier.startsWith("fixed:")) return "";
     const name = record.name || record.agentId;
     const prior = RETRY_NAME.exec(name);
     const next = `${prior ? prior[1] : name}~${prior ? Number(prior[2]) + 1 : 2}`;
@@ -228,8 +229,8 @@ export default function (pi) {
     return `task ${name} failed (${reason}); retry it as name ${next} to run it one tier up.`;
   }
 
-  function reviewTarget(ctx, assignment) {
-    const own = shared.records.filter(r => r.parent === (ctx.agent.id ?? ""));
+  function reviewTarget(ctx, assignment, reviewer) {
+    const own = shared.records.filter(r => r.parent === (ctx.agent.id ?? "") && r !== reviewer);
     const ids = String(assignment).match(/\b[0-9a-f]{16}\b/g) ?? [];
     const lowered = String(assignment).toLowerCase();
     const mentions = n => Boolean(n) && new RegExp(`(?<![\\w~-])${escaped(n.toLowerCase())}(?![\\w~-])`).test(lowered);
@@ -243,11 +244,12 @@ export default function (pi) {
     return own.findLast(r => ids.includes(r.decision)) ?? best ?? own.findLast(r => r.edited);
   }
 
-  function review(ctx, info, text) {
+  function review(ctx, info, text, reviewer) {
     const verdict = verdictOf(text);
     if (!verdict || !info || !Object.hasOwn(REVIEWERS, info.agent)) return;
-    const target = reviewTarget(ctx, info.text);
+    const target = reviewTarget(ctx, info.text, reviewer);
     if (target) outcome(target.decision, { reviewer: verdict });
+    if (reviewer) outcome(reviewer.decision, { reviewer: verdict, reviewed: target?.decision ?? "" });
   }
 
   function taskOf(agentId) {
@@ -272,8 +274,8 @@ export default function (pi) {
       shared.settled.add(key);
       const task = taskOf(job.agentId);
       const agent = task?.agent ?? /<task-result[^>]*\sagent="([^"]*)"/.exec(job.text)?.[1] ?? "";
-      review(ctx, { agent, text: task?.text ?? "" }, job.text);
       const record = byAgent(job.agentId);
+      review(ctx, { agent, text: task?.text ?? "" }, job.text, record);
       if (!record) continue;
       const attr = /<task-result[^>]*\sstatus="([^"]*)"/.exec(job.text)?.[1] ?? "completed";
       const aborted = job.status === "cancelled" || attr === "aborted";
@@ -283,7 +285,8 @@ export default function (pi) {
         duration_ms: job.durationMs ?? 0,
         ...(job.model ? { model: job.model } : {}),
       });
-      if (reason) lines.push(retryLine(record, reason));
+      const line = reason ? retryLine(record, reason) : "";
+      if (line) lines.push(line);
     }
     return lines;
   }
@@ -344,8 +347,7 @@ export default function (pi) {
     return batches.get(callId);
   }
 
-  async function pick(tier, seed) {
-    const arms = CONFIG.tiers[tier] ?? [];
+  async function pick(tier, seed, arms = CONFIG.tiers[tier] ?? []) {
     if (arms.length === 0) throw new Error(`tier ${tier} has no models`);
     const out = await run(
       ["route", "pick"],
@@ -382,7 +384,8 @@ export default function (pi) {
   });
 
   pi.on("before_subagent_spawn", async (event, ctx) => {
-    if (!PADDOCK || event.invocationKind !== "task" || !CONFIG.agents.includes(event.agent)) return;
+    const fixed = !CONFIG.agents.includes(event.agent) && Object.hasOwn(CONFIG.fixed ?? {}, event.agent);
+    if (!PADDOCK || event.invocationKind !== "task" || !(fixed || CONFIG.agents.includes(event.agent))) return;
     const callId = event.parentToolCallId;
     if (!callId) return;
     const index = event.itemIndex ?? 0;
@@ -430,9 +433,12 @@ export default function (pi) {
       }
     };
     try {
-      if (!item) throw new Error("task text was not seen");
+      if (!item && !fixed) throw new Error("task text was not seen");
       let basis;
-      if (item.retryOf) {
+      if (fixed) {
+        tier = `fixed:${event.agent}`;
+        basis = `fixed arms for ${event.agent}`;
+      } else if (item.retryOf) {
         const up = item.retryOf.tier ? Math.min(CONFIG.order.indexOf(item.retryOf.tier) + 1, CONFIG.order.length - 1) : CONFIG.order.indexOf("standard");
         tier = CONFIG.order[up];
         basis = `retry of ${item.retryOf.name}, one tier above ${item.retryOf.tier || "the default model"}`;
@@ -452,7 +458,7 @@ export default function (pi) {
         tier = verdict.confidence < CONFIG.floor ? "standard" : verdict.tier;
         basis = `classified ${verdict.tier} at ${verdict.confidence}`;
       }
-      const picked = await pick(tier, spawnKey);
+      const picked = await pick(tier, spawnKey, fixed ? CONFIG.fixed[event.agent] : undefined);
       log({
         ...base,
         variant: picked.model,
@@ -460,7 +466,8 @@ export default function (pi) {
         action: { model: picked.model, tier, policy: picked.policy, stats: picked.stats, basis },
       });
       track(picked.model);
-      return { model: picked.model, note: `Routed to the ${tier} tier by ${picked.policy} pick (${basis}).` };
+      const where = fixed ? `to ${picked.model}` : `to the ${tier} tier`;
+      return { model: picked.model, note: `Routed ${where} by ${picked.policy} pick (${basis}).` };
     } catch (err) {
       log({
         ...base,
@@ -501,7 +508,7 @@ export default function (pi) {
         const record = bySlot(event.toolCallId, result.index) ?? byAgent(result.id);
         const yielded = result.extractedToolData?.yield?.at(-1)?.status ?? "";
         if (Object.hasOwn(REVIEWERS, result.agent)) {
-          review(ctx, { agent: result.agent, text: result.assignment ?? result.task ?? "" }, result.output);
+          review(ctx, { agent: result.agent, text: result.assignment ?? result.task ?? "" }, result.output, record);
         }
         if (!record) continue;
         record.agentId = result.id;
@@ -521,7 +528,8 @@ export default function (pi) {
           duration_ms: result.durationMs ?? 0,
           model: result.resolvedModel ?? record.model,
         });
-        if (reason) lines.push(retryLine(record, reason));
+        const line = reason ? retryLine(record, reason) : "";
+        if (line) lines.push(line);
       }
       if (lines.length > 0) return { additionalContext: lines.join("\n") };
     } catch {}
