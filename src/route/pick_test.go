@@ -97,3 +97,26 @@ func TestMissingStatsReadAsZeroAndAreReportedForEveryArm(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestFixedTierStaysUniformPastThirtyVerified(t *testing.T) {
+	stats := warm(map[string]int{"a": 100, "b": 0, "c": 0})
+	hits := map[string]int{}
+	for i := range 3000 {
+		p := ChooseIn("fixed:reviewer", arms, stats, Rand(string(rune('A'+i%26))+string(rune(i))))
+		if p.Policy != Uniform || !reflect.DeepEqual(p.Stats, stats) {
+			t.Fatalf("policy %q stats %+v", p.Policy, p.Stats)
+		}
+		hits[p.Model]++
+	}
+	for _, a := range arms {
+		if hits[a] < 800 || hits[a] > 1200 {
+			t.Errorf("%s drawn %d of 3000, want about 1000", a, hits[a])
+		}
+	}
+	if p := ChooseIn("routine", arms, stats, Rand("x")); p.Policy != Thompson {
+		t.Errorf("an ordinary tier past 30 verified uses %q, want thompson", p.Policy)
+	}
+	if p := ChooseIn("fixed:reviewer", []string{"only"}, stats, Rand("x")); p.Policy != Single || p.Model != "only" {
+		t.Errorf("one fixed arm: %+v", p)
+	}
+}

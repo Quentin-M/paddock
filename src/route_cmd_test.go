@@ -66,3 +66,13 @@ func TestRoutePickPrintsSubagentDecodeSpeedPerArm(t *testing.T) {
 		t.Fatalf("code %d err %v out %q, want %q", code, err, out.String(), want)
 	}
 }
+
+func TestRoutePickKeepsFixedTiersUniformPastThirtyVerified(t *testing.T) {
+	stats := func(context.Context, string, string) (map[string]route.Stat, error) {
+		return map[string]route.Stat{"a": {N: 90, Verified: 90, Passed: 90}, "b": {N: 90, Verified: 90, Passed: 0}}, nil
+	}
+	code, out, err := pickWith(t, `{"intervention":"route/1","tier":"fixed:reviewer","arms":["a","b"],"seed":"s"}`, stats)
+	if code != 0 || err != nil || !strings.Contains(out, `"policy":"uniform"`) {
+		t.Fatalf("code %d err %v out %q", code, err, out)
+	}
+}
