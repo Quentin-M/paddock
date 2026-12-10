@@ -83,12 +83,12 @@ func costVersion(c any) string {
 }
 
 type guardDigest struct {
-	Intervention string  `json:"intervention"`
-	Version      string  `json:"version"`
-	Role         string  `json:"role"`
-	Share        float64 `json:"share"`
-	MinBytes     int     `json:"min_bytes"`
-	MainOnly     bool    `json:"main_only"`
+	Intervention string   `json:"intervention"`
+	Version      string   `json:"version"`
+	Role         string   `json:"role"`
+	Share        float64  `json:"share"`
+	MinBytes     int      `json:"min_bytes"`
+	MainOnly     bool     `json:"main_only"`
 	TimeoutMS    int      `json:"timeout_ms"`
 	Tools        []string `json:"tools"`
 }
