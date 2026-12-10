@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -127,36 +128,63 @@ func (l *Ledger) decisions(ctx context.Context, where string, args ...any) ([]de
 	return out, rows.Err()
 }
 
-// mergedSignals folds every outcome of the decisions matching where into one signal set per
-// decision, oldest first. A later outcome overrides the keys it repeats, except a failure: the
-// child's exit 1 survives the parent's later exit 0.
-func (l *Ledger) mergedSignals(ctx context.Context, where string, args ...any) (map[string]map[string]any, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT o.decision, o.signals FROM outcome o JOIN decision d ON d.id = o.decision
+// outcomeRow is one outcome entry of a decision.
+type outcomeRow struct {
+	ts  int64
+	sig map[string]any
+}
+
+// outcomeRows lists the outcomes of the decisions matching where, oldest first, per decision.
+func (l *Ledger) outcomeRows(ctx context.Context, where string, args ...any) (map[string][]outcomeRow, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT o.decision, o.ts, o.signals FROM outcome o JOIN decision d ON d.id = o.decision
 		WHERE `+where+` ORDER BY o.ts, o.rowid`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]map[string]any{}
+	out := map[string][]outcomeRow{}
 	for rows.Next() {
 		var id, raw string
-		if err := rows.Scan(&id, &raw); err != nil {
+		var o outcomeRow
+		if err := rows.Scan(&id, &o.ts, &raw); err != nil {
 			return nil, err
 		}
-		var sig map[string]any
-		if err := json.Unmarshal([]byte(raw), &sig); err != nil {
+		if err := json.Unmarshal([]byte(raw), &o.sig); err != nil {
 			return nil, fmt.Errorf("outcome of %s: %w", id, err)
 		}
-		if out[id] == nil {
-			out[id] = map[string]any{}
+		out[id] = append(out[id], o)
+	}
+	return out, rows.Err()
+}
+
+// foldSignals merges the outcomes stamped after since, oldest first. A later outcome overrides the
+// keys it repeats, except a failure: the child's exit 1 survives the parent's later exit 0.
+func foldSignals(rows []outcomeRow, since int64) map[string]any {
+	out := map[string]any{}
+	for _, o := range rows {
+		if o.ts <= since {
+			continue
 		}
-		for k, v := range sig {
-			if !failed(k, out[id][k]) {
-				out[id][k] = v
+		for k, v := range o.sig {
+			if !failed(k, out[k]) {
+				out[k] = v
 			}
 		}
 	}
-	return out, rows.Err()
+	return out
+}
+
+// mergedSignals folds every outcome of the decisions matching where into one signal set per decision.
+func (l *Ledger) mergedSignals(ctx context.Context, where string, args ...any) (map[string]map[string]any, error) {
+	rows, err := l.outcomeRows(ctx, where, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]map[string]any, len(rows))
+	for id, rs := range rows {
+		out[id] = foldSignals(rs, math.MinInt64)
+	}
+	return out, nil
 }
 
 // failed reports whether value, held under signal key, is a failure that no later outcome erases.
@@ -227,36 +255,46 @@ func Verdict(sig map[string]any) Result {
 // reviewerTier is the tier of decisions that pick the reviewer's model.
 const reviewerTier = "fixed:reviewer"
 
-// grader scores decisions. A reviewer decision is graded by what later happened to the work it
-// reviewed; every other decision by its own outcomes.
+// grader scores decisions. A reviewer decision is graded by what happened to the work it reviewed
+// after its verdict; every other decision by its own outcomes.
 type grader struct {
-	targets map[string]map[string]any
-	retried map[string]bool
+	outcomes map[string][]outcomeRow
+	retried  map[string]bool
 }
 
 func (l *Ledger) newGrader(ctx context.Context, decisions []decisionRow, signals map[string]map[string]any) (*grader, error) {
-	g := &grader{targets: map[string]map[string]any{}, retried: map[string]bool{}}
+	g := &grader{outcomes: map[string][]outcomeRow{}, retried: map[string]bool{}}
 	var ids []any
 	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	var reviewed []any
 	for _, d := range decisions {
 		if d.tier != reviewerTier {
 			continue
 		}
-		if id, _ := signals[d.id]["reviewed"].(string); id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
+		add(d.id)
+		if id, _ := signals[d.id]["reviewed"].(string); id != "" {
+			add(id)
+			reviewed = append(reviewed, id)
 		}
 	}
 	if len(ids) == 0 {
 		return g, nil
 	}
 	var err error
-	where := `d.id IN (?` + strings.Repeat(`,?`, len(ids)-1) + `)`
-	if g.targets, err = l.mergedSignals(ctx, where, ids...); err != nil {
+	if g.outcomes, err = l.outcomeRows(ctx, `d.id IN (?`+strings.Repeat(`,?`, len(ids)-1)+`)`, ids...); err != nil {
 		return nil, err
 	}
+	if len(reviewed) == 0 {
+		return g, nil
+	}
 	rows, err := l.db.QueryContext(ctx, `SELECT json_extract(links, '$.retry_of') FROM decision WHERE json_extract(links, '$.retry_of') IN (?`+
-		strings.Repeat(`,?`, len(ids)-1)+`)`, ids...)
+		strings.Repeat(`,?`, len(reviewed)-1)+`)`, reviewed...)
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +309,8 @@ func (l *Ledger) newGrader(ctx context.Context, decisions []decisionRow, signals
 	return g, rows.Err()
 }
 
+// of grades d. A reviewer's PASS is a hit or a miss only on evidence stamped after the verdict:
+// tests that passed before the review say nothing about whether the review was right.
 func (g *grader) of(d decisionRow, sig map[string]any) Result {
 	if d.tier != reviewerTier {
 		return Verdict(sig)
@@ -281,17 +321,26 @@ func (g *grader) of(d decisionRow, sig map[string]any) Result {
 	}
 	verdict, _ := sig["reviewer"].(string)
 	id, _ := sig["reviewed"].(string)
-	target, ok := g.targets[id]
-	if !ok {
+	target := g.outcomes[id]
+	if len(target) == 0 {
 		return r
 	}
-	t := Verdict(target)
+	var at int64 = math.MinInt64
+	for _, o := range g.outcomes[d.id] {
+		if _, ok := o.sig["reviewer"]; ok {
+			at = max(at, o.ts)
+		}
+	}
+	if at == math.MinInt64 {
+		return r
+	}
+	whole, after := Verdict(foldSignals(target, math.MinInt64)), Verdict(foldSignals(target, at))
 	switch {
-	case verdict == "PASS" && t.Failed:
+	case verdict == "PASS" && after.Failed:
 		r.Verified = true
-	case verdict == "PASS" && t.Confirmed:
+	case verdict == "PASS" && !whole.Failed && after.Confirmed:
 		r.Verified, r.Passed = true, true
-	case verdict == "CHANGES_NEEDED" && t.Accepted && !g.retried[id]:
+	case verdict == "CHANGES_NEEDED" && whole.Accepted && after.Accepted && !g.retried[id]:
 		r.Verified = true
 	}
 	return r

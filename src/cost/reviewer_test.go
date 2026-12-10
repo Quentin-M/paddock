@@ -15,10 +15,13 @@ type reviewFixture struct {
 	armFixture
 }
 
-func (r *reviewFixture) target(id string, signals m) {
+// target is work whose evidence arrives at 10:40, after the 10:30 verdicts.
+func (r *reviewFixture) target(id string, signals m) { r.targetAt(id, "10:40:00", signals) }
+
+func (r *reviewFixture) targetAt(id, at string, signals m) {
 	r.decision(id, "route/1", "gw/small", "gw/small", "routine")
 	if signals != nil {
-		r.outcome(id, "10:20:00", signals)
+		r.outcome(id, at, signals)
 	}
 }
 
@@ -167,5 +170,51 @@ func TestReportShowsReviewersThatBlockEverything(t *testing.T) {
 	must(t, r.WriteText(&out))
 	if !strings.Contains(out.String(), "5/5 (100.0%)") || !strings.Contains(out.String(), "4/13 (30.8%)") {
 		t.Errorf("text report hides the block rate:\n%s", out.String())
+	}
+}
+
+func TestAlwaysPassReviewerGetsNoHitsFromTestsThatRanBeforeTheReview(t *testing.T) {
+	f := newFixture(t)
+	var r reviewFixture
+	for _, id := range []string{"p1", "p2", "p3"} {
+		r.targetAt(id, "10:20:00", m{"exit_code": 0, "tests": tests(true, true)})
+		r.review("r-"+id, sol61, "PASS", id, 0.5)
+	}
+	r.targetAt("p4", "10:20:00", m{"exit_code": 1})
+	r.review("r-p4", sol61, "PASS", "p4", 0.5)
+	r.targetAt("p5", "10:20:00", m{"manual": "accept"})
+	r.review("r-p5", sol61, "PASS", "p5", 0.5)
+	f.put(ompMain, r.lines...)
+	f.ingest()
+	got, err := f.ledger().ArmStats(ctx, "route/1", reviewerTier)
+	must(t, err)
+	if want := (ArmStat{N: 5, CostUSD: 2.5}); got[sol61] != want {
+		t.Errorf("always-PASS reviewer = %+v, want %+v: evidence before the verdict proves nothing", got[sol61], want)
+	}
+}
+
+func TestReviewerGradesOnEvidenceAfterItsVerdict(t *testing.T) {
+	f := newFixture(t)
+	var r reviewFixture
+	r.targetAt("h", "10:20:00", m{"exit_code": 0, "tests": tests(true, true)})
+	r.outcome("h", "10:50:00", m{"manual": "accept"})
+	r.review("r-h", sol61, "PASS", "h", 0)
+	r.targetAt("m", "10:20:00", m{"exit_code": 0, "tests": tests(true, true)})
+	r.outcome("m", "10:50:00", m{"manual": "reject"})
+	r.review("r-m", sol61, "PASS", "m", 0)
+	r.targetAt("e", "10:20:00", m{"exit_code": 1})
+	r.outcome("e", "10:50:00", m{"exit_code": 0, "tests": tests(true, true)})
+	r.review("r-e", sol61, "PASS", "e", 0)
+	r.targetAt("l", "10:20:00", m{"exit_code": 0})
+	r.outcome("l", "10:50:00", m{"tests": tests(true, true)})
+	r.review("r-l", sol61, "PASS", "l", 0)
+	f.put(ompMain, r.lines...)
+	f.ingest()
+	got, err := f.ledger().ArmStats(ctx, "route/1", reviewerTier)
+	must(t, err)
+	// h hit (accepted later), m miss (rejected later), e unverified (failed before, sticky),
+	// l hit (tests passed after the verdict)
+	if want := (ArmStat{N: 4, Verified: 3, Passed: 2}); got[sol61] != want {
+		t.Errorf("ArmStats = %+v, want %+v", got[sol61], want)
 	}
 }

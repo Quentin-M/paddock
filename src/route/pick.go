@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"math"
 	"math/rand/v2"
+	"strings"
 )
 
 // Policy names, as printed by `paddock route pick`.
@@ -82,6 +83,23 @@ func Choose(arms []string, stats map[string]Stat, rng *rand.Rand) Pick {
 		}
 	}
 	return Pick{Model: arms[best], Policy: Thompson, Stats: seen}
+}
+
+// IsFixed reports whether tier names a fixed arm set, such as fixed:reviewer. Its arms are compared
+// in the report, never steered by outcomes.
+func IsFixed(tier string) bool { return strings.HasPrefix(tier, "fixed:") }
+
+// ChooseIn is Choose for the tier: a fixed tier stays uniform whatever the counts, so a reviewer
+// that approves everything cannot win the pick.
+func ChooseIn(tier string, arms []string, stats map[string]Stat, rng *rand.Rand) Pick {
+	if !IsFixed(tier) || len(arms) == 1 {
+		return Choose(arms, stats, rng)
+	}
+	seen := make(map[string]Stat, len(arms))
+	for _, a := range arms {
+		seen[a] = stats[a]
+	}
+	return Pick{Model: arms[rng.IntN(len(arms))], Policy: Uniform, Stats: seen}
 }
 
 func beta(rng *rand.Rand, a, b float64) float64 {

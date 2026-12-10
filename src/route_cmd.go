@@ -92,7 +92,7 @@ func routePick(in io.Reader, out io.Writer, stats armStats, speeds decodeSpeeds)
 		fmt.Fprintln(os.Stderr, "paddock route pick: ledger:", err)
 		got = nil
 	}
-	pick := route.Choose(req.Arms, got, route.Rand(req.Seed))
+	pick := route.ChooseIn(req.Tier, req.Arms, got, route.Rand(req.Seed))
 	var tps map[string]float64
 	if speeds != nil {
 		if tps, err = speeds(ctx); err != nil {
