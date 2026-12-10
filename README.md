@@ -14,54 +14,21 @@ giving all of them one config, one sandbox boundary, one memory, and one cost-aw
 ## Contents
 
 - [System overview](#system-overview)
-- [One config for every harness](#one-config-for-every-harness)
 - [Sandboxed by default](#sandboxed-by-default)
 - [Memory that spans every session](#memory-that-spans-every-session)
 - [Automatic model routing with A/B testing](#automatic-model-routing-with-ab-testing)
 - [Cost ledger and guardrails](#cost-ledger-and-guardrails)
-- [Long sessions and handoff](#long-sessions-and-handoff)
 - [Agent swarms](#agent-swarms)
+- [Long sessions and handoff](#long-sessions-and-handoff)
+- [One config for every harness](#one-config-for-every-harness)
 - [Rules and skills](#rules-and-skills)
 - [Getting started](#getting-started)
 
 ## System overview
 
 <p align="center">
-  <img src="docs/assets/overview.svg" alt="Paddock system overview: config layers, launcher, devenv sandbox, harnesses, memory, model router, and swarms" width="100%">
+  <img src="docs/assets/overview.svg" alt="Paddock system overview: config layers, host launcher, optional security classifier, devenv sandbox with harnesses and drivers, memory, model router, and swarms" width="100%">
 </p>
-
-## One config for every harness
-
-Your engineering rules, on-demand skills, model catalog, and sandbox policy live in one repository
-and render straight into each harness's native home directory on launch. Private work config layers
-cleanly on top without touching git.
-
-```
-╭─────────────────────────────────────╮     ╭──────────────────────────╮
-│ shared repo                         │     │ machine layer            │
-│ rules/ · skills/ · models · devenv  │  +  │ ~/.paddock/ (private)    │
-╰──────────────────┬──────────────────╯     ╰────────────┬─────────────╯
-                   └──────────────────┬──────────────────┘
-                                      ▼
-                       ╭─────────────────────────────╮
-                       │ paddock sync (on launch)    │
-                       ╰──────────────┬──────────────╯
-                          ┌───────────┴───────────┐
-                          ▼                       ▼
-                  ╭───────────────╮       ╭───────────────╮
-                  │ Claude Code   │       │ omp           │
-                  ╰───────────────╯       ╰───────────────╯
-```
-
-- **Native rendering:** every harness reads its own standard config path with zero wrapper
-  directories or duplicate copies to drift out of sync.
-- **Role-based model catalog:** skills and agents refer to roles like default, review, fast, smol,
-  advisor, router, and digest across Anthropic, OpenAI, and Google models, routed through a gateway
-  or native subscriptions.
-- **Two-layer overrides:** machine-specific rules, skills, and local sandbox extras live in
-  `~/.paddock/` outside git and merge cleanly over the shared repo.
-- **Extensible driver registry:** built-in drivers cover Claude Code and omp, and adding another
-  harness takes a single self-registering driver file.
 
 ## Sandboxed by default
 
@@ -69,15 +36,21 @@ Every launch runs inside the project's `devenv.nix` sandbox (`nono` on macOS, `b
 Linux), with default-deny filesystem and network rules. Because the OS enforces the boundary,
 agents run unattended with zero permission prompts.
 
-- **Explicit project grants:** each project declares its own writable directories, allowed hosts,
-  browser login origins, and opt-in bridges for SSH, GitHub, AWS, Kubernetes, 1Password, clipboard,
-  and cross-session messaging.
+<p align="center">
+  <img src="docs/assets/sandbox.svg" alt="Sandboxed by default: devenv.nix policy and Nix toolchain, diff-checked paddock launch, nono on macOS and bubblewrap on Linux, default-deny filesystem and allowlisted network proxy, unattended agent run, and optional host security classifier" width="100%">
+</p>
+
+- **Explicit project grants:** each project declares its own writable directories, allowed hosts
+  (routed through a proxy, with L7 method and path rules on macOS), browser login origins, and
+  opt-in bridges for SSH, GitHub, AWS, Kubernetes, 1Password, clipboard, and cross-session
+  messaging.
 - **Tamper-resistant startup:** agent configs, skills, hooks, and key helpers stay read-only inside
   the sandbox so a compromised run can never plant code that executes on the host later.
 - **Diff-checked policy changes:** edits to a project's `devenv.nix` display a diff for one-key
   approval before the next launch.
-- **Host judge option:** when a task must run directly on the host outside the sandbox, paddock can
-  gate every command with a local judge model instead of falling back to manual click-throughs.
+- **Host security classifier option:** when a task must run directly on the host outside the
+  sandbox, paddock can gate every command with a local security classifier model instead of falling
+  back to manual click-throughs.
 
 ## Memory that spans every session
 
@@ -143,28 +116,6 @@ intervention, dollar spent, and latency sample.
 - **Narrow runner briefs:** test-runner subagents receive a tight brief instructing them to run the
   command and return counts and failures without burning turns reading source or diagnosing.
 
-## Long sessions and handoff
-
-Long engineering sessions degrade when compaction drops working state or when an idle session loses
-its prompt cache. paddock manages both automatically across harnesses.
-
-```
-  context grows ──▶ 380K main / 160K subagent ──▶ write handoff + initiative
-                                                            │
-                                                            ▼
-                    restore both files verbatim ◀── compaction runs
-```
-
-- **Proactive handoffs before compaction:** main sessions get a single prompt at 380K tokens (40K
-  before compaction) to write a compact handoff note and update their initiative file. Subagents in
-  omp get the same warning at 160K tokens ahead of their 200K cap.
-- **Verbatim restore:** right after compaction, hooks inject both files straight back into context
-  so the agent picks up without losing track of modified files or remaining steps.
-- **Idle cache warming:** for Claude Code sessions, a background warmer holds the one-hour prompt
-  cache alive with short pings while idle, requests a clean handoff on the final cycle, and then
-  compacts.
-- **Reboot recovery:** sessions running inside Herdr panes resume cleanly after a machine reboot.
-
 ## Agent swarms
 
 When a feature splits cleanly across files, `paddock swarm` lets a coordinator spin up headless
@@ -192,6 +143,45 @@ workers in parallel git worktrees and watch the whole run from one live terminal
 - **Live TUI board:** `paddock swarm board` opens a live dashboard showing per-unit cards (state,
   unread count, model, tokens, and spend tailed from transcripts), threads, worker logs, search,
   and an inline message composer.
+
+## Long sessions and handoff
+
+Long engineering sessions degrade when compaction drops working state or when an idle session loses
+its prompt cache. paddock manages both automatically across harnesses.
+
+<p align="center">
+  <img src="docs/assets/handoff.svg" alt="Long sessions and handoff: context grows to 380K main or 160K subagent warning, agent writes handoff and initiative files, compaction runs, both files restore verbatim, plus idle cache warming and reboot recovery" width="100%">
+</p>
+
+- **Proactive handoffs before compaction:** main sessions get a single prompt at 380K tokens (40K
+  before compaction) to write a compact handoff note and update their initiative file. Subagents in
+  omp get the same warning at 160K tokens ahead of their 200K cap.
+- **Verbatim restore:** right after compaction, hooks inject both files straight back into context
+  so the agent picks up without losing track of modified files or remaining steps.
+- **Idle cache warming:** for Claude Code sessions, a background warmer holds the one-hour prompt
+  cache alive with short pings while idle, requests a clean handoff on the final cycle, and then
+  compacts.
+- **Reboot recovery:** sessions running inside Herdr panes resume cleanly after a machine reboot.
+
+## One config for every harness
+
+Your engineering rules, on-demand skills, model catalog, and sandbox policy live in one repository
+and render straight into each harness's native home directory on launch. Private work config layers
+cleanly on top without touching git.
+
+<p align="center">
+  <img src="docs/assets/config.svg" alt="One config for every harness: shared repo layer plus private machine layer rendered by paddock sync on launch into Claude Code, omp, and extensible harness drivers" width="100%">
+</p>
+
+- **Native rendering:** every harness reads its own standard config path with zero wrapper
+  directories or duplicate copies to drift out of sync.
+- **Role-based model catalog:** skills and agents refer to roles like default, review, fast, smol,
+  advisor, router, and digest across Anthropic, OpenAI, and Google models, routed through a gateway
+  or native subscriptions.
+- **Two-layer overrides:** machine-specific rules, skills, and local sandbox extras live in
+  `~/.paddock/` outside git and merge cleanly over the shared repo.
+- **Extensible driver registry:** built-in drivers cover Claude Code and omp, and adding another
+  harness takes a single self-registering driver file.
 
 ## Rules and skills
 
@@ -226,4 +216,4 @@ Over 60 on-demand skills link into every harness:
 paddock installs alongside the `q` workspace (self-building its Go binary when sources change).
 From any repository, run `paddock` to sync configs and launch your default harness inside the
 project's sandbox; pass `--claude` or `--omp` to pick a harness, `--model` to choose a role or
-model, or `--judge` to run on the host behind the local command judge.
+model, or `--judge` to run on the host behind the local security classifier.

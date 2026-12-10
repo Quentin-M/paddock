@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="486" viewBox="0 0 1000 486" role="img" aria-label="Long sessions and handoff: context grows to 380K main or 160K subagent warning, agent writes handoff and initiative files, compaction runs, both files restore verbatim, plus idle cache warming and reboot recovery">
+  <defs>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#89b4fa"/>
+    </marker>
+    <marker id="arrPeach" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#fab387"/>
+    </marker>
+    <marker id="arrMauve" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#cba6f7"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#a6e3a1"/>
+    </marker>
+    <marker id="arrSapphire" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#74c7ec"/>
+    </marker>
+  </defs>
+
+  <!-- Outer card -->
+  <rect x="2" y="2" width="996" height="482" rx="16" fill="#181825" stroke="#313244" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="34" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="1.6" fill="#a6adc8">LONG SESSIONS, PROACTIVE HANDOFF &amp; RECOVERY</text>
+
+  <!-- TOP BAND: Handoff & Compaction Loop -->
+  <rect x="28" y="50" width="944" height="226" rx="14" fill="#11111b" stroke="#313244" stroke-width="1.5"/>
+  <circle cx="48" cy="72" r="4" fill="#a6e3a1"/>
+  <text x="60" y="76" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#a6e3a1">Working state is written ahead of compaction and injected back verbatim right after</text>
+
+  <!-- Stage 1: Context grows -> warning -->
+  <rect x="44" y="92" width="208" height="126" rx="10" fill="#1e1e2e" stroke="#89b4fa" stroke-width="1.5"/>
+  <text x="58" y="118" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#89b4fa">1. Context warning</text>
+  <text x="58" y="141" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Context grows toward cap</text>
+  <text x="58" y="164" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#f9e2af">380K main (40K early)</text>
+  <text x="58" y="186" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#f9e2af">160K omp subagent</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="252" y1="155" x2="274" y2="155" stroke="#fab387" stroke-width="2" marker-end="url(#arrPeach)"/>
+
+  <!-- Stage 2: Write handoff + initiative -->
+  <rect x="278" y="92" width="208" height="126" rx="10" fill="#1e1e2e" stroke="#fab387" stroke-width="1.5"/>
+  <text x="292" y="118" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#fab387">2. Write state files</text>
+  <text x="292" y="141" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Compact handoff note</text>
+  <text x="292" y="164" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">+ initiative file updated</text>
+  <text x="292" y="186" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Edited files &amp; next steps</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="486" y1="155" x2="508" y2="155" stroke="#cba6f7" stroke-width="2" marker-end="url(#arrMauve)"/>
+
+  <!-- Stage 3: Compaction runs -->
+  <rect x="512" y="92" width="208" height="126" rx="10" fill="#1e1e2e" stroke="#cba6f7" stroke-width="1.5"/>
+  <text x="526" y="118" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#cba6f7">3. Compaction runs</text>
+  <text x="526" y="141" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Older turns summarized</text>
+  <text x="526" y="164" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Context window freed</text>
+  <text x="526" y="186" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Both files stay on disk</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="720" y1="155" x2="742" y2="155" stroke="#a6e3a1" stroke-width="2" marker-end="url(#arrGreen)"/>
+
+  <!-- Stage 4: Restore verbatim -->
+  <rect x="746" y="92" width="210" height="126" rx="10" fill="#1e1e2e" stroke="#a6e3a1" stroke-width="1.5"/>
+  <text x="760" y="118" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#a6e3a1">4. Restore verbatim</text>
+  <text x="760" y="141" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Post-compact hook runs</text>
+  <text x="760" y="164" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">Both files injected exact</text>
+  <text x="760" y="186" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Picks up without drift</text>
+
+  <!-- Return cycle arc -->
+  <path d="M 851 218 L 851 250 L 148 250 L 148 222" fill="none" stroke="#89b4fa" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrBlue)"/>
+  <rect x="378" y="239" width="244" height="22" rx="11" fill="#1e1e2e" stroke="#45475a" stroke-width="1"/>
+  <text x="500" y="254" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#89b4fa">session continues into next cycle</text>
+
+  <!-- Connector from Idle cache warmer up into handoff loop (generous 56px gutter) -->
+  <line x1="257" y1="332" x2="257" y2="280" stroke="#74c7ec" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrSapphire)"/>
+  <rect x="137" y="295" width="240" height="22" rx="11" fill="#181825"/>
+  <text x="257" y="310" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#74c7ec">final idle cycle triggers handoff</text>
+
+  <!-- BOTTOM LEFT: Side note - Idle cache warming -->
+  <rect x="28" y="332" width="458" height="128" rx="12" fill="#1e1e2e" stroke="#74c7ec" stroke-width="1.5"/>
+  <text x="46" y="360" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#74c7ec">Idle cache warming</text>
+  <rect x="374" y="344" width="96" height="22" rx="11" fill="#313244"/>
+  <text x="422" y="359" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#74c7ec">Claude Code</text>
+  <line x1="46" y1="376" x2="468" y2="376" stroke="#313244" stroke-width="1"/>
+  <text x="46" y="400" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Background warmer pings idle sessions to keep 1h cache hot</text>
+  <text x="46" y="422" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Requests a clean handoff on the final cycle, then compacts</text>
+  <text x="46" y="444" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">• Avoids cold-cache rebuild bills after short breaks</text>
+
+  <!-- BOTTOM RIGHT: Side note - Reboot recovery -->
+  <rect x="514" y="332" width="458" height="128" rx="12" fill="#1e1e2e" stroke="#94e2d5" stroke-width="1.5"/>
+  <text x="532" y="360" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#94e2d5">Reboot recovery</text>
+  <rect x="858" y="344" width="98" height="22" rx="11" fill="#313244"/>
+  <text x="907" y="359" text-anchor="middle" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#94e2d5">Herdr panes</text>
+  <line x1="532" y1="376" x2="954" y2="376" stroke="#313244" stroke-width="1"/>
+  <text x="532" y="400" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Launcher pins each Claude session ID and tracks its pane</text>
+  <text x="532" y="422" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#cdd6f4">• Sessions resume automatically after a machine reboot</text>
+  <text x="532" y="444" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">• Pair with lossless archive restore for older sessions</text>
+</svg>
