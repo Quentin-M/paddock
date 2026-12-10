@@ -330,7 +330,8 @@ func TestGrantsProtectNativeHomes(t *testing.T) {
 	g := Grants(ctx)
 	for _, p := range []string{
 		filepath.Join(ctx.Sys.Home, ".claude.json"), filepath.Join(ctx.Sys.Home, ".claude", "settings.json"),
-		filepath.Join(ctx.Sys.Home, ".omp", "agent", "config.yml"), ompNatives(ctx.State)} {
+		filepath.Join(ctx.Sys.Home, ".omp", "agent", "config.yml"), filepath.Join(ctx.Sys.Home, ".omp", "agent", "paddock"),
+		ompNatives(ctx.State)} {
 		if !slices.Contains(g.Protect, p) {
 			t.Errorf("%s not protected: %v", p, g.Protect)
 		}
@@ -431,19 +432,94 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 		seen[v] = id
 	}
 
-	route, _ := os.ReadFile(filepath.Join(d, ompRouteExt))
+	routeCfg, err := os.ReadFile(filepath.Join(d, ompRouteJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
 	wantRoute := `{"intervention":"route/1","agents":["task"],"classifier":"@router","floor":0.7,"timeout_ms":4000,` +
 		`"order":["routine","standard"],"tiers":{"routine":["gw/small"],"standard":["gw/big"]},` +
-		`"fixed":{"reviewer":["gw/big","gw/small"]},"version":"` + versions["route/1"] + `"}`
-	if !strings.Contains(string(route), wantRoute) || strings.Contains(string(route), "__") {
-		t.Errorf("route extension = %q, want %s", route, wantRoute)
+		`"fixed":{"reviewer":["gw/big","gw/small"]},"version":"` + versions["route/1"] + `","paddock":`
+	if !strings.Contains(string(routeCfg), wantRoute) {
+		t.Errorf("route.json = %q, want prefix %s", routeCfg, wantRoute)
 	}
-	guard, _ := os.ReadFile(filepath.Join(d, ompGuardExt))
+	guardCfg, err := os.ReadFile(filepath.Join(d, ompGuardJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
 	wantGuard := `{"block":{"intervention":"guard.block/1","version":"` + versions["guard.block/1"] + `","enabled":true},` +
 		`"reduce":{"intervention":"guard.reduce/1","version":"` + versions["guard.reduce/1"] + `","enabled":true},` +
 		`"brief":{"intervention":"guard.brief/1","version":"` + versions["guard.brief/1"] + `","agents":["sonic"]}}`
-	if !strings.Contains(string(guard), wantGuard) || strings.Contains(string(guard), "__") {
-		t.Errorf("guard extension = %q, want %s", guard, wantGuard)
+	if strings.TrimSpace(string(guardCfg)) != wantGuard {
+		t.Errorf("guard.json = %q, want %s", guardCfg, wantGuard)
+	}
+	for _, rel := range []string{ompReloadFile, ompGuardExt, ompGuardImpl, ompRouteExt, ompRouteImpl} {
+		b, err := os.ReadFile(filepath.Join(d, rel))
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		if strings.Contains(string(b), "__GUARD__") || strings.Contains(string(b), "__ROUTING__") || strings.Contains(string(b), "__PADDOCK__") {
+			t.Errorf("%s has unreplaced placeholder", rel)
+		}
+	}
+}
+
+func TestExtVersionChangesWhenOnlyImplSourceChanges(t *testing.T) {
+	r := config.Routing{Intervention: "route/1", Agents: []string{"task"}, Order: []string{"routine"}, Tiers: map[string][]string{"routine": {"gw/small"}}}
+	if RouteVersion(r) != extVersion(r, ompRouteTS) {
+		t.Fatalf("RouteVersion = %q, want extVersion(r, ompRouteTS) = %q", RouteVersion(r), extVersion(r, ompRouteTS))
+	}
+	if extVersion(r, ompRouteTS) == extVersion(r, ompRouteTS+"\n// tweak\n") {
+		t.Fatal("route version stayed identical after impl source changed")
+	}
+	g1 := ompGuardConfigFor(ompGuardTS)
+	g2 := ompGuardConfigFor(ompGuardTS + "\n// tweak\n")
+	if g1.Block.Version == g2.Block.Version || g1.Reduce.Version == g2.Reduce.Version || g1.Brief.Version == g2.Brief.Version {
+		t.Fatalf("guard versions did not change when only impl source changed: %+v vs %+v", g1, g2)
+	}
+}
+
+func TestOmpHotReloadLoadersAreByteStableAcrossSyncs(t *testing.T) {
+	m1 := gateway()
+	m1.Raw["routing"] = map[string]any{"agents": []any{"task"}, "classifier": "@router", "floor": 0.7,
+		"tiers": map[string]any{"routine": []any{"small"}}}
+	ctx := fixture(t, m1)
+	d := (omp{}).Home(ctx)
+	if err := (omp{}).Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	guardLoader1, err := os.ReadFile(filepath.Join(d, ompGuardExt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeLoader1, err := os.ReadFile(filepath.Join(d, ompRouteExt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeCfg1, err := os.ReadFile(filepath.Join(d, ompRouteJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync again with a different routing config.
+	m2 := gateway()
+	m2.Raw["routing"] = map[string]any{"agents": []any{"task"}, "classifier": "@router", "floor": 0.85,
+		"tiers": map[string]any{"routine": []any{"small"}, "standard": []any{"big"}}}
+	ctx.Models = m2
+	if err := (omp{}).Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	guardLoader2, _ := os.ReadFile(filepath.Join(d, ompGuardExt))
+	routeLoader2, _ := os.ReadFile(filepath.Join(d, ompRouteExt))
+	routeCfg2, _ := os.ReadFile(filepath.Join(d, ompRouteJSON))
+
+	if string(guardLoader1) != string(guardLoader2) {
+		t.Error("guard loader bytes changed across syncs")
+	}
+	if string(routeLoader1) != string(routeLoader2) {
+		t.Error("route loader bytes changed across syncs")
+	}
+	if string(routeCfg1) == string(routeCfg2) {
+		t.Error("route.json did not update when routing config changed")
 	}
 }
 

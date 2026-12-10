@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as routeMod from "./paddock-route.ts";
+import { createRouteShared, createRouteState } from "./paddock-reload.ts";
 
 const ROUTING = {
   intervention: "route/1",
@@ -21,7 +23,9 @@ const ROUTING = {
 };
 
 let dir: string;
-let mod: any;
+const mod = routeMod;
+let shared: any;
+let activeConfig: any;
 let handlers: Record<string, (...a: any[]) => any>;
 let command: (args: string, ctx: any) => Promise<void>;
 let entries: { type: string; data: any }[];
@@ -41,17 +45,9 @@ function fakePaddock(model: (tier: string) => string = tier => (tier.startsWith(
   return bin;
 }
 
-async function load(bin = fakePaddock(), overrides: any = {}) {
-  const src = readFileSync(join(import.meta.dir, "paddock-route.ts"), "utf8")
-    .replace("__PADDOCK__", JSON.stringify(bin))
-    .replace("__ROUTING__", JSON.stringify({ ...ROUTING, ...overrides }));
-  const file = join(dir, `ext${n++}.ts`);
-  writeFileSync(file, src);
-  mod = await import(file);
-  mod.shared.records.length = 0;
-  mod.shared.tasks.clear();
-  mod.shared.named.length = 0;
-  mod.shared.settled.clear();
+function load(bin = fakePaddock(), overrides: any = {}) {
+  shared = createRouteShared();
+  activeConfig = { ...ROUTING, paddock: bin, ...overrides };
   mod.deps.complete = async (_model: any, context: any) => {
     completions.push(context);
     const sent = JSON.parse(context.messages[0].content.replace(/^<assignments>|<\/assignments>$/g, ""));
@@ -61,14 +57,16 @@ async function load(bin = fakePaddock(), overrides: any = {}) {
 }
 
 function mount() {
-  const bound: Record<string, (...a: any[]) => any> = {};
-  mod.default({
-    on: (name: string, fn: any) => (bound[name] = fn),
-    registerCommand: (_: string, spec: any) => (command = spec.handler),
-    appendEntry: (type: string, data: any) => entries.push({ type, data }),
-    sendMessage: (message: any, options: any) => sent.push({ message, options }),
-  });
-  return bound;
+  const instance = mod.create(
+    {
+      appendEntry: (type: string, data: any) => entries.push({ type, data }),
+      sendMessage: (message: any, options: any) => sent.push({ message, options }),
+    },
+    activeConfig,
+    createRouteState(shared),
+  );
+  command = instance.commands.route;
+  return instance.hooks;
 }
 
 function ctxOf(kind = "main", id = "", branch: any[] = []) {

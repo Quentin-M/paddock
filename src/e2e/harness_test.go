@@ -1122,21 +1122,19 @@ func TestOmpCostProgramRendering(t *testing.T) {
 	roles := get(cfg, "modelRoles").(map[string]any)
 	eq(t, roles["router"], "agentgateway/gemini-4-hydrogen", "router role")
 	eq(t, roles["task"], "agentgateway/gemini-4-neon", "task role")
-	for _, ext := range []string{"guard", "route", "handoff"} {
-		src := read(t, f.omp("extensions/paddock-"+ext+".ts"))
+	for _, rel := range []string{
+		"extensions/paddock-guard.ts", "extensions/paddock-route.ts", "extensions/paddock-handoff.ts",
+		"paddock/paddock-reload.ts", "paddock/guard.impl.ts", "paddock/route.impl.ts",
+	} {
+		src := read(t, f.omp(rel))
 		if strings.Contains(src, "__GUARD__") || strings.Contains(src, "__ROUTING__") || strings.Contains(src, "__SUB_WARN_AT__") || strings.Contains(src, "__PADDOCK__") {
-			t.Errorf("paddock-%s.ts has an unreplaced placeholder", ext)
+			t.Errorf("%s has an unreplaced placeholder", rel)
 		}
 	}
-	for ext, ph := range map[string]string{"guard": "const CONFIG = ", "route": "const CONFIG = "} {
-		src := read(t, f.omp("extensions/paddock-"+ext+".ts"))
-		i := strings.Index(src, ph)
-		if i < 0 {
-			continue
-		}
+	for _, rel := range []string{"paddock/guard.json", "paddock/route.json"} {
 		var v map[string]any
-		if err := json.NewDecoder(strings.NewReader(src[i+len(ph):])).Decode(&v); err != nil {
-			t.Errorf("paddock-%s.ts config is not JSON: %v", ext, err)
+		if err := json.Unmarshal([]byte(read(t, f.omp(rel))), &v); err != nil {
+			t.Errorf("%s is not JSON: %v", rel, err)
 		}
 	}
 	var cost struct {

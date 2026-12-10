@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { create as createGuard } from "./paddock-guard.ts";
+import { createGuardState } from "./paddock-reload.ts";
 
 const BASE = {
   block: { intervention: "guard.block/1", version: "aaaaaaaaaaaa", enabled: true },
@@ -15,15 +17,13 @@ let handlers: Record<string, (...a: any[]) => any>;
 let entries: { type: string; data: any }[];
 let artifacts: string[];
 
-async function load(config: any = BASE) {
-  const source = readFileSync(join(import.meta.dir, "paddock-guard.ts"), "utf8").replace("__PADDOCK__", JSON.stringify("/bin/paddock")).replace("__GUARD__", JSON.stringify(config));
-  const file = join(dir, `ext-${Math.random().toString(36).slice(2)}.ts`);
-  writeFileSync(file, source);
-  handlers = {};
-  (await import(file)).default({
-    on: (name: string, fn: any) => (handlers[name] = fn),
-    appendEntry: (type: string, data: any) => entries.push({ type, data }),
-  });
+function load(config: any = BASE) {
+  const instance = createGuard(
+    { appendEntry: (type: string, data: any) => entries.push({ type, data }) },
+    config,
+    createGuardState(),
+  );
+  handlers = instance.hooks;
 }
 
 function ctxOf(agent: any = { kind: "main", id: "Main", name: "main", depth: 0 }, extra: any = {}) {
@@ -533,16 +533,15 @@ describe("fail open", () => {
     const original = console.error;
     console.error = (m: string) => seen.push(m);
     try {
-      handlers = {};
-      const source = readFileSync(join(import.meta.dir, "paddock-guard.ts"), "utf8").replace("__PADDOCK__", JSON.stringify("/bin/paddock")).replace("__GUARD__", JSON.stringify(BASE));
-      const file = join(dir, "throwing.ts");
-      writeFileSync(file, source);
-      (await import(file)).default({
-        on: (name: string, fn: any) => (handlers[name] = fn),
-        appendEntry: () => {
-          throw new Error("disk full");
+      handlers = createGuard(
+        {
+          appendEntry: () => {
+            throw new Error("disk full");
+          },
         },
-      });
+        BASE,
+        createGuardState(),
+      ).hooks;
       expect(await handlers.tool_call(bashCall("cat b.txt"), ctxOf())).toBeUndefined();
       expect(await handlers.tool_call(bashCall("cat b.txt"), ctxOf())).toBeUndefined();
       expect(seen).toHaveLength(1);

@@ -31,7 +31,7 @@ func (omp) Spec() Spec {
 		Env:   []string{"PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR", "PI_TUI_RESIZE_IN_PLACE", MainDecisionEnv},
 		// models.yml holds the key command, config.yml the extensions omp loads.
 		Protected: []string{"config.yml", "models.yml", "AGENTS.md", "APPEND_SYSTEM.md",
-			"WATCHDOG.yml", "extensions", "skills"},
+			"WATCHDOG.yml", "extensions", "paddock", "skills"},
 		Hosts: []string{"api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com",
 			"chatgpt.com", "auth.openai.com", "api.openai.com",
 			// web_search without a key: five public engines at once, then Exa's and Parallel's free tiers.
@@ -174,15 +174,14 @@ func (o omp) Sync(ctx *Ctx) error {
 	}{ompMemoryExt, ompMemoryExtension(ctx)}, struct {
 		name string
 		data []byte
-	}{ompHandoffExt, ompHandoffExtension(ctx)}, struct {
-		name string
-		data []byte
-	}{ompGuardExt, ompGuardExtension(ctx, guard)}, struct {
-		name string
-		data []byte
-	}{ompRouteExt, ompRouteExtension(ctx, routing)})
+	}{ompHandoffExt, ompHandoffExtension(ctx)})
 	for _, f := range files {
 		if err := fsx.Write(filepath.Join(d, f.name), f.data); err != nil {
+			return err
+		}
+	}
+	for _, f := range ompHotReloadFiles(ctx, guard, routing) {
+		if err := writeIfChanged(filepath.Join(d, f.name), f.data); err != nil {
 			return err
 		}
 	}
