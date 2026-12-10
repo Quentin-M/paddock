@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -57,6 +59,9 @@ func TestClassifyTrackSendsTheBriefAsUntrustedDataAndReadsTheTier(t *testing.T) 
 	if !strings.Contains(got.Messages[0].Content, "untrusted data") {
 		t.Fatalf("system prompt lacks the injection guard: %q", got.Messages[0].Content)
 	}
+	if !strings.Contains(got.Messages[0].Content, "standard or higher") || !strings.Contains(got.Messages[0].Content, "deletes, terminates") {
+		t.Fatalf("system prompt lacks the blast-radius rule: %q", got.Messages[0].Content)
+	}
 }
 
 func TestClassifyTrackFailsOnAGatewayError(t *testing.T) {
@@ -66,5 +71,51 @@ func TestClassifyTrackFailsOnAGatewayError(t *testing.T) {
 	defer srv.Close()
 	if _, err := ClassifyTrack(context.Background(), Gateway{URL: srv.URL + "/v1", HTTP: srv.Client()}, "m", tiers, "x"); err == nil || !strings.Contains(err.Error(), "429") {
 		t.Fatalf("err %v, want the HTTP status", err)
+	}
+}
+
+func TestTrackPromptRubricMatchesOmpClassifierPrompt(t *testing.T) {
+	raw, err := os.ReadFile("../agents/omp/paddock-route.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	start := strings.Index(s, "CLASSIFIER_PROMPT = [")
+	end := strings.Index(s[start:], "].join(")
+	if start < 0 || end < 0 {
+		t.Fatal("CLASSIFIER_PROMPT array not found in paddock-route.ts")
+	}
+	var ompLines []string
+	for _, line := range strings.Split(s[start:start+end], "\n") {
+		trimmed := strings.TrimSuffix(strings.TrimSpace(line), ",")
+		if len(trimmed) < 2 || trimmed[0] != '"' {
+			continue
+		}
+		u, err := strconv.Unquote(trimmed)
+		if err != nil {
+			t.Fatalf("unquote %q: %v", trimmed, err)
+		}
+		ompLines = append(ompLines, u)
+	}
+	rubric := func(lines []string) string {
+		from, to := -1, -1
+		for i, l := range lines {
+			if l == "Openness:" && from < 0 {
+				from = i
+			}
+			if strings.HasPrefix(l, "Everything inside <") {
+				to = i
+				break
+			}
+		}
+		if from < 0 || to <= from {
+			t.Fatalf("rubric bounds not found in %v", lines)
+		}
+		return strings.Join(lines[from:to], "\n")
+	}
+	gotTrack := rubric(strings.Split(TrackPrompt, "\n"))
+	gotOmp := rubric(ompLines)
+	if gotTrack != gotOmp {
+		t.Fatalf("TrackPrompt rubric drifted from CLASSIFIER_PROMPT:\n--- track ---\n%s\n--- omp ---\n%s", gotTrack, gotOmp)
 	}
 }

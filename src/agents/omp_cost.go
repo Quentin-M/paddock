@@ -82,17 +82,6 @@ func costVersion(c any) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-type guardDigest struct {
-	Intervention string   `json:"intervention"`
-	Version      string   `json:"version"`
-	Role         string   `json:"role"`
-	Share        float64  `json:"share"`
-	MinBytes     int      `json:"min_bytes"`
-	MainOnly     bool     `json:"main_only"`
-	TimeoutMS    int      `json:"timeout_ms"`
-	Tools        []string `json:"tools"`
-}
-
 type guardSwitch struct {
 	Intervention string `json:"intervention"`
 	Version      string `json:"version"`
@@ -109,40 +98,19 @@ type guardBrief struct {
 type GuardConfig struct {
 	Block  guardSwitch `json:"block"`
 	Reduce guardSwitch `json:"reduce"`
-	Digest guardDigest `json:"digest"`
 	Brief  guardBrief  `json:"brief"`
 }
 
-func ompGuardConfig(cfg map[string]any) GuardConfig {
-	minBytes := 8192
-	if v, ok := dig(cfg, "tools", "artifactSpillThreshold"); ok {
-		if kb, ok := number(v); ok {
-			minBytes = int(kb * 1024)
-		}
-	}
+func ompGuardConfig() GuardConfig {
 	g := GuardConfig{
 		Block:  guardSwitch{Intervention: "guard.block/1", Enabled: true},
 		Reduce: guardSwitch{Intervention: "guard.reduce/1", Enabled: true},
-		Digest: guardDigest{Intervention: "guard.digest/1", Role: "@digest", Share: 0.5, MinBytes: minBytes, MainOnly: true, TimeoutMS: 8000, Tools: []string{"bash"}},
 		Brief:  guardBrief{Intervention: "guard.brief/1", Agents: []string{"sonic"}},
 	}
 	g.Block.Version = costVersion(g.Block)
 	g.Reduce.Version = costVersion(g.Reduce)
-	g.Digest.Version = costVersion(g.Digest)
 	g.Brief.Version = costVersion(g.Brief)
 	return g
-}
-
-func number(v any) (float64, bool) {
-	switch n := v.(type) {
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case float64:
-		return n, true
-	}
-	return 0, false
 }
 
 //go:embed omp/paddock-guard.ts
@@ -167,9 +135,12 @@ type routeConfig struct {
 	Version string `json:"version"`
 }
 
+// RouteVersion hashes a routing config for route/1 and swarm/1 decisions and config.json.
+func RouteVersion(r config.Routing) string { return costVersion(r) }
+
 func ompRouteExtension(ctx *Ctx, r config.Routing) []byte {
 	self, _ := json.Marshal(ctx.Self())
-	cfg, _ := json.Marshal(routeConfig{r, costVersion(r)})
+	cfg, _ := json.Marshal(routeConfig{r, RouteVersion(r)})
 	return []byte(strings.NewReplacer("__PADDOCK__", string(self), "__ROUTING__", string(cfg)).Replace(ompRouteTS))
 }
 
@@ -202,10 +173,11 @@ func ompCostConfig(ctx *Ctx, cfg map[string]any, g GuardConfig, r config.Routing
 	}
 	add("guard.block", g.Block.Version, map[string]any{"enabled": g.Block.Enabled, "bashInterceptor.enabled": pick(ompOwned[4])["bashInterceptor.enabled"]})
 	add("guard.reduce", g.Reduce.Version, g.Reduce)
-	add("guard.digest", g.Digest.Version, g.Digest)
 	add("guard.brief", g.Brief.Version, g.Brief)
 	if routed {
-		add("route", costVersion(r), r)
+		v := RouteVersion(r)
+		add("route", v, r)
+		out = append(out, costIntervention{ID: "swarm/1", Kind: "route", Version: v, Config: r})
 	}
 	if c := pick(ompOwned[7]); len(c) > 0 {
 		addMap("compaction.subagent", c)

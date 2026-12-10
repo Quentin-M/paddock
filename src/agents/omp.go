@@ -145,7 +145,7 @@ func (o omp) Sync(ctx *Ctx) error {
 	cfg := fsx.Merge(fsx.Merge(base, have), fsx.OMap("skills", fsx.OMap("enableAgentsUser", false),
 		"memory", fsx.OMap("backend", "off"), "sharpshooter", fsx.OMap("enabled", false)))
 	forceOwned(cfg, base)
-	guard := ompGuardConfig(cfg)
+	guard := ompGuardConfig()
 	routing, routed := ctx.Models.Routing("omp")
 	if !routed {
 		routing = config.Routing{Intervention: "route/1", Agents: []string{}, Order: []string{}, Tiers: map[string][]string{}}

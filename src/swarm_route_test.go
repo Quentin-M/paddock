@@ -95,8 +95,9 @@ func TestSwarmSpawnRoutesByTheClassifiedTier(t *testing.T) {
 	if len(j) != 1 {
 		t.Fatalf("journal %v", j)
 	}
+	routing, _ := ctx.Models.Routing("omp")
 	action := j[0]["action"].(map[string]any)
-	if j[0]["id"] != req.Decision || j[0]["intervention"] != swarm.Intervention || action["tier"] != "standard" || action["model"] != req.Model || action["policy"] != "uniform" {
+	if j[0]["id"] != req.Decision || j[0]["intervention"] != swarm.Intervention || j[0]["version"] != agents.RouteVersion(routing) || action["tier"] != "standard" || action["model"] != req.Model || action["policy"] != "uniform" {
 		t.Fatalf("decision %v does not match the pick %+v", j[0], req)
 	}
 }

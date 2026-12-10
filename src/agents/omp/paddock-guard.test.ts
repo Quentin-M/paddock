@@ -1,15 +1,11 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-let completion: (...a: any[]) => Promise<any>;
-mock.module("@oh-my-pi/pi-ai", () => ({ completeSimple: (...a: any[]) => completion(...a) }));
-
 const BASE = {
   block: { intervention: "guard.block/1", version: "aaaaaaaaaaaa", enabled: true },
   reduce: { intervention: "guard.reduce/1", version: "bbbbbbbbbbbb", enabled: true },
-  digest: { intervention: "guard.digest/1", version: "cccccccccccc", role: "@digest", share: 0.5, min_bytes: 8192, main_only: true, timeout_ms: 200, tools: ["bash"] },
   brief: { intervention: "guard.brief/1", version: "dddddddddddd", agents: ["sonic"] },
 };
 
@@ -34,8 +30,6 @@ function ctxOf(agent: any = { kind: "main", id: "Main", name: "main", depth: 0 }
   return {
     cwd,
     agent,
-    models: { resolve: () => ({ id: "digest-model" }) },
-    modelRegistry: { resolver: () => "key" },
     sessionManager: {
       getSessionId: () => "sess",
       saveArtifact: async (text: string) => String(artifacts.push(text) - 1),
@@ -65,7 +59,6 @@ beforeEach(async () => {
   writeFileSync(join(cwd, "b.txt"), "b\n");
   entries = [];
   artifacts = [];
-  completion = async () => ({ stopReason: "stop", content: [{ type: "text", text: "digest text" }] });
   await load();
 });
 
@@ -425,226 +418,25 @@ describe("test output reducer", () => {
     await handlers.tool_call({ toolName: "read", toolCallId: "c9", input: { path: "local://0.log:raw" } }, ctxOf());
     expect(outcomes()).toEqual([{ v: 1, decision: id, kind: "guard.reduce", signals: { refetch: true, turns_after: 2 } }]);
   });
-});
-
-describe("digest A/B", () => {
-  const big = "line of output\n".repeat(900);
-  const cfgFor = (share: number) => ({ ...BASE, digest: { ...BASE.digest, share } });
-  const fraction = (id: string) => new Bun.CryptoHasher("sha256").update(id).digest().readUInt32BE(0) / 2 ** 32;
-
-  test("the variant is a pure function of the call id and share", async () => {
-    const ids = Array.from({ length: 40 }, (_, i) => `call-${i}`);
-    const run = async () => {
-      entries = [];
-      for (const id of ids) await handlers.tool_result(resultOf("bash", id, big, { command: "ls", i: "list files" }), ctxOf());
-      return decisions("guard.digest").map((d) => [d.links.tool_call_id, d.variant]);
-    };
-    const first = await run();
-    expect(first).toEqual(ids.map((id) => [id, fraction(id) < 0.5 ? "digest" : "cap"]));
-    expect(await run()).toEqual(first);
-    expect(new Set(first.map((x) => x[1]))).toEqual(new Set(["digest", "cap"]));
-  });
-
-  test("digest variant replaces the content with the digest and a pointer", async () => {
-    await load(cfgFor(1));
-    let sent: any;
-    completion = async (_model, req) => {
-      sent = req;
-      return { stopReason: "stop", content: [{ type: "text", text: "3 files: a, b, c" }] };
-    };
-    const r = await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls -la", i: "find the config files" }), ctxOf());
-    expect(r).toEqual({ content: text(`3 files: a, b, c\n[paddock digest of ${Buffer.byteLength(big)} bytes. Full output: local://0.log:raw]`) });
-    expect(sent.messages[0].content).toContain("Intent: find the config files");
-    expect(sent.messages[0].content).toContain("line of output");
-    expect(artifacts).toEqual([big]);
-    expect(decisions("guard.digest")).toEqual([
-      {
-        v: 1,
-        id: expect.stringMatching(/^[0-9a-f]{16}$/),
-        kind: "guard.digest",
-        intervention: "guard.digest/1",
-        version: "cccccccccccc",
-        variant: "digest",
-        agent: { kind: "main", id: "Main", name: "main" },
-        input: { tool: "bash", call: "ls -la", intent: "find the config files", bytes: Buffer.byteLength(big) },
-        action: { digest: true, bytes_in: Buffer.byteLength(big), digest_bytes: 16, log: "local://0.log" },
-        links: { tool_call_id: "c1" },
-      },
-    ]);
-  });
-
-  test("the digest is capped at 1 KB", async () => {
-    await load(cfgFor(1));
-    completion = async () => ({ stopReason: "stop", content: [{ type: "text", text: "x".repeat(5000) }] });
-    const r = await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls" }), ctxOf());
-    expect(decisions("guard.digest")[0].action.digest_bytes).toBe(1024);
-    expect(r.content[0].text.startsWith("x".repeat(1024) + "\n[paddock digest")).toBe(true);
-  });
-
-  test("cap variant leaves the content alone and logs the arm", async () => {
-    await load(cfgFor(0));
-    expect(await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls" }), ctxOf())).toBeUndefined();
-    expect(decisions("guard.digest")[0]).toMatchObject({ variant: "cap", action: { digest: false, log: "local://0.log" } });
-  });
-
-  test("ranged reads and greps are never digested", async () => {
-    await load(cfgFor(1));
-    completion = async () => ({ stopReason: "stop", content: [{ type: "text", text: "summary" }] });
-    expect(await handlers.tool_result(resultOf("read", "r1", big, { path: "a.yaml:1-165,252-360" }), ctxOf())).toBeUndefined();
-    expect(await handlers.tool_result(resultOf("grep", "g1", big, { pattern: "x" }), ctxOf())).toBeUndefined();
-    expect(decisions("guard.digest")).toEqual([]);
-  });
-
-  test("a digest timeout falls back to the cap", async () => {
-    await load(cfgFor(1));
-    completion = () => new Promise(() => {});
-    const started = Date.now();
-    expect(await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls" }), ctxOf())).toBeUndefined();
-    expect(Date.now() - started).toBeLessThan(2000);
-    expect(decisions("guard.digest")[0].action).toMatchObject({ digest: false, fallback: "cap", reason: "digest timed out after 200ms" });
-  });
-
-  test("a model error falls back to the cap", async () => {
-    await load(cfgFor(1));
-    completion = async () => ({ stopReason: "error", content: [] });
-    expect(await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls" }), ctxOf())).toBeUndefined();
-    expect(decisions("guard.digest")[0].action.fallback).toBe("cap");
-  });
-
-  test("small results, subagents and other tools are skipped", async () => {
-    await load(cfgFor(1));
-    expect(await handlers.tool_result(resultOf("bash", "c1", "short"), ctxOf())).toBeUndefined();
-    expect(await handlers.tool_result(resultOf("bash", "c2", big, { command: "ls" }), ctxOf({ kind: "sub", id: "0-X", name: "task", depth: 1 }))).toBeUndefined();
-    expect(await handlers.tool_result(resultOf("edit", "c3", big), ctxOf())).toBeUndefined();
-    expect(decisions()).toEqual([]);
-  });
-
-  test("omp's own spill pointer is reused instead of saving again", async () => {
-    await load(cfgFor(1));
-    writeFileSync(join(dir, "7.log"), "RAW FULL OUTPUT\n" + big);
-    let sent: any;
-    completion = async (_m, req) => ((sent = req), { stopReason: "stop", content: [{ type: "text", text: "d" }] });
-    const body = big + "[raw output: local://7.log:raw]";
-    const r = await handlers.tool_result(resultOf("bash", "c1", body, { command: "ls" }), ctxOf());
-    expect(artifacts).toEqual([]);
-    expect(r.content[0].text).toContain("Full output: local://7.log:raw]");
-    expect(sent.messages[0].content).toContain("RAW FULL OUTPUT");
-  });
-
-  describe("omp-truncated results", () => {
-    const rawLines = Array.from({ length: 1963 }, (_, i) => String(i + 1));
-    const raw = rawLines.join("\n") + "\n";
-    const inline = [
-      ...rawLines.slice(0, 500),
-      "",
-      "[Showing lines 1-500 and 1464-1963 of 1963; 963 middle lines (4.2KB) elided. Read local://2.log for full output]",
-      ...rawLines.slice(1463),
-      "[raw output: local://1.log:raw]",
-    ].join("\n");
-
-    test("eligibility uses the original size, not the capped inline text", async () => {
-      await load(cfgFor(1));
-      writeFileSync(join(dir, "1.log"), raw);
-      expect(Buffer.byteLength(inline)).toBeLessThan(8192);
-      expect(Buffer.byteLength(raw)).toBeGreaterThan(8192);
-      let sent: any;
-      completion = async (_m, req) => ((sent = req), { stopReason: "stop", content: [{ type: "text", text: "lines 1-1963" }] });
-      const r = await handlers.tool_result(resultOf("bash", "c1", inline, { command: "seq 1 1963", i: "count the lines" }), ctxOf());
-      expect(r).toEqual({ content: text(`lines 1-1963\n[paddock digest of ${Buffer.byteLength(raw)} bytes. Full output: local://1.log:raw]`) });
-      expect(sent.messages[0].content).toContain("\n1000\n");
-      expect(artifacts).toEqual([]);
-      expect(decisions("guard.digest")[0]).toMatchObject({
-        variant: "digest",
-        input: { tool: "bash", call: "seq 1 1963", intent: "count the lines", bytes: Buffer.byteLength(raw) },
-        action: { digest: true, bytes_in: Buffer.byteLength(raw), digest_bytes: 12, log: "local://1.log" },
-      });
-    });
-
-    test("with two pointers the raw footer wins over the spill of the capped text", async () => {
-      await load(cfgFor(1));
-      const capped = inline.slice(0, inline.indexOf("\n[raw output"));
-      writeFileSync(join(dir, "1.log"), raw);
-      writeFileSync(join(dir, "2.log"), `${rawLines.slice(0, 500).join("\n")}\n[…10196B elided…]\n${rawLines.slice(1463).join("\n")}\n`);
-      const event = {
-        ...resultOf("bash", "c1", inline, { command: "seq 1 1963" }),
-        details: { meta: { truncation: { direction: "middle", truncatedBy: "middle", totalBytes: Buffer.byteLength(capped), artifactId: "2" } } },
-      };
-      let sent: any;
-      completion = async (_m, req) => ((sent = req), { stopReason: "stop", content: [{ type: "text", text: "d" }] });
-      const r = await handlers.tool_result(event, ctxOf());
-      expect(sent.messages[0].content).toContain("\n1000\n");
-      expect(sent.messages[0].content).not.toContain("elided…");
-      expect(decisions("guard.digest")[0]).toMatchObject({
-        input: { bytes: Buffer.byteLength(raw) },
-        action: { digest: true, bytes_in: Buffer.byteLength(raw), log: "local://1.log" },
-      });
-      expect(r.content[0].text).toContain("Full output: local://1.log:raw]");
-    });
-
-    test("the size comes from the result details when omp exposes it", async () => {
-      await load(cfgFor(1));
-      writeFileSync(join(dir, "2.log"), raw);
-      const event = {
-        ...resultOf("bash", "c1", inline.replace("local://1.log:raw", "local://2.log:raw"), { command: "seq 1 1963" }),
-        details: { meta: { truncation: { direction: "middle", truncatedBy: "middle", totalBytes: 99999, totalLines: 1963, artifactId: "2" } } },
-      };
-      await handlers.tool_result(event, ctxOf());
-      expect(decisions("guard.digest")[0].input.bytes).toBe(99999);
-      expect(decisions("guard.digest")[0].action.log).toBe("local://2.log");
-    });
-
-    test("the cap arm leaves omp's result unchanged and logs the original size", async () => {
-      await load(cfgFor(0));
-      writeFileSync(join(dir, "1.log"), raw);
-      expect(await handlers.tool_result(resultOf("bash", "c1", inline, { command: "seq 1 1963" }), ctxOf())).toBeUndefined();
-      expect(decisions("guard.digest")[0]).toMatchObject({
-        variant: "cap",
-        input: { bytes: Buffer.byteLength(raw) },
-        action: { digest: false, log: "local://1.log" },
-      });
-    });
-
-    test("a capped result whose original is below min_bytes is skipped", async () => {
-      await load(cfgFor(1));
-      writeFileSync(join(dir, "1.log"), "short\n");
-      const body = "short\n[raw output: local://1.log:raw]";
-      expect(await handlers.tool_result(resultOf("bash", "c1", body, { command: "echo" }), ctxOf())).toBeUndefined();
-      expect(decisions()).toEqual([]);
-    });
-
-    test("the reducer finds failures that omp elided from the middle", async () => {
-      const passing = Array.from({ length: 900 }, (_, i) => `ok  \tgithub.com/acme/app/pkg${i}\t0.1s`);
-      const full = [...passing, "--- FAIL: TestHidden (0.01s)", "    hidden_test.go:9: got 1, want 2", "FAIL\tgithub.com/acme/app/hidden\t0.2s", ...passing, "FAIL"].join("\n");
-      writeFileSync(join(dir, "1.log"), full);
-      const capped = [...passing.slice(0, 60), "[Showing lines 1-60 and 1800-1860 of 1860; 1740 middle lines (60KB) elided. Read local://1.log for full output]", ...passing.slice(-60), "FAIL", "[raw output: local://1.log:raw]"].join("\n");
-      const r = await handlers.tool_result(resultOf("bash", "c1", capped, { command: "go test ./..." }), ctxOf());
-      expect(r.content[0].text).toContain("--- FAIL: TestHidden (0.01s)");
-      expect(r.content[0].text).toContain("    hidden_test.go:9: got 1, want 2");
-      expect(r.content[0].text).toContain("Full log: local://1.log:raw]");
-      expect(decisions("guard.reduce")[0].action.bytes_in).toBe(Buffer.byteLength(full));
-    });
-  });
-
-  test("refetch within 10 turns reports turns_after; the refetched read is not digested again", async () => {
-    await load(cfgFor(1));
-    await handlers.turn_start({}, ctxOf());
-    await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls" }), ctxOf());
-    const id = decisions("guard.digest")[0].id;
-    await handlers.turn_start({}, ctxOf());
-    await handlers.turn_start({}, ctxOf());
-    await handlers.tool_call({ toolName: "grep", toolCallId: "g1", input: { pattern: "x", path: "local://0.log" } }, ctxOf());
-    expect(outcomes()).toEqual([{ v: 1, decision: id, kind: "guard.digest", signals: { refetch: true, turns_after: 2 } }]);
-    expect(await handlers.tool_result(resultOf("grep", "g1", big, { pattern: "x", path: "local://0.log" }), ctxOf())).toBeUndefined();
-    expect(decisions("guard.digest")).toHaveLength(1);
-  });
 
   test("no refetch after 10 turns settles as refetch false, and a late read is not counted", async () => {
-    await load(cfgFor(0));
-    await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls" }), ctxOf());
-    const id = decisions("guard.digest")[0].id;
+    await reduce("go test ./...", GO_PASS + "\n" + GO_FAIL);
+    const id = decisions("guard.reduce")[0].id;
     for (let i = 0; i < 11; i++) await handlers.turn_start({}, ctxOf());
     await handlers.tool_call({ toolName: "read", toolCallId: "r1", input: { path: "local://0.log" } }, ctxOf());
-    expect(outcomes()).toEqual([{ v: 1, decision: id, kind: "guard.digest", signals: { refetch: false } }]);
+    expect(outcomes()).toEqual([{ v: 1, decision: id, kind: "guard.reduce", signals: { refetch: false } }]);
+  });
+
+  test("the reducer finds failures that omp elided from the middle", async () => {
+    const passing = Array.from({ length: 900 }, (_, i) => `ok  \tgithub.com/acme/app/pkg${i}\t0.1s`);
+    const full = [...passing, "--- FAIL: TestHidden (0.01s)", "    hidden_test.go:9: got 1, want 2", "FAIL\tgithub.com/acme/app/hidden\t0.2s", ...passing, "FAIL"].join("\n");
+    writeFileSync(join(dir, "1.log"), full);
+    const capped = [...passing.slice(0, 60), "[Showing lines 1-60 and 1800-1860 of 1860; 1740 middle lines (60KB) elided. Read local://1.log for full output]", ...passing.slice(-60), "FAIL", "[raw output: local://1.log:raw]"].join("\n");
+    const r = await handlers.tool_result(resultOf("bash", "c1", capped, { command: "go test ./..." }), ctxOf());
+    expect(r.content[0].text).toContain("--- FAIL: TestHidden (0.01s)");
+    expect(r.content[0].text).toContain("    hidden_test.go:9: got 1, want 2");
+    expect(r.content[0].text).toContain("Full log: local://1.log:raw]");
+    expect(decisions("guard.reduce")[0].action.bytes_in).toBe(Buffer.byteLength(full));
   });
 });
 

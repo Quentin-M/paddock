@@ -1,10 +1,10 @@
 // Written by paddock at every launch; edits are lost.
 // Guard: cost rules that run in code. Bash file reads go through `read`, test and build output is
-// reduced, large results get a digest A/B against omp's own cap, test-runner subagents get a narrow
-// brief. Every decision and its outcome is appended to the session transcript for `paddock cost`.
+// reduced, test-runner subagents get a narrow brief. Every decision and its outcome is appended to
+// the session transcript for `paddock cost`.
 // @ts-nocheck
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -18,8 +18,6 @@ const MIN_REDUCED_BYTES = 64;
 const REDUCE_MAX_LINES = 150;
 const REDUCE_MAX_NAMES = 400;
 const REDUCE_MAX_LINE = 500;
-const DIGEST_MAX_BYTES = 1024;
-const DIGEST_INPUT_BYTES = 256 * 1024;
 const BRIEF =
   "Run exactly the command(s) below. Return counts, failing test names and their assertion lines. Do not read source, edit files or diagnose.";
 
@@ -315,10 +313,6 @@ function reduceLog(runner, text) {
   return { body: kept.join("\n"), dropped: lines.length - kept.length, recognized };
 }
 
-function hashFraction(id) {
-  return createHash("sha256").update(String(id)).digest().readUInt32BE(0) / 2 ** 32;
-}
-
 function textOf(content) {
   if (!Array.isArray(content) || content.length === 0 || content.some((c) => c?.type !== "text")) return null;
   return content.map((c) => c.text).join("");
@@ -332,25 +326,11 @@ function callSummary(event) {
   return event.toolName;
 }
 
-function modelText(message) {
-  return (message?.content ?? [])
-    .filter((p) => p.type === "text")
-    .map((p) => p.text)
-    .join("")
-    .trim();
-}
-
-function cutBytes(text, max) {
-  if (bytes(text) <= max) return text;
-  return Buffer.from(text, "utf8").subarray(0, max).toString("utf8").replace(/\uFFFD$/, "");
-}
-
 export default function (pi) {
   let turn = 0;
   let decided = false;
   let spills = 0;
   const watches = [];
-  const refetchCalls = new Set();
   const pendingBlocks = [];
   const warned = new Set();
 
@@ -438,45 +418,6 @@ export default function (pi) {
     return { ...located, pointer: file, files: [file] };
   }
 
-  async function digestOf(ctx, section, intent, command, output) {
-    const model = ctx.models.resolve(section.role);
-    if (!model) throw new Error(`no model for ${section.role}`);
-    // omp resolves pi-ai for extensions at runtime; a static import breaks loading anywhere else.
-    const { completeSimple } = await import("@oh-my-pi/pi-ai");
-    const signal = AbortSignal.timeout(section.timeout_ms);
-    const prompt = [
-      intent ? `Intent: ${intent}` : "",
-      command ? `Call: ${command}` : "",
-      "Output:",
-      cutBytes(output, DIGEST_INPUT_BYTES),
-    ]
-      .filter(Boolean)
-      .join("\n");
-    const request = completeSimple(
-      model,
-      {
-        systemPrompt: [
-          `Answer what the intent asks from the tool output below, in at most ${DIGEST_MAX_BYTES} bytes. Quote exact names, paths, numbers and error lines. No preamble.`,
-        ],
-        messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-      },
-      {
-        apiKey: ctx.modelRegistry.resolver(model, ctx.sessionManager.getSessionId?.()),
-        // The gateway rejects the "minimal" effort that completeSimple sends when none is set.
-        reasoning: "low",
-        maxTokens: 1024,
-        signal,
-      },
-    );
-    const timeout = Promise.withResolvers();
-    signal.addEventListener("abort", () => timeout.reject(new Error(`digest timed out after ${section.timeout_ms}ms`)), { once: true });
-    const message = await Promise.race([request, timeout.promise]);
-    if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(`digest ${message.stopReason}`);
-    const text = modelText(message);
-    if (!text) throw new Error("digest was empty");
-    return cutBytes(text, DIGEST_MAX_BYTES);
-  }
-
   async function reduceResult(event, ctx, text) {
     const section = CONFIG.reduce;
     if (!section?.enabled || event.toolName !== "bash") return null;
@@ -520,48 +461,6 @@ export default function (pi) {
     watch(id, "guard.reduce", log.files);
     const footer = `[paddock reduced ${runner} output ${bytesIn} → ${bytesOut} bytes, ${reduced.dropped} lines dropped. Full log: ${verbatim(log.pointer)}]`;
     return [{ type: "text", text: `${reduced.body}\n${footer}` }];
-  }
-
-  async function digestResult(event, ctx, text) {
-    const section = CONFIG.digest;
-    if (!section || (section.main_only && identity(ctx).kind !== "main")) return null;
-    if (!(section.tools ?? ["bash"]).includes(event.toolName) || refetchCalls.has(event.toolCallId)) return null;
-    const located = await locateOutput(ctx, event, text);
-    const size = located.size;
-    if (size < section.min_bytes) return null;
-    const variant = hashFraction(event.toolCallId) < section.share ? "digest" : "cap";
-    const intent = typeof event.input?.i === "string" ? event.input.i : "";
-    const call = callSummary(event);
-    const input = { tool: event.toolName, call, intent, bytes: size };
-    const links = { tool_call_id: event.toolCallId };
-    const log = await spillOutput(ctx, located, text);
-    if (variant === "cap") {
-      watch(decision(ctx, "guard.digest", section, "cap", input, { digest: false, log: log.pointer }, links), "guard.digest", log.files);
-      return null;
-    }
-    let digest;
-    try {
-      digest = await digestOf(ctx, section, intent, call, log.raw ?? text);
-    } catch (err) {
-      watch(
-        decision(ctx, "guard.digest", section, "digest", input, { digest: false, fallback: "cap", reason: String(err?.message ?? err), log: log.pointer }, links),
-        "guard.digest",
-        log.files,
-      );
-      return null;
-    }
-    const footer = `[paddock digest of ${size} bytes. Full output: ${verbatim(log.pointer)}]`;
-    const id = decision(
-      ctx,
-      "guard.digest",
-      section,
-      "digest",
-      input,
-      { digest: true, bytes_in: size, digest_bytes: bytes(digest), log: log.pointer },
-      links,
-    );
-    watch(id, "guard.digest", log.files);
-    return [{ type: "text", text: `${digest}\n${footer}` }];
   }
 
   function briefTask(event, ctx) {
@@ -632,7 +531,6 @@ export default function (pi) {
       const w = watches[i];
       if (!w.files.some((f) => targets(path, f))) continue;
       watches.splice(i, 1);
-      refetchCalls.add(event.toolCallId);
       outcome(w.decisionId, w.kind, { refetch: true, turns_after: turn - w.turn });
     }
   }
@@ -684,8 +582,6 @@ export default function (pi) {
       if (text === null) return;
       const reduced = await reduceResult(event, ctx, text);
       if (reduced) return { content: reduced };
-      const digested = await digestResult(event, ctx, text);
-      if (digested) return { content: digested };
     }),
   );
 }
