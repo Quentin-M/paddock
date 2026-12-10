@@ -54,8 +54,8 @@ func Ingest(ctx context.Context, state string) (Stats, error) {
 		return st, err
 	}
 	defer l.Close()
-	var active map[string]bool
-	if st.Interventions, active, err = l.registerInterventions(ctx, state); err != nil {
+	var retired map[string]bool
+	if st.Interventions, retired, err = l.registerInterventions(ctx, state); err != nil {
 		return st, err
 	}
 	files, err := archivedFiles(ctx, memory.ArchivePath(state))
@@ -66,7 +66,7 @@ func Ingest(ctx context.Context, state string) (Stats, error) {
 		if err := ctx.Err(); err != nil {
 			return st, err
 		}
-		d, err := l.ingestFile(ctx, arc, f, active)
+		d, err := l.ingestFile(ctx, arc, f, retired)
 		if err != nil {
 			st.Failed = append(st.Failed, fmt.Sprintf("%s: %v", f.rel, err))
 			continue
@@ -79,7 +79,7 @@ func Ingest(ctx context.Context, state string) (Stats, error) {
 		st.Decisions += d.decisions
 		st.Outcomes += d.outcomes
 	}
-	d, err := l.ingestSwarm(ctx, state, active)
+	d, err := l.ingestSwarm(ctx, state, retired)
 	if err != nil {
 		st.Failed = append(st.Failed, fmt.Sprintf("%s: %v", swarmJournal, err))
 	}
@@ -140,7 +140,7 @@ type delta struct {
 	requests, decisions, outcomes int
 }
 
-func (l *Ledger) ingestFile(ctx context.Context, arc *memory.Archive, f archivedFile, active map[string]bool) (delta, error) {
+func (l *Ledger) ingestFile(ctx context.Context, arc *memory.Archive, f archivedFile, retired map[string]bool) (delta, error) {
 	var d delta
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -186,7 +186,7 @@ func (l *Ledger) ingestFile(ctx context.Context, arc *memory.Archive, f archived
 			return d, err
 		}
 		off += int64(len(line))
-		if err := parse(ctx, tx, f, kind, line, active); err != nil {
+		if err := parse(ctx, tx, f, kind, line, retired); err != nil {
 			return d, fmt.Errorf("offset %d: %w", off-int64(len(line)), err)
 		}
 	}
@@ -205,7 +205,7 @@ func (l *Ledger) ingestFile(ctx context.Context, arc *memory.Archive, f archived
 	return d, tx.Commit()
 }
 
-type parser func(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line []byte, active map[string]bool) error
+type parser func(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line []byte, retired map[string]bool) error
 
 func unixMilli(ts string) int64 {
 	t, err := time.Parse(time.RFC3339Nano, ts)
@@ -307,7 +307,7 @@ const (
 	outcomeType  = "paddock.outcome"
 )
 
-func parseOmp(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line []byte, active map[string]bool) error {
+func parseOmp(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line []byte, retired map[string]bool) error {
 	custom := bytes.Contains(line, decisionMark) || bytes.Contains(line, outcomeMark)
 	if !custom && !bytes.Contains(line, usageMark) {
 		return nil
@@ -317,7 +317,7 @@ func parseOmp(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line
 		return nil
 	}
 	if e.Type == "custom" && custom {
-		return ingestCustom(ctx, tx, f, e, active)
+		return ingestCustom(ctx, tx, f, e, retired)
 	}
 	if key, model, ts, t, s, total, tm, ok := ompRequest(e); ok {
 		return insertRequest(ctx, tx, key, f, kind, model, ts, t, s, total, tm)
@@ -433,7 +433,7 @@ type outcomeData struct {
 	Signals  json.RawMessage `json:"signals"`
 }
 
-func ingestCustom(ctx context.Context, tx *sql.Tx, f archivedFile, e ompLine, active map[string]bool) error {
+func ingestCustom(ctx context.Context, tx *sql.Tx, f archivedFile, e ompLine, retired map[string]bool) error {
 	if e.CustomType != decisionType && e.CustomType != outcomeType {
 		return nil
 	}
@@ -448,7 +448,7 @@ func ingestCustom(ctx context.Context, tx *sql.Tx, f archivedFile, e ompLine, ac
 		if json.Unmarshal(data, &d) != nil || d.ID == "" {
 			return nil
 		}
-		if active != nil && !active[d.Intervention] {
+		if retired[d.Intervention] {
 			return nil
 		}
 		var action struct {
@@ -468,7 +468,7 @@ func ingestCustom(ctx context.Context, tx *sql.Tx, f archivedFile, e ompLine, ac
 		if json.Unmarshal(data, &o) != nil || o.Decision == "" {
 			return nil
 		}
-		if active != nil {
+		if len(retired) > 0 {
 			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO outcome(key, decision, kind, signals, ts)
 				SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM decision WHERE id = ?)`,
 				e.ID+":"+e.Timestamp, o.Decision, o.Kind, jsonText(o.Signals, "{}"), ts, o.Decision)
@@ -489,7 +489,8 @@ func jsonText(raw json.RawMessage, empty string) string {
 }
 
 type configFile struct {
-	Sha           string `json:"sha"`
+	Sha           string   `json:"sha"`
+	Retired       []string `json:"retired"`
 	Interventions []struct {
 		ID      string          `json:"id"`
 		Kind    string          `json:"kind"`
@@ -500,8 +501,8 @@ type configFile struct {
 
 // registerInterventions reads config.json. Each listed (id, version) is current: a version the
 // ledger has not seen gets a row, one it saw before is reopened, and every other version of that id
-// ends. An id absent from the file is retired and all of its rows (interventions, decisions and
-// outcomes) are deleted. A missing file returns a nil active set and deletes nothing.
+// ends. An absent id ends its open row while keeping its data. An id listed in retired is deleted
+// from intervention, decision and outcome. A missing file deletes nothing and skips nothing.
 func (l *Ledger) registerInterventions(ctx context.Context, state string) (int, map[string]bool, error) {
 	raw, err := os.ReadFile(ConfigPath(state))
 	if errors.Is(err, os.ErrNotExist) {
@@ -513,6 +514,12 @@ func (l *Ledger) registerInterventions(ctx context.Context, state string) (int, 
 	var cfg configFile
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return 0, nil, fmt.Errorf("cost config %s: %w", ConfigPath(state), err)
+	}
+	retired := make(map[string]bool, len(cfg.Retired))
+	for _, id := range cfg.Retired {
+		if id != "" {
+			retired[id] = true
+		}
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -539,12 +546,12 @@ func (l *Ledger) registerInterventions(ctx context.Context, state string) (int, 
 	rows.Close()
 	at := now().UnixMilli()
 	opened := 0
-	active := make(map[string]bool, len(cfg.Interventions))
+	listed := map[string]bool{}
 	for _, iv := range cfg.Interventions {
-		if iv.ID == "" {
+		if iv.ID == "" || retired[iv.ID] {
 			continue
 		}
-		active[iv.ID] = true
+		listed[iv.ID] = true
 		if v, ok := open[iv.ID]; ok && v == iv.Version {
 			continue
 		}
@@ -567,27 +574,14 @@ func (l *Ledger) registerInterventions(ctx context.Context, state string) (int, 
 		}
 		opened++
 	}
-	var retired []string
-	rrows, err := tx.QueryContext(ctx, `SELECT id FROM intervention UNION SELECT intervention FROM decision`)
-	if err != nil {
-		return 0, nil, err
-	}
-	for rrows.Next() {
-		var id string
-		if err := rrows.Scan(&id); err != nil {
-			rrows.Close()
-			return 0, nil, err
-		}
-		if !active[id] {
-			retired = append(retired, id)
+	for id := range open {
+		if !listed[id] && !retired[id] {
+			if _, err := tx.ExecContext(ctx, `UPDATE intervention SET ended = ? WHERE id = ? AND ended IS NULL`, at, id); err != nil {
+				return 0, nil, err
+			}
 		}
 	}
-	if err := rrows.Err(); err != nil {
-		rrows.Close()
-		return 0, nil, err
-	}
-	rrows.Close()
-	for _, id := range retired {
+	for id := range retired {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM outcome WHERE decision IN (SELECT id FROM decision WHERE intervention = ?)`, id); err != nil {
 			return 0, nil, err
 		}
@@ -598,13 +592,10 @@ func (l *Ledger) registerInterventions(ctx context.Context, state string) (int, 
 			return 0, nil, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM outcome WHERE NOT EXISTS (SELECT 1 FROM decision WHERE id = outcome.decision)`); err != nil {
-		return 0, nil, err
-	}
 	if err := tx.Commit(); err != nil {
 		return 0, nil, err
 	}
-	return opened, active, nil
+	return opened, retired, nil
 }
 
 // canonicalJSON re-encodes raw with sorted keys, so key order never counts as a change.

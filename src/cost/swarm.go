@@ -13,7 +13,7 @@ const swarmJournal = "swarm/journal"
 
 // ingestSwarm reads the swarm journal's new rows: the routing decisions of swarm spawns and their
 // outcomes, written as the same custom entries an omp session holds.
-func (l *Ledger) ingestSwarm(ctx context.Context, state string, active map[string]bool) (delta, error) {
+func (l *Ledger) ingestSwarm(ctx context.Context, state string, retired map[string]bool) (delta, error) {
 	var d delta
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -34,7 +34,7 @@ func (l *Ledger) ingestSwarm(ctx context.Context, state string, active map[strin
 	f := archivedFile{harness: "swarm", rel: swarmJournal}
 	last, err := swarm.ReadJournal(ctx, state, after, func(_ int64, line []byte) error {
 		d.bytes += int64(len(line))
-		return parseOmp(ctx, tx, f, "swarm", line, active)
+		return parseOmp(ctx, tx, f, "swarm", line, retired)
 	})
 	if err != nil {
 		return d, err

@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Quentin-M/paddock/config"
+	"github.com/Quentin-M/paddock/route"
 )
 
 func readYAML(t *testing.T, path string) map[string]any {
@@ -384,6 +385,7 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 	}
 	var cost struct {
 		SHA           string
+		Retired       []string
 		Interventions []struct {
 			ID      string
 			Kind    string
@@ -413,6 +415,9 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 		"compaction.subagent/1", "mcp.eval/1", "role.task/1", "context.dedupe/1"}
 	if !slices.Equal(ids, want) {
 		t.Errorf("interventions = %v, want %v", ids, want)
+	}
+	if !slices.Equal(cost.Retired, []string{"guard.digest/1"}) {
+		t.Errorf("retired = %v, want [guard.digest/1]", cost.Retired)
 	}
 	if versions["swarm/1"] != versions["route/1"] {
 		t.Errorf("swarm/1 version = %q, want route/1 version %q", versions["swarm/1"], versions["route/1"])
@@ -465,16 +470,27 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 
 func TestExtVersionChangesWhenOnlyImplSourceChanges(t *testing.T) {
 	r := config.Routing{Intervention: "route/1", Agents: []string{"task"}, Order: []string{"routine"}, Tiers: map[string][]string{"routine": {"gw/small"}}}
-	if RouteVersion(r) != extVersion(r, ompRouteTS) {
-		t.Fatalf("RouteVersion = %q, want extVersion(r, ompRouteTS) = %q", RouteVersion(r), extVersion(r, ompRouteTS))
+	base := RouteVersion(r)
+	if want := extVersion(r, ompRouteTS, ompReloadTS, route.TrackPrompt); base != want {
+		t.Fatalf("RouteVersion = %q, want %q", base, want)
 	}
-	if extVersion(r, ompRouteTS) == extVersion(r, ompRouteTS+"\n// tweak\n") {
-		t.Fatal("route version stayed identical after impl source changed")
+	if base == extVersion(r, ompRouteTS+"\n// tweak\n", ompReloadTS, route.TrackPrompt) {
+		t.Fatal("route version stayed identical after paddock-route.ts changed")
 	}
-	g1 := ompGuardConfigFor(ompGuardTS)
-	g2 := ompGuardConfigFor(ompGuardTS + "\n// tweak\n")
-	if g1.Block.Version == g2.Block.Version || g1.Reduce.Version == g2.Reduce.Version || g1.Brief.Version == g2.Brief.Version {
-		t.Fatalf("guard versions did not change when only impl source changed: %+v vs %+v", g1, g2)
+	if base == extVersion(r, ompRouteTS, ompReloadTS+"\n// tweak\n", route.TrackPrompt) {
+		t.Fatal("route version stayed identical after paddock-reload.ts changed")
+	}
+	if base == extVersion(r, ompRouteTS, ompReloadTS, route.TrackPrompt+"\n") {
+		t.Fatal("route version stayed identical after route.TrackPrompt changed")
+	}
+	gBase := ompGuardConfigFor(ompGuardTS, ompReloadTS)
+	gImpl := ompGuardConfigFor(ompGuardTS+"\n// tweak\n", ompReloadTS)
+	if gBase.Block.Version == gImpl.Block.Version || gBase.Reduce.Version == gImpl.Reduce.Version || gBase.Brief.Version == gImpl.Brief.Version {
+		t.Fatalf("guard versions did not change when paddock-guard.ts changed: %+v vs %+v", gBase, gImpl)
+	}
+	gReload := ompGuardConfigFor(ompGuardTS, ompReloadTS+"\n// tweak\n")
+	if gBase.Block.Version == gReload.Block.Version || gBase.Reduce.Version == gReload.Reduce.Version || gBase.Brief.Version == gReload.Brief.Version {
+		t.Fatalf("guard versions did not change when paddock-reload.ts changed: %+v vs %+v", gBase, gReload)
 	}
 }
 

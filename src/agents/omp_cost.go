@@ -13,6 +13,7 @@ import (
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/fsx"
+	"github.com/Quentin-M/paddock/route"
 )
 
 // ompOwned are the config.yml keys the cost program owns: config/omp.yml sets them and omp's
@@ -83,14 +84,18 @@ func costVersion(c any) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-// extVersion hashes an intervention's config together with the SHA-256 of the extension source it
-// runs in, so either a config change or a code fix produces a new version.
-func extVersion(c any, src string) string {
-	sum := sha256.Sum256([]byte(src))
+// extVersion hashes an intervention's config together with the SHA-256 of each source it depends
+// on, so either a config change or a code/prompt fix produces a new version.
+func extVersion(c any, sources ...string) string {
+	code := make([]string, len(sources))
+	for i, s := range sources {
+		sum := sha256.Sum256([]byte(s))
+		code[i] = hex.EncodeToString(sum[:])
+	}
 	return costVersion(struct {
-		Config any    `json:"config"`
-		Code   string `json:"code"`
-	}{Config: c, Code: hex.EncodeToString(sum[:])})
+		Config any      `json:"config"`
+		Code   []string `json:"code"`
+	}{Config: c, Code: code})
 }
 
 type guardSwitch struct {
@@ -112,17 +117,17 @@ type GuardConfig struct {
 	Brief  guardBrief  `json:"brief"`
 }
 
-func ompGuardConfig() GuardConfig { return ompGuardConfigFor(ompGuardTS) }
+func ompGuardConfig() GuardConfig { return ompGuardConfigFor(ompGuardTS, ompReloadTS) }
 
-func ompGuardConfigFor(src string) GuardConfig {
+func ompGuardConfigFor(guardSrc, reloadSrc string) GuardConfig {
 	g := GuardConfig{
 		Block:  guardSwitch{Intervention: "guard.block/1", Enabled: true},
 		Reduce: guardSwitch{Intervention: "guard.reduce/1", Enabled: true},
 		Brief:  guardBrief{Intervention: "guard.brief/1", Agents: []string{"sonic"}},
 	}
-	g.Block.Version = extVersion(g.Block, src)
-	g.Reduce.Version = extVersion(g.Reduce, src)
-	g.Brief.Version = extVersion(g.Brief, src)
+	g.Block.Version = extVersion(g.Block, guardSrc, reloadSrc)
+	g.Reduce.Version = extVersion(g.Reduce, guardSrc, reloadSrc)
+	g.Brief.Version = extVersion(g.Brief, guardSrc, reloadSrc)
 	return g
 }
 
@@ -163,9 +168,11 @@ type routeConfig struct {
 	Paddock string `json:"paddock"`
 }
 
-// RouteVersion hashes a routing config and the route extension source for route/1 and swarm/1
-// decisions and config.json.
-func RouteVersion(r config.Routing) string { return extVersion(r, ompRouteTS) }
+// RouteVersion hashes a routing config with the route extension, reload helper, and swarm track
+// classifier prompt for route/1 and swarm/1 decisions and config.json.
+func RouteVersion(r config.Routing) string {
+	return extVersion(r, ompRouteTS, ompReloadTS, route.TrackPrompt)
+}
 
 func ompRouteConfigJSON(ctx *Ctx, r config.Routing) []byte {
 	b, _ := json.Marshal(routeConfig{Routing: r, Version: RouteVersion(r), Paddock: ctx.Self()})
@@ -199,6 +206,8 @@ func writeIfChanged(path string, data []byte) error {
 	}
 	return fsx.Write(path, data)
 }
+
+var retiredInterventions = []string{"guard.digest/1"}
 
 type costIntervention struct {
 	ID      string `json:"id"`
@@ -247,7 +256,7 @@ func ompCostConfig(ctx *Ctx, cfg map[string]any, g GuardConfig, r config.Routing
 	addMap("role.task", map[string]any{"model": taskModel})
 	addMap("context.dedupe", map[string]any{"communication_once": true, "diagrams_skill": true, "skills.manualSkills": pick(ompOwned[6])["skills.manualSkills"]})
 	sha, _ := exec.Command("git", "-C", ctx.Root, "rev-parse", "HEAD").Output()
-	b, _ := json.MarshalIndent(map[string]any{"sha": strings.TrimSpace(string(sha)), "interventions": out}, "", "  ")
+	b, _ := json.MarshalIndent(map[string]any{"sha": strings.TrimSpace(string(sha)), "interventions": out, "retired": retiredInterventions}, "", "  ")
 	return append(b, '\n')
 }
 
