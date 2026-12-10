@@ -194,6 +194,8 @@ func TestRoutingAndMainABQualifyModels(t *testing.T) {
   tiers:
     routine: [small, rev]
     standard: [big]
+  fixed:
+    reviewer: [rev, big]
 main_ab: [big, small]
 `)
 	c, err := Load(filepath.Join(d, "models.yaml"), filepath.Join(d, "none"))
@@ -203,7 +205,8 @@ main_ab: [big, small]
 	c.Gateway = Gateway{URL: "https://gw.example"}
 	got, ok := c.Routing("omp")
 	want := Routing{Intervention: "route/1", Agents: []string{"task"}, Classifier: "@router", Floor: 0.7, TimeoutMS: 4000,
-		Order: []string{"routine", "standard"}, Tiers: map[string][]string{"routine": {"gw/small", "gw/rev"}, "standard": {"gw/big"}}}
+		Order: []string{"routine", "standard"}, Tiers: map[string][]string{"routine": {"gw/small", "gw/rev"}, "standard": {"gw/big"}},
+		Fixed: map[string][]string{"reviewer": {"gw/rev", "gw/big"}}}
 	if !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("routing = %+v, %v; want %+v", got, ok, want)
 	}

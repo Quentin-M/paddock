@@ -64,6 +64,12 @@ type VariantRow struct {
 	Outcomes     int      `json:"outcomes"`
 	Refetches    int      `json:"refetches"`
 	RefetchRate  *float64 `json:"refetch_rate"`
+	// Reviews, ChangesNeeded, ChangesNeededRate and USDPerReview cover reviewer decisions (tier
+	// fixed:reviewer) that reported a verdict, so a reviewer that blocks everything shows.
+	Reviews           int      `json:"reviews"`
+	ChangesNeeded     int      `json:"changes_needed"`
+	ChangesNeededRate *float64 `json:"changes_needed_rate"`
+	USDPerReview      *float64 `json:"usd_per_review"`
 }
 
 // Report is the ledger summed by one grouping. Rows are SpendRow, or VariantRow by intervention.
@@ -190,6 +196,10 @@ func (l *Ledger) variants(ctx context.Context, since time.Time) ([]VariantRow, e
 	if err != nil {
 		return nil, err
 	}
+	grade, err := l.newGrader(ctx, decisions, signals)
+	if err != nil {
+		return nil, err
+	}
 	type key struct {
 		intervention, kind, tier, variant string
 		failOpen                          bool
@@ -208,7 +218,16 @@ func (l *Ledger) variants(ctx context.Context, since time.Time) ([]VariantRow, e
 		}
 		g.N++
 		sig, hasOutcome := signals[d.id]
-		v := Verdict(sig)
+		v := grade.of(d, sig)
+		if d.tier == reviewerTier {
+			switch sig["reviewer"] {
+			case "PASS":
+				g.Reviews++
+			case "CHANGES_NEEDED":
+				g.Reviews++
+				g.ChangesNeeded++
+			}
+		}
 		if v.Verified {
 			g.Verified++
 		}
@@ -240,6 +259,11 @@ func (l *Ledger) variants(ctx context.Context, since time.Time) ([]VariantRow, e
 		if strings.HasPrefix(g.Kind, "guard.") && g.Outcomes > 0 {
 			r := float64(g.Refetches) / float64(g.Outcomes)
 			g.RefetchRate = &r
+		}
+		if g.Reviews > 0 {
+			r := float64(g.ChangesNeeded) / float64(g.Reviews)
+			c := g.CostUSD / float64(g.Reviews)
+			g.ChangesNeededRate, g.USDPerReview = &r, &c
 		}
 		out = append(out, *g)
 	}
@@ -318,14 +342,14 @@ func (r Report) WriteText(w io.Writer) error {
 		}
 		fmt.Fprintf(tw, "total\t%d\t\t\t\t\t\t\t\t\t\t%.2f\t\t\n", total.Requests, total.CostUSD)
 	case []VariantRow:
-		fmt.Fprintln(tw, "INTERVENTION\tVERSION\tKIND\tTIER\tVARIANT\tN\tVERIFIED\tPASSED\tPASS-RATE\t90% INTERVAL\t$\t$/PASS\tREFETCH")
+		fmt.Fprintln(tw, "INTERVENTION\tVERSION\tKIND\tTIER\tVARIANT\tN\tVERIFIED\tPASSED\tPASS-RATE\t90% INTERVAL\t$\t$/PASS\tREFETCH\tCHANGES-NEEDED\t$/REVIEW")
 		for _, v := range rows {
 			variant := v.Variant
 			if v.FailOpen {
 				variant = "(fail-open)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%.2f\t%s\t%s\n", v.Intervention, v.Version, v.Kind, v.Tier, variant, v.N, v.Verified, v.Passed,
-				percent(v.PassRate), interval(v.WilsonLow, v.WilsonHigh), v.CostUSD, dollars(v.USDPerPass), refetch(v))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%.2f\t%s\t%s\t%s\t%s\n", v.Intervention, v.Version, v.Kind, v.Tier, variant, v.N, v.Verified, v.Passed,
+				percent(v.PassRate), interval(v.WilsonLow, v.WilsonHigh), v.CostUSD, dollars(v.USDPerPass), refetch(v), changesNeeded(v), dollars(v.USDPerReview))
 		}
 	}
 	return tw.Flush()
@@ -357,4 +381,11 @@ func refetch(v VariantRow) string {
 		return "-"
 	}
 	return fmt.Sprintf("%d/%d (%.1f%%)", v.Refetches, v.Outcomes, *v.RefetchRate*100)
+}
+
+func changesNeeded(v VariantRow) string {
+	if v.ChangesNeededRate == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%d/%d (%.1f%%)", v.ChangesNeeded, v.Reviews, *v.ChangesNeededRate*100)
 }

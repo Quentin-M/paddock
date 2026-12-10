@@ -113,7 +113,8 @@ func TestVerdictCountsFailuresAndManualLabels(t *testing.T) {
 		"reviewer changes":         {m{"reviewer": "CHANGES_NEEDED", "exit_code": 0.0}, Result{Verified: true}},
 		"aborted":                  {m{"aborted": true}, Result{Verified: true}},
 	} {
-		if got := Verdict(tc.sig); got != tc.want {
+		got := Verdict(tc.sig)
+		if got = (Result{Verified: got.Verified, Passed: got.Passed}); got != tc.want {
 			t.Errorf("%s: Verdict = %+v, want %+v", name, got, tc.want)
 		}
 	}

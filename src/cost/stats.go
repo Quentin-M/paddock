@@ -38,6 +38,10 @@ func (l *Ledger) ArmStats(ctx context.Context, intervention, tier string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	grade, err := l.newGrader(ctx, decisions, signals)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]ArmStat{}
 	for _, d := range decisions {
 		if current != nil && d.version != *current {
@@ -45,7 +49,7 @@ func (l *Ledger) ArmStats(ctx context.Context, intervention, tier string) (map[s
 		}
 		s := out[d.model]
 		s.N++
-		v := Verdict(signals[d.id])
+		v := grade.of(d, signals[d.id])
 		if v.Verified {
 			s.Verified++
 		}
@@ -180,8 +184,14 @@ type Result struct {
 	// Verified: a hard fail, a rejection, a manual accept, tests ran, or a reviewer gave a verdict.
 	Verified bool
 	// Passed: no hard fail, not rejected, and tests passed, the reviewer said PASS, or Q accepted it.
-	Passed  bool
-	CostUSD float64
+	Passed bool
+	// Failed: a hard fail, a rejection, or tests that ran and failed without Q accepting the work.
+	Failed bool
+	// Accepted: Q accepted it by hand.
+	Accepted bool
+	// Confirmed: not failed, and the tests passed or Q accepted it. A reviewer's PASS does not count.
+	Confirmed bool
+	CostUSD   float64
 }
 
 // Verdict reads a decision's merged outcome signals. A hard fail is a non-zero exit_code, aborted,
@@ -208,5 +218,81 @@ func Verdict(sig map[string]any) Result {
 	}
 	r.Verified = hardFail || rejected || accepted || ran || reviewer != ""
 	r.Passed = !hardFail && !rejected && (accepted || ran && testsPassed || reviewer == "PASS")
+	r.Accepted = accepted
+	r.Failed = hardFail || rejected || ran && !testsPassed && !accepted
+	r.Confirmed = !r.Failed && (accepted || ran && testsPassed)
+	return r
+}
+
+// reviewerTier is the tier of decisions that pick the reviewer's model.
+const reviewerTier = "fixed:reviewer"
+
+// grader scores decisions. A reviewer decision is graded by what later happened to the work it
+// reviewed; every other decision by its own outcomes.
+type grader struct {
+	targets map[string]map[string]any
+	retried map[string]bool
+}
+
+func (l *Ledger) newGrader(ctx context.Context, decisions []decisionRow, signals map[string]map[string]any) (*grader, error) {
+	g := &grader{targets: map[string]map[string]any{}, retried: map[string]bool{}}
+	var ids []any
+	seen := map[string]bool{}
+	for _, d := range decisions {
+		if d.tier != reviewerTier {
+			continue
+		}
+		if id, _ := signals[d.id]["reviewed"].(string); id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return g, nil
+	}
+	var err error
+	where := `d.id IN (?` + strings.Repeat(`,?`, len(ids)-1) + `)`
+	if g.targets, err = l.mergedSignals(ctx, where, ids...); err != nil {
+		return nil, err
+	}
+	rows, err := l.db.QueryContext(ctx, `SELECT json_extract(links, '$.retry_of') FROM decision WHERE json_extract(links, '$.retry_of') IN (?`+
+		strings.Repeat(`,?`, len(ids)-1)+`)`, ids...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		g.retried[id] = true
+	}
+	return g, rows.Err()
+}
+
+func (g *grader) of(d decisionRow, sig map[string]any) Result {
+	if d.tier != reviewerTier {
+		return Verdict(sig)
+	}
+	r := Result{}
+	if v, ok := sig["cost_usd"].(float64); ok {
+		r.CostUSD = v
+	}
+	verdict, _ := sig["reviewer"].(string)
+	id, _ := sig["reviewed"].(string)
+	target, ok := g.targets[id]
+	if !ok {
+		return r
+	}
+	t := Verdict(target)
+	switch {
+	case verdict == "PASS" && t.Failed:
+		r.Verified = true
+	case verdict == "PASS" && t.Confirmed:
+		r.Verified, r.Passed = true, true
+	case verdict == "CHANGES_NEEDED" && t.Accepted && !g.retried[id]:
+		r.Verified = true
+	}
 	return r
 }

@@ -348,7 +348,8 @@ func TestGrantsProtectNativeHomes(t *testing.T) {
 func TestOmpSyncRendersCostProgram(t *testing.T) {
 	m := gateway()
 	m.Raw["routing"] = map[string]any{"agents": []any{"task"}, "classifier": "@router", "floor": 0.7,
-		"tiers": map[string]any{"routine": []any{"small"}, "standard": []any{"big"}}}
+		"tiers": map[string]any{"routine": []any{"small"}, "standard": []any{"big"}},
+		"fixed": map[string]any{"reviewer": []any{"big", "small"}}}
 	ctx := fixture(t, m)
 	write(t, filepath.Join(ctx.Root, "rules", "engineering.md"), "RULE-A\n", 0o644)
 	d := (omp{}).Home(ctx)
@@ -425,7 +426,8 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 
 	route, _ := os.ReadFile(filepath.Join(d, ompRouteExt))
 	wantRoute := `{"intervention":"route/1","agents":["task"],"classifier":"@router","floor":0.7,"timeout_ms":4000,` +
-		`"order":["routine","standard"],"tiers":{"routine":["gw/small"],"standard":["gw/big"]},"version":"` + versions["route/1"] + `"}`
+		`"order":["routine","standard"],"tiers":{"routine":["gw/small"],"standard":["gw/big"]},` +
+		`"fixed":{"reviewer":["gw/big","gw/small"]},"version":"` + versions["route/1"] + `"}`
 	if !strings.Contains(string(route), wantRoute) || strings.Contains(string(route), "__") {
 		t.Errorf("route extension = %q, want %s", route, wantRoute)
 	}
@@ -436,6 +438,17 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 		`"brief":{"intervention":"guard.brief/1","version":"` + versions["guard.brief/1"] + `","agents":["sonic"]}}`
 	if !strings.Contains(string(guard), wantGuard) || strings.Contains(string(guard), "__") {
 		t.Errorf("guard extension = %q, want %s", guard, wantGuard)
+	}
+}
+
+func TestRouteVersionFollowsTheFixedArms(t *testing.T) {
+	base := config.Routing{Intervention: "route/1", Agents: []string{"task"}}
+	a := base
+	a.Fixed = map[string][]string{"reviewer": {"gw/a", "gw/b"}}
+	b := base
+	b.Fixed = map[string][]string{"reviewer": {"gw/a", "gw/c"}}
+	if costVersion(base) == costVersion(a) || costVersion(a) == costVersion(b) {
+		t.Fatalf("versions %s %s %s: fixed arms must change the version", costVersion(base), costVersion(a), costVersion(b))
 	}
 }
 
