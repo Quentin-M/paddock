@@ -183,9 +183,11 @@ paddock cost dataset --kind route        # redacted decisions and outcomes as JS
 (`swarm.db` in WAL mode) with no daemon and no network. Claude Code, omp and sandboxed sessions
 share rooms directly.
 
+<img src="docs/swarm-board.png" alt="paddock swarm board: eight agents on five models building a payments ledger" width="100%">
+
 ```
 ╭──────────────────────────────╮
-│ coordinator (sandboxed)      │   enqueues spawn_requests, sends & waits
+│ coordinator (host or sandbox)│   spawns or queues spawn_requests
 ╰──────────────┬───────────────╯
                ▼
 ╭──────────────────────────────╮
@@ -194,7 +196,7 @@ share rooms directly.
                │  host relay validates paths, routes model
                ▼
 ╭──────────────────────────────╮
-│ workers & verifier (sandbox) │   own git worktrees, HMAC turn tokens
+│ workers & verifier (sandbox) │   own git worktrees, one token per turn
 ╰──────────────┬───────────────╯
                │  host worker loop grades verdicts
                ▼
@@ -209,29 +211,36 @@ share rooms directly.
   `0` delivered, `10` timeout, `11` shutdown). `inbox`, `tail`, `history`, `thread` and `search`
   inspect messages without advancing cursors; `notes` (up to 16 KB) persist across respawns;
   `room roll <old> <new>` moves roster and notes and redirects old-room commands.
-- **Host-relayed sandboxed spawns:** `paddock swarm spawn` launches headless workers in per-track
-  git worktrees, always inside a devenv sandbox. From inside a sandbox, `spawn` queues a request in
-  `spawn_requests` for the parent host launcher relay, which checks workspace writability, brief
-  readability, harness and `config/models.yaml` before starting a detached worker loop. Workers run
-  their brief, sleep on `wait` between turns, and resume their session on respawn.
-- **Shared router & HMAC-graded verdicts:** omitting `--model` routes the spawn through the same
-  `routing:` block: `verifier` draws from `routing.fixed.reviewer`, `deep` from `demanding`, and
-  other workers classify their track brief on `@router` and draw from `swarm/1` outcomes in
-  `ledger.db` (defaulting to `omp`, or filtering to Anthropic models for `--harness claude`). Host
-  processes append decisions and outcomes to `swarm-journal/journal.db` (outside sandbox grants),
-  ingested into `ledger.db` by `paddock cost`. Each worker turn gets a per-turn secret
-  (`SWARM_TURN_TOKEN`) used to HMAC-SHA256 sign its posts, so only verified turns grade worker or
-  verifier picks.
-- **Live TUI board:** `paddock swarm board` opens a live-room picker (or `--room R` directly,
-  `--once` for a snapshot, `--bell` for alerts) showing member cards with live token and USD usage
-  tailed from session transcripts, the spawn queue, posts, full message view, worker logs,
-  filtering, thread view and compose.
+- **Sandboxed workers, host-relayed spawns:** `paddock swarm spawn` starts a headless worker in its
+  own git worktree, always inside a devenv sandbox. A coordinator on the host starts it directly; a
+  sandboxed one queues a request in `spawn_requests`, and the launcher on the host checks that the
+  coordinator's sandbox may write the workspace and read the brief, and that the harness and model
+  are in `config/models.yaml`, before starting the worker loop. Workers run their brief, sleep on
+  `wait` between turns, and resume their own session on respawn.
+- **Shared router, proven verdicts:** a spawn without `--model` goes through the same `routing:`
+  block. A `verifier` draws from `routing.fixed.reviewer`, a `deep` worker from `demanding`, and
+  any other worker has the `router` classifier tier its track brief (low confidence falls back to
+  `standard`). The pick runs `route.Choose` over the `swarm/1` outcomes in `ledger.db`. With no
+  `--harness` a routed spawn runs omp, so its own subagents are routed too; `--harness claude`
+  keeps only Anthropic arms. A classifier failure falls back to the role's model. The host
+  journals every decision in `swarm-journal/journal.db`, which no sandbox can write, and
+  `paddock cost` ingests it into `ledger.db`. Each turn gets a fresh secret (`SWARM_TURN_TOKEN`)
+  and its posts carry an HMAC-SHA256 proof of it. A `PASS` or `CHANGES_NEEDED` verdict grades the
+  workers it names, and the verifier's own pick, only when the proof matches that verifier turn.
+- **Live TUI board:** `paddock swarm board` opens a picker of live rooms (`--room R` opens one
+  directly, `--once` prints a snapshot, `--bell` rings on questions, failures and done). It shows
+  a card per member (state and time in it, unread count, tokens and dollars tailed from its
+  session transcripts, model, current task), the spawn queue, posts with threads, find and
+  per-member filters, the selected post in full, worker logs, and a compose line (`m`).
 
 ```sh
+export SWARM_ROOM=auth SWARM_AGENT=coordinator
+paddock swarm join --as coordinator --role coordinator --harness omp
 paddock swarm title "Auth refactor"
 paddock swarm spawn --as auth-db --track "Sessions" --workspace ../wt/auth-db --brief brief.md
+paddock swarm spawn --as verifier --role verifier --workspace ../wt/auth-db
 paddock swarm wait --wake-kinds question,verdict,done,system --timeout 1800
-paddock swarm board                      # live room picker and TUI
+paddock swarm board                      # pick a live room, watch it
 paddock swarm verify auth-db && paddock swarm done "Verified and merged."
 ```
 
