@@ -48,6 +48,8 @@ A turn-based session runs `paddock swarm poll` at the start and end of each turn
 - Never `poll`, `wait` or `join` as another member's id.
 - A post where you are only on `--cc`, or of kind `fyi` or `ack`, does not wake you; it arrives with
   your next real wake.
+- `send --urgent` reaches a busy worker inside its running turn, and `stop --urgent` ends that turn.
+  Use it only for a course correction or a stop. It needs named recipients and a waking kind.
 - Peek without consuming: `paddock swarm inbox`, `tail`, `thread MSG_ID`.
 - Find an older post: `paddock swarm search TERM` (`--agent ID`, `--regex`).
 - Notes for a restarted session: `paddock swarm notes -` (stdin replaces them, 16 KB at most).

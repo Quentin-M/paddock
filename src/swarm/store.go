@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS members (
 	state      TEXT NOT NULL DEFAULT 'idle',
 	doing      TEXT NOT NULL DEFAULT '',
 	verified   INTEGER NOT NULL DEFAULT 0,
-	cursor     INTEGER NOT NULL DEFAULT 0,
+	cursor        INTEGER NOT NULL DEFAULT 0,
+	urgent_cursor INTEGER NOT NULL DEFAULT 0,
 	pid        INTEGER NOT NULL DEFAULT 0,
 	session_id TEXT NOT NULL DEFAULT '',
 	decision   TEXT NOT NULL DEFAULT '',
@@ -79,6 +80,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	cc_list    TEXT NOT NULL DEFAULT '',
 	topic      TEXT NOT NULL DEFAULT '',
 	kind       TEXT NOT NULL DEFAULT 'msg',
+	urgent     INTEGER NOT NULL DEFAULT 0,
 	reply_to   INTEGER NOT NULL DEFAULT 0,
 	sha        TEXT NOT NULL DEFAULT '',
 	status     TEXT NOT NULL DEFAULT '',
@@ -135,7 +137,7 @@ func Open(state string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("swarm %s: %w", path, err)
 	}
-	if err := migrateMembers(db); err != nil {
+	if err := migrateSchema(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("swarm %s: %w", path, err)
 	}
@@ -163,8 +165,21 @@ func createSchema(db *sql.DB, ddl string) error {
 	return err
 }
 
-func migrateMembers(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(members)`)
+func migrateSchema(db *sql.DB) error {
+	for _, m := range []struct{ table, col, ddl string }{
+		{"members", "state_since", "INTEGER NOT NULL DEFAULT 0"},
+		{"members", "urgent_cursor", "INTEGER NOT NULL DEFAULT 0"},
+		{"messages", "urgent", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := addColumn(db, m.table, m.col, m.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func addColumn(db *sql.DB, table, col, ddl string) error {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
 		return err
 	}
@@ -176,14 +191,17 @@ func migrateMembers(db *sql.DB) error {
 		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
 			return err
 		}
-		if name == "state_since" {
+		if name == col {
 			return nil
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	_, err = db.Exec(`ALTER TABLE members ADD COLUMN state_since INTEGER NOT NULL DEFAULT 0`)
+	err = createSchema(db, `ALTER TABLE `+table+` ADD COLUMN `+col+` `+ddl)
+	if err != nil && strings.Contains(err.Error(), "duplicate column name") {
+		return nil
+	}
 	return err
 }
 

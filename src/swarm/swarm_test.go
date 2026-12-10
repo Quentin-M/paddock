@@ -366,7 +366,8 @@ func TestOnlyTheVerifiersOwnTurnGradesPicks(t *testing.T) {
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go RunWorkerLoop(cctx, WorkerConfig{Store: s, Journal: j, Req: SpawnRequest{Room: "r", Agent: "v", Role: "verifier", Harness: "omp", Workspace: ws, Decision: "dv"},
-		RunTurn: func(_ context.Context, _, _ string, _ bool, token string) error {
+		RunTurn: func(_ context.Context, turn Turn) error {
+			token := turn.Token
 			real := send(t, s, SendOpts{Room: "r", From: "v", To: "w", CC: "coordinator", Kind: "verdict", SHA: "abc", Status: "CHANGES_NEEDED", Body: "fix x", TurnToken: token})
 			send(t, s, SendOpts{Room: "r", From: "v", To: "coordinator", Kind: "verdict", Status: "MAYBE", Body: "ignored", TurnToken: token})
 			// The worker under review, in its own sandbox, during v's turn:
@@ -428,8 +429,8 @@ func TestWorkerLoopRunsBriefThenWakesThenRetires(t *testing.T) {
 	req := SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "claude", Workspace: ws, Brief: brief, Decision: "d1"}
 	done := make(chan error, 1)
 	go func() {
-		done <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Journal: j, Req: req, LogPath: "/log", RunTurn: func(_ context.Context, p, sid string, resume bool, token string) error {
-			turns <- turn{p, sid, token, resume}
+		done <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Journal: j, Req: req, LogPath: "/log", RunTurn: func(_ context.Context, tr Turn) error {
+			turns <- turn{tr.Prompt, tr.SessionID, tr.Token, tr.Resume}
 			n++
 			if n == 2 {
 				return &exec.ExitError{}
@@ -699,7 +700,7 @@ func TestLiveRoomsKeepBusyWorkersAndHideDeadRooms(t *testing.T) {
 
 	inTurn, release := make(chan struct{}), make(chan struct{})
 	go RunWorkerLoop(ctx, WorkerConfig{Store: s, Req: SpawnRequest{Room: "busy", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir()},
-		RunTurn: func(context.Context, string, string, bool, string) error {
+		RunTurn: func(context.Context, Turn) error {
 			close(inTurn)
 			<-release
 			return nil
@@ -885,5 +886,648 @@ func TestMigrateAddsStateSince(t *testing.T) {
 	}
 	if m.StateSince != 0 {
 		t.Fatalf("migrated row state_since=%d, want 0", m.StateSince)
+	}
+}
+
+func TestUrgentSteersRunningTurn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := open(t, t.TempDir())
+
+	inTurn1 := make(chan struct{})
+	gotSteer := make(chan string, 1)
+	releaseTurn1 := make(chan struct{})
+	turn2Prompt := make(chan string, 1)
+	n := 0
+
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWorkerLoop(ctx, WorkerConfig{
+			Store: s,
+			Req:   SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir()},
+			RunTurn: func(_ context.Context, turn Turn) error {
+				n++
+				if n == 1 {
+					close(inTurn1)
+					st := <-turn.Steer
+					if st.Abort {
+						t.Errorf("expected live steer, got abort")
+					}
+					gotSteer <- st.Text
+					st.Ack <- nil
+					<-releaseTurn1
+					return nil
+				}
+				turn2Prompt <- turn.Prompt
+				cancel()
+				return nil
+			},
+		})
+	}()
+
+	<-inTurn1
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Topic: "hotfix", Urgent: true, Body: "pivot now"})
+	steered := <-gotSteer
+	if !strings.Contains(steered, "pivot now") || !strings.Contains(steered, "URGENT") {
+		t.Fatalf("steer text %q missing urgent body/marker", steered)
+	}
+
+	// Normal message arriving mid-turn after steer must still wake the next turn alone.
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Topic: "followup", Body: "normal follow-up"})
+	close(releaseTurn1)
+
+	p2 := <-turn2Prompt
+	if !strings.Contains(p2, "normal follow-up") {
+		t.Fatalf("turn 2 prompt %q missing normal follow-up", p2)
+	}
+	if strings.Contains(p2, "pivot now") {
+		t.Fatalf("turn 2 prompt %q re-delivered already-steered urgent message", p2)
+	}
+	<-done
+}
+
+func TestUrgentFallsBackToInterruptResume(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	state := t.TempDir()
+	s := open(t, state)
+	j, err := OpenJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+
+	inTurn1 := make(chan struct{})
+	type rec struct {
+		prompt, sid string
+		resume      bool
+	}
+	turns := make(chan rec, 4)
+	n := 0
+
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWorkerLoop(ctx, WorkerConfig{
+			Store:   s,
+			Journal: j,
+			Req:     SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir(), Decision: "dw"},
+			LogPath: "/log",
+			RunTurn: func(_ context.Context, turn Turn) error {
+				turns <- rec{turn.Prompt, turn.SessionID, turn.Resume}
+				n++
+				if n == 1 {
+					close(inTurn1)
+					st := <-turn.Steer
+					st.Ack <- errors.New("steer unsupported")
+					ab := <-turn.Steer
+					if !ab.Abort {
+						t.Errorf("expected abort after failed steer")
+					}
+					ab.Ack <- nil
+					return errors.New("aborted")
+				}
+				cancel()
+				return nil
+			},
+		})
+	}()
+
+	t1 := <-turns
+	<-inTurn1
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Topic: "urgent-fix", Urgent: true, Body: "switch branch"})
+
+	t2 := <-turns
+	if !t2.resume || t2.sid != t1.sid || t2.sid == "" {
+		t.Fatalf("turn 2 = %+v, want resume=true sid=%q", t2, t1.sid)
+	}
+	if !strings.Contains(t2.prompt, "switch branch") {
+		t.Fatalf("turn 2 prompt %q missing urgent body", t2.prompt)
+	}
+	<-done
+
+	m, err := s.GetMember(context.Background(), "r", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.SessionID != t1.sid {
+		t.Fatalf("saved session_id=%q, want %q", m.SessionID, t1.sid)
+	}
+	if m.State == "blocked" {
+		t.Fatalf("preempted turn set member state to blocked")
+	}
+	msgs, err := s.Tail(context.Background(), "r", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range msgs {
+		if msg.Kind == "system" {
+			t.Fatalf("unexpected system failure post on preempted turn: %+v", msg)
+		}
+	}
+	for _, e := range readJournal(t, state) {
+		if e.CustomType == OutcomeType {
+			t.Fatalf("unexpected journal outcome on preempted turn: %+v", e)
+		}
+	}
+}
+
+func TestUrgentStopEndsTurnAndRetires(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+
+	inTurn := make(chan struct{})
+	gotAbort := make(chan bool, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWorkerLoop(ctx, WorkerConfig{
+			Store: s,
+			Req:   SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir()},
+			RunTurn: func(_ context.Context, turn Turn) error {
+				close(inTurn)
+				st := <-turn.Steer
+				gotAbort <- st.Abort
+				st.Ack <- nil
+				return errors.New("aborted")
+			},
+		})
+	}()
+
+	<-inTurn
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Kind: "stop", Urgent: true, Body: "halt now"})
+
+	if !<-gotAbort {
+		t.Fatalf("urgent stop did not send Abort")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("worker loop returned error: %v", err)
+	}
+	m, err := s.GetMember(ctx, "r", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.State != "retired" {
+		t.Fatalf("member state=%q, want retired", m.State)
+	}
+}
+
+func TestPreemptedTurnStillGradesVerdicts(t *testing.T) {
+	ctx := context.Background()
+	state := t.TempDir()
+	s := open(t, state)
+	j, err := OpenJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+
+	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "w", Role: "worker", Decision: "dw"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "v", Role: "verifier", Decision: "dv"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Verify(ctx, "r", "w"); err != nil {
+		t.Fatal(err)
+	}
+
+	posted := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWorkerLoop(ctx, WorkerConfig{
+			Store:   s,
+			Journal: j,
+			Req:     SpawnRequest{Room: "r", Agent: "v", Role: "verifier", Harness: "omp", Workspace: t.TempDir(), Decision: "dv"},
+			RunTurn: func(_ context.Context, turn Turn) error {
+				send(t, s, SendOpts{Room: "r", From: "v", To: "coordinator", CC: "w", Kind: "verdict", SHA: "deadbeef", Status: "PASS", Body: "ok", TurnToken: turn.Token})
+				close(posted)
+				st := <-turn.Steer
+				st.Ack <- nil
+				return errors.New("aborted")
+			},
+		})
+	}()
+
+	<-posted
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "v", Kind: "stop", Urgent: true, Body: "done"})
+	if err := <-done; err != nil {
+		t.Fatalf("worker loop: %v", err)
+	}
+
+	var got []map[string]any
+	for _, e := range readJournal(t, state) {
+		got = append(got, map[string]any{"type": e.CustomType, "decision": e.Data["decision"], "signals": e.Data["signals"]})
+	}
+	want := []map[string]any{
+		{"type": OutcomeType, "decision": "dw", "signals": map[string]any{"reviewer": "PASS", "sha": "deadbeef"}},
+		{"type": OutcomeType, "decision": "dv", "signals": map[string]any{"reviewer": "PASS", "reviewed": "dw"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("outcomes\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestNormalAndCcMessagesNeverPreempt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := open(t, t.TempDir())
+
+	inTurn := make(chan struct{})
+	release := make(chan struct{})
+	steered := false
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWorkerLoop(ctx, WorkerConfig{
+			Store: s,
+			Req:   SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir()},
+			RunTurn: func(_ context.Context, turn Turn) error {
+				close(inTurn)
+				select {
+				case st := <-turn.Steer:
+					steered = true
+					st.Ack <- nil
+				case <-release:
+				}
+				cancel()
+				return nil
+			},
+		})
+	}()
+
+	<-inTurn
+	// Normal message to w
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Body: "normal msg"})
+	// Urgent message with w only on CC
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "other", CC: "w", Urgent: true, Body: "urgent for other"})
+	time.Sleep(60 * time.Millisecond)
+	close(release)
+	<-done
+
+	if steered {
+		t.Fatalf("normal or cc urgent message preempted running turn")
+	}
+}
+
+func TestSendRejectsUrgentBroadcastAndFyi(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+
+	cases := []SendOpts{
+		{Room: "r", From: "coordinator", To: "all", Urgent: true, Body: "broadcast"},
+		{Room: "r", From: "coordinator", Urgent: true, Body: "default all"},
+		{Room: "r", From: "coordinator", To: "w,all", Urgent: true, Body: "mixed all"},
+		{Room: "r", From: "coordinator", To: "w", Kind: "fyi", Urgent: true, Body: "fyi"},
+		{Room: "r", From: "coordinator", To: "w", Kind: "ack", Urgent: true, Body: "ack"},
+	}
+	for _, tc := range cases {
+		if _, err := s.Send(ctx, tc); err == nil {
+			t.Errorf("Send(%+v) succeeded, want error", tc)
+		}
+	}
+}
+
+func TestOpenAddsUrgentColumns(t *testing.T) {
+	ctx := context.Background()
+	state := t.TempDir()
+	if err := os.MkdirAll(Dir(state), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+DBPath(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+	CREATE TABLE members (
+		room       TEXT NOT NULL,
+		agent      TEXT NOT NULL,
+		role       TEXT NOT NULL DEFAULT 'worker',
+		grp        TEXT NOT NULL DEFAULT '',
+		track      TEXT NOT NULL DEFAULT '',
+		harness    TEXT NOT NULL DEFAULT '',
+		model      TEXT NOT NULL DEFAULT '',
+		workspace  TEXT NOT NULL DEFAULT '',
+		brief      TEXT NOT NULL DEFAULT '',
+		state      TEXT NOT NULL DEFAULT 'idle',
+		doing      TEXT NOT NULL DEFAULT '',
+		verified   INTEGER NOT NULL DEFAULT 0,
+		cursor     INTEGER NOT NULL DEFAULT 0,
+		pid        INTEGER NOT NULL DEFAULT 0,
+		session_id TEXT NOT NULL DEFAULT '',
+		decision   TEXT NOT NULL DEFAULT '',
+		notes      TEXT NOT NULL DEFAULT '',
+		joined_at  INTEGER NOT NULL,
+		last_seen  INTEGER NOT NULL,
+		state_since INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (room, agent)
+	) WITHOUT ROWID;
+	CREATE TABLE messages (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		room       TEXT NOT NULL,
+		sender     TEXT NOT NULL,
+		to_list    TEXT NOT NULL DEFAULT 'all',
+		cc_list    TEXT NOT NULL DEFAULT '',
+		topic      TEXT NOT NULL DEFAULT '',
+		kind       TEXT NOT NULL DEFAULT 'msg',
+		reply_to   INTEGER NOT NULL DEFAULT 0,
+		sha        TEXT NOT NULL DEFAULT '',
+		status     TEXT NOT NULL DEFAULT '',
+		body       TEXT NOT NULL,
+		proof      TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL
+	);
+	INSERT INTO members(room, agent, joined_at, last_seen) VALUES('r', 'w', 1000, 1000);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := open(t, state)
+	msg := send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Urgent: true, Body: "ping"})
+	if !msg.Urgent {
+		t.Fatalf("sent message Urgent=false, want true")
+	}
+	pending, err := s.UrgentPending(ctx, "r", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].ID != msg.ID {
+		t.Fatalf("UrgentPending=%+v, want [%d]", pending, msg.ID)
+	}
+	if err := s.MarkUrgent(ctx, "r", "w", msg.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = s.UrgentPending(ctx, "r", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("UrgentPending after MarkUrgent=%+v, want empty", pending)
+	}
+}
+
+// Finding 1: urgent_cursor must only suppress urgent messages directly in To, never urgent CC messages.
+func TestUrgentCursorDoesNotHideUrgentCC(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	join(t, s, "r", "w", "worker", "")
+	join(t, s, "r", "other", "worker", "")
+
+	ccUrgent := send(t, s, SendOpts{Room: "r", From: "coordinator", To: "other", CC: "w", Urgent: true, Body: "cc urgent"})
+	toUrgent := send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Urgent: true, Body: "to urgent"})
+
+	if err := s.MarkUrgent(ctx, "r", "w", toUrgent.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, _, err := s.Poll(ctx, ReadOpts{Room: "r", Agent: "w"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ids(msgs), []int64{ccUrgent.ID}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Poll=%v, want urgent CC %v (and not steered To %d)", got, want, toUrgent.ID)
+	}
+}
+
+// Finding 2: if the runner acks a steer with nil and immediately returns, the watcher must still MarkUrgent.
+func TestSteerAckBeforeTurnEndStillMarksUrgent(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	s.pollInterval = 2 * time.Millisecond
+	join(t, s, "r", "w", "worker", "")
+
+	cfg := WorkerConfig{
+		Store: s,
+		Req:   SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir()},
+		RunTurn: func(_ context.Context, turn Turn) error {
+			// Let the watcher poll and park on steerCh so this goroutine runs the
+			// receive -> ack -> return -> close(turnDone) sequence without yielding.
+			time.Sleep(5 * time.Millisecond)
+			st := <-turn.Steer
+			st.Ack <- nil
+			return nil
+		},
+	}
+
+	// Run enough iterations that a select race between <-ack and <-turnDone would reliably fail without draining ack.
+	for i := range 25 {
+		msg := send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Urgent: true, Body: "steer at turn end"})
+		preempted, pending, err := runOneTurn(ctx, cfg, "work", "sid-1", false, "work")
+		if err != nil || preempted || len(pending) != 0 {
+			t.Fatalf("iter %d: runOneTurn=(%v, %v, %v), want (false, nil, nil)", i, preempted, pending, err)
+		}
+		unread, err := s.Inbox(ctx, ReadOpts{Room: "r", Agent: "w"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(unread) != 0 {
+			t.Fatalf("iter %d: steered urgent msg %d still unread in Inbox: %v", i, msg.ID, ids(unread))
+		}
+	}
+}
+
+// Finding 4: a runner that stalls on steer must time out after abortTimeout and fall back to abort+resume.
+func TestStalledSteerTimesOutAndAbortsToResume(t *testing.T) {
+	origTimeout := abortTimeout
+	abortTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { abortTimeout = origTimeout })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := open(t, t.TempDir())
+
+	inTurn1 := make(chan struct{})
+	type rec struct {
+		prompt, sid string
+		resume      bool
+	}
+	turns := make(chan rec, 4)
+	n := 0
+
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWorkerLoop(ctx, WorkerConfig{
+			Store: s,
+			Req:   SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir()},
+			RunTurn: func(turnCtx context.Context, turn Turn) error {
+				turns <- rec{turn.Prompt, turn.SessionID, turn.Resume}
+				n++
+				if n == 1 {
+					close(inTurn1)
+					// Stall: never read turn.Steer; wait until the watcher cancels turnCtx.
+					<-turnCtx.Done()
+					return turnCtx.Err()
+				}
+				cancel()
+				return nil
+			},
+		})
+	}()
+
+	t1 := <-turns
+	<-inTurn1
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Urgent: true, Body: "unblock via abort"})
+
+	select {
+	case t2 := <-turns:
+		if !t2.resume || t2.sid != t1.sid || !strings.Contains(t2.prompt, "unblock via abort") {
+			t.Fatalf("turn 2 = %+v, want resume=true sid=%q containing urgent body", t2, t1.sid)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		cancel()
+		t.Fatal("stalled steer blocked abort+resume")
+	}
+	<-done
+}
+
+// Finding 7: if the turn fails before an abort is handed to the runner, treat it as a real failure and keep urgent pending.
+func TestTurnFailureBeforeAbortIsNotClassifiedAsPreemption(t *testing.T) {
+	ctx := context.Background()
+	state := t.TempDir()
+	s := open(t, state)
+	s.pollInterval = 5 * time.Millisecond
+	j, err := OpenJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+
+	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "w", Role: "worker", Decision: "dw"}); err != nil {
+		t.Fatal(err)
+	}
+
+	inTurn := make(chan struct{})
+	crashErr := errors.New("real turn crash")
+	cfg := WorkerConfig{
+		Store:   s,
+		Journal: j,
+		Req:     SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir(), Decision: "dw"},
+		LogPath: "/log",
+		RunTurn: func(_ context.Context, turn Turn) error {
+			close(inTurn)
+			st := <-turn.Steer
+			st.Ack <- errors.New("steer unsupported")
+			// Crash immediately without accepting the subsequent Abort.
+			return crashErr
+		},
+	}
+
+	type res struct {
+		preempted bool
+		pending   []Message
+		err       error
+	}
+	out := make(chan res, 1)
+	go func() {
+		p, pend, err := runOneTurn(ctx, cfg, "work", "sid-1", false, "work")
+		out <- res{p, pend, err}
+	}()
+
+	<-inTurn
+	msg := send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Urgent: true, Body: "keep pending"})
+
+	r := <-out
+	if r.preempted {
+		t.Fatalf("real crash classified as preempted (pending=%v, err=%v)", ids(r.pending), r.err)
+	}
+	if !errors.Is(r.err, crashErr) {
+		t.Fatalf("err=%v, want %v", r.err, crashErr)
+	}
+	if len(r.pending) != 0 {
+		t.Fatalf("pending=%v, want nil so Wait delivers it later", ids(r.pending))
+	}
+	m, err := s.GetMember(ctx, "r", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.State != "blocked" {
+		t.Fatalf("member state=%q, want blocked", m.State)
+	}
+	pending, err := s.UrgentPending(ctx, "r", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ids(pending), []int64{msg.ID}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("UrgentPending=%v, want %v unmarked", got, want)
+	}
+}
+
+// Finding 8: concurrent Open calls racing on an old-schema DB must all succeed without busy or duplicate-column errors.
+func TestConcurrentOpenMigration(t *testing.T) {
+	const oldSchema = `
+	CREATE TABLE members (
+		room       TEXT NOT NULL,
+		agent      TEXT NOT NULL,
+		role       TEXT NOT NULL DEFAULT 'worker',
+		grp        TEXT NOT NULL DEFAULT '',
+		track      TEXT NOT NULL DEFAULT '',
+		harness    TEXT NOT NULL DEFAULT '',
+		model      TEXT NOT NULL DEFAULT '',
+		workspace  TEXT NOT NULL DEFAULT '',
+		brief      TEXT NOT NULL DEFAULT '',
+		state      TEXT NOT NULL DEFAULT 'idle',
+		doing      TEXT NOT NULL DEFAULT '',
+		verified   INTEGER NOT NULL DEFAULT 0,
+		cursor     INTEGER NOT NULL DEFAULT 0,
+		pid        INTEGER NOT NULL DEFAULT 0,
+		session_id TEXT NOT NULL DEFAULT '',
+		decision   TEXT NOT NULL DEFAULT '',
+		notes      TEXT NOT NULL DEFAULT '',
+		joined_at  INTEGER NOT NULL,
+		last_seen  INTEGER NOT NULL,
+		PRIMARY KEY (room, agent)
+	) WITHOUT ROWID;
+	CREATE TABLE messages (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		room       TEXT NOT NULL,
+		sender     TEXT NOT NULL,
+		to_list    TEXT NOT NULL DEFAULT 'all',
+		cc_list    TEXT NOT NULL DEFAULT '',
+		topic      TEXT NOT NULL DEFAULT '',
+		kind       TEXT NOT NULL DEFAULT 'msg',
+		reply_to   INTEGER NOT NULL DEFAULT 0,
+		sha        TEXT NOT NULL DEFAULT '',
+		status     TEXT NOT NULL DEFAULT '',
+		body       TEXT NOT NULL,
+		proof      TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL
+	);`
+
+	for round := range 10 {
+		state := t.TempDir()
+		if err := os.MkdirAll(Dir(state), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite", "file:"+DBPath(state)+"?_pragma=journal_mode(WAL)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(oldSchema)
+		db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		const openers = 8
+		start := make(chan struct{})
+		errs := make(chan error, openers)
+		var wg sync.WaitGroup
+		for range openers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				s, err := Open(state)
+				if err != nil {
+					errs <- err
+					return
+				}
+				_ = s.Close()
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("round %d: concurrent Open failed: %v", round, err)
+		}
 	}
 }
