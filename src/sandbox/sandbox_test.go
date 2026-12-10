@@ -231,6 +231,28 @@ func TestCovers(t *testing.T) {
 	}
 }
 
+func TestWritesHonorsDenyProtectAndTheKernelsCase(t *testing.T) {
+	home := tmp(t)
+	must(t, os.MkdirAll(home+"/Workspace/repo/secrets", 0o755))
+	must(t, os.MkdirAll(home+"/harness", 0o755))
+	p := Project{Dir: home + "/state/default"}
+	pol, err := parsePolicy([]byte(`{"Filesystem": {"Write": ["~/Workspace"], "Deny": ["~/Workspace/repo/secrets"]}}`))
+	must(t, err)
+	g := Grants{Read: []string{home + "/harness"}, Write: []string{home + "/Workspace/repo"}, Protect: []string{home + "/Workspace/repo/.git"}}
+	want := map[string]bool{
+		home + "/Workspace/repo": true, home + "/Workspace/repo/secrets": false, home + "/Workspace/repo/.git/hooks": false,
+		home + "/harness": false, home + "/state/default/x": true, home + "/Downloads": false,
+	}
+	if runtime.GOOS == "darwin" {
+		want[home+"/workspace/repo"] = true // APFS ignores case: the kernel names it ~/Workspace
+	}
+	for path, w := range want {
+		if got := Writes(p, pol, g, home, path); got != w {
+			t.Errorf("Writes(%s) = %v, want %v", path, got, w)
+		}
+	}
+}
+
 func TestLocateFindsTheNearestProject(t *testing.T) {
 	d := tmp(t)
 	must(t, os.MkdirAll(d+"/a/b/c", 0o755))

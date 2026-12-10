@@ -21,7 +21,6 @@ in
     coreutils findutils gnugrep gnused gawk diffutils less which
     git gh ripgrep fd jq yq-go curl gnumake
     go nodejs python3 awscli2 kubectl kubelogin-oidc
-    qpkgs.swarm # agent rooms over the Mac's Redis, for the swarm skills
   ] ++ lib.optionals stdenv.isDarwin [ _1password-cli ]; # op for isolation."1password"
 
   sandbox = {
@@ -42,8 +41,6 @@ in
         "GET pkg.go.dev/**"           # Go package docs, read-only
         "GET formulae.brew.sh/api/**" # Homebrew's formula index, read-only
       ];
-      # swarm's Redis on the Mac.
-      ports.host = [ 6379 ];
       # Logins the sandbox may open in the host browser, on macOS.
       browser = lib.optionals pkgs.stdenv.isDarwin
         [ "https://github.com" "https://claude.ai" "https://auth.openai.com" "https://slack.com" "http://localhost" ];
@@ -80,9 +77,6 @@ in
       # gh and git over https: the org's PRs, issues and Actions from any session.
       github = true;
     };
-
-    # A swarm worker's identity, set by the worker loop outside.
-    env.pass = options.sandbox.env.pass.default ++ [ "SWARM_AGENT" "SWARM_SESSION" "SWARM_ROOM" "SWARM_REDIS_URL" ];
 
     # Claude sessions message each other across sandboxes and projects, yours outside included.
     claude.messaging = true;

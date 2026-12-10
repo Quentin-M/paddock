@@ -13,6 +13,7 @@
 //	paddock bridge READY PAIR...     (inside a Linux sandbox: loopback ports to the launcher's sockets)
 //	paddock diagrams <file.md>...    (lint box-drawing diagrams; exit 1 on any issue)
 //	paddock memory path|context|recall|mcp|sync|search|read|sql|restore|status ...
+//	paddock swarm join|send|wait|board|spawn ...   (agent rooms in SQLite; `paddock swarm -h`)
 //	paddock handoff tool|restore     (agent hooks: ask for the handoff near compaction, restore it after)
 //	paddock warm stop|prompt|end     (claude hooks: keep an idle session's prompt cache warm, then compact it)
 //	paddock resume [QUERY]           (pick a past session of any agent, restore it, resume it)
@@ -55,7 +56,7 @@ func main() {
 
 // commands are paddock's own; any other first word goes to the agent.
 var commands = []string{"sync", "doctor", "cache", "hook", "enter", "approve", "audit", "transcript", "replay",
-	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge", "cost", "route"}
+	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge", "cost", "route", "swarm"}
 
 type args struct {
 	agent            agents.Driver
@@ -135,6 +136,8 @@ func run(argv []string) (int, error) {
 		return costCmd(env, a.rest)
 	case "route":
 		return routeCmd(env, a.rest)
+	case "swarm":
+		return swarmCmd(env, a.rest)
 	case "audit", "transcript", "replay":
 		sb, err := newSandbox(env)
 		if err != nil {
