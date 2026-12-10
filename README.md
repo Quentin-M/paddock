@@ -30,14 +30,20 @@ rules/ · skills/ · config/  (+ ~/.paddock/ machine layer)
   (`nono` on macOS, `bubblewrap` on Linux) with default-deny files and network, so agents run
   unattended without permission prompts.
 - **Cross-family review & model routing:** `config/models.yaml` maps roles (`default`, `review`,
-  `fast`, `advisor`, `slow`, `smol`, `tiny`) across Anthropic, OpenAI and Google models through a
-  gateway or native subscriptions.
+  `fast`, `advisor`, `slow`, `smol`, `tiny`, `router`, `digest`) across Anthropic, OpenAI and
+  Google models through a gateway or native subscriptions.
+- **Automatic subagent routing & cost ledger:** omp `task` spawns classify into tiers on the
+  `router` role and draw arms by uniform A/B until 30 graded outcomes per arm, then Thompson
+  sampling; every decision, guard intervention, spend and timing row lands in `ledger.db`.
+- **Agent swarms in SQLite:** `paddock swarm` provides daemonless multi-harness rooms, host-relayed
+  sandboxed worktree workers routed through the same router and ledger, and a live TUI board.
 - **Session recovery & local judge:** sessions automatically resume in their Herdr panes after a
   reboot, and `--judge` optionally gates unsandboxed host commands with a local model.
-- **Long sessions that stay cheap and on track:** at 380K tokens, 40K before compaction, the
-  agent writes a handoff file and updates its initiative file; both come back verbatim after
-  the compaction, in Claude Code and omp alike. `paddock warm` keeps an idle Claude Code
-  session's 1h prompt cache warm with short pings, asks for that handoff, then compacts it.
+- **Long sessions that stay cheap and on track:** at 380K tokens, 40K before compaction, main
+  sessions write a handoff file and update their initiative file; omp subagents get the same
+  handoff warning at 160K tokens (40K before their 200K cap). Both restore verbatim after
+  compaction. `paddock warm` keeps an idle Claude Code session's 1h prompt cache warm with short
+  pings, asks for that handoff, then compacts it.
 
 ## Rules
 
@@ -63,7 +69,7 @@ On-demand workflows linked into every harness (`skills/`):
 |---|---|
 | **Frame & rethink** | `/rethink` (first-principles 3-architecture challenge), `/reframe`, `/refine`, `/architect`, `/sharpen`, `/why` |
 | **Ambition & Pareto** | `/ambition` (10x/100x cuts, codebase halving, bug-to-property mining, invariant hunting), `/unslop`, `/no-comments`, `/no-prose` |
-| **Competing designs** | `/arena` (parallel candidates + cross-judge + graft), `/interrogate`, `/swarm` & `/swarm-rooms` (multi-harness Redis Streams rooms) |
+| **Competing designs** | `/arena` (parallel candidates + cross-judge + graft), `/interrogate`, `/swarm` & `/swarm-rooms` (multi-harness SQLite rooms) |
 | **Verification & proof** | `/proof` (UI/API/CLI/perf evidence capture), `/create-verification-skill`, `/create-formal-verification-skill` (TLA+/Lean/SMT), `/statechart`, `/benchmark-checklist`, `/tdd` |
 | **Review & hardening** | `/review` (local-first cross-family headless reviewer panel + GitHub PR thread triage/resolve), `/correct` (turn recurring mistakes into types/lints/CI), `/leak-check` |
 | **Ops & specialty** | `/homelab`, `/homelab-add-service`, `/homelab-node-red`, `/herdr`, `/leanrea` (reverse engineering), `/visual-explainer`, `/watup`, `/add-skill` |
@@ -100,6 +106,135 @@ Two shared layers accessible to every harness and worktree of a project:
   byte-verified archive sync. `--resume`, `--continue` and `paddock resume [query]` restore pruned
   sessions transparently before launching.
 
+## Subagent routing & cost ledger
+
+Model selection runs per subagent spawn so the main session never switches models mid-conversation
+and never loses its prompt cache. An optional `main_ab` list in `config/models.yaml` picks the main
+omp model uniformly at launch (when `--model` and resume flags are omitted) and logs a `main.model`
+decision attributed to the full session's spend.
+
+```
+        task spawn (omp)
+               │
+               ▼
+╭──────────────────────────────╮
+│ classifier (@router)         │   routine · standard · demanding
+╰──────────────┬───────────────╯   (confidence < 0.7 → standard)
+               ▼
+╭──────────────────────────────╮
+│ paddock route pick           │   uniform until 30 graded/arm,
+╰──────────────┬───────────────╯   then Thompson + 10% uniform
+               ▼
+╭──────────────────────────────╮   fixed:reviewer skips classifier,
+│ subagent runs on picked arm  │   stays uniform across arms
+╰──────────────┬───────────────╯
+               │  fail / cancel → retry as Name~2 one tier up
+               ▼
+╭──────────────────────────────╮
+│ session transcript           │   paddock.decision + paddock.outcome
+╰──────────────┬───────────────╯   (with 12-hex config version hash)
+               ▼
+╭──────────────────────────────╮
+│ ledger.db (SQLite)           │   paddock cost ingest · report · dataset
+╰──────────────────────────────╯
+```
+
+- **Tier classification & Thompson sampling:** `routing:` in `config/models.yaml` defines `tiers`
+  (`routine`, `standard`, `demanding`), a `classifier` (`@router`, default `gemini-4-hydrogen`) and
+  a confidence `floor` (`0.7`, below which a spawn defaults to `standard`). One batched classifier
+  call sorts all eligible `task` items by how open the solution is. Inside a tier,
+  `paddock route pick` reads `ledger.db` read-only and draws one arm: a lone arm wins outright,
+  multiple arms draw uniformly until every arm has 30 graded outcomes, then Thompson sampling on
+  `Beta(passed+1, verified-passed+1)` with 10% uniform exploration. Any error fails open to omp's
+  configured model.
+- **Escalating retries & manual labels:** when a routed subagent fails or is cancelled, the parent
+  gets a stamped retry name (`Name~2`, incrementing on further retries). Spawning under that name
+  skips the classifier, runs one tier up, and records `rejected_by` on the failed attempt. In omp,
+  `/route accept|reject [id or name]` records a manual grade.
+- **Reviewer A/B:** `routing.fixed` (such as `reviewer: [gpt-6.1-sol, gpt-6.2-sol]`) skips the
+  classifier and stays on uniform selection regardless of outcome counts, so a reviewer that
+  approves everything cannot win the bandit. Reviewer picks are graded only on evidence stamped
+  after the verdict: a `PASS` passes when the reviewed work is later confirmed without failing and
+  fails if it later fails; `CHANGES_NEEDED` fails when the reviewed work is later accepted without
+  retry.
+- **Cost guards & subagent handoffs:** `paddock-guard.ts` blocks `bash` file reads (`cat`, `nl`,
+  `head`, `tail`, `sed -n`) in favor of `read`, reduces verbose test and build logs (Go, pytest,
+  Jest/Vitest/Mocha/Bun, Cargo, Maven, Gradle) to summaries and failing assertions, runs a 50/50
+  A/B on large main-session tool outputs (>= 8 KB) between omp's cap and a <= 1 KB `@digest`
+  summary while watching 10 turns for refetches, and prepends a command-only brief to `sonic`
+  subagents. omp subagents compact at 200K tokens and receive a handoff warning at 160K tokens.
+- **Versioned ledger & reports:** every sync writes `cost/config.json` with a 12-hex SHA-256
+  version hash per intervention, copied into every `paddock.decision` entry so arm stats and
+  reports stay scoped to the active config version. `paddock cost ingest` reads transcripts into
+  `ledger.db`, `paddock cost report` prints pass rates with 90% Wilson intervals, `$/PASS`, refetch
+  rate, `CHANGES-NEEDED` rate, `$/REVIEW`, median TTFT and decode tok/s (p50/p10), and
+  `paddock cost dataset` exports redacted JSON lines.
+
+```sh
+paddock cost report --by intervention    # pass rates (90% CI), $/PASS, refetch, CHANGES-NEEDED
+paddock cost report --by model           # spend, tokens, context p50/p90, TTFT p50, decode tok/s
+paddock cost report --by agent           # breakdown by harness/agent kind with timing
+paddock cost dataset --kind route        # redacted decisions and outcomes as JSON lines
+```
+
+## Swarm
+
+`paddock swarm` coordinates multi-agent work through durable rooms stored in one SQLite database
+(`swarm.db` in WAL mode) with no daemon and no network. Claude Code, omp and sandboxed sessions
+share rooms directly.
+
+```
+╭──────────────────────────────╮
+│ coordinator (sandboxed)      │   enqueues spawn_requests, sends & waits
+╰──────────────┬───────────────╯
+               ▼
+╭──────────────────────────────╮
+│ swarm.db (SQLite WAL)        │   rooms · members · messages · cursors
+╰──────────────┬───────────────╯   (board TUI reads swarm.db + live logs)
+               │  host relay validates paths, routes model
+               ▼
+╭──────────────────────────────╮
+│ workers & verifier (sandbox) │   own git worktrees, HMAC turn tokens
+╰──────────────┬───────────────╯
+               │  host worker loop grades verdicts
+               ▼
+╭──────────────────────────────╮
+│ swarm-journal/journal.db     │   host-only → ingested into ledger.db
+╰──────────────────────────────╯
+```
+
+- **Durable rooms & per-member cursors:** members `join` a room, publish `state` (`--doing`),
+  `send` targeted (`--to`, `@group`, `all`, `--cc`) or typed (`msg`, `question`, `verdict`, `fyi`,
+  `stop`, `done`) posts, and read via `poll` or blocking `wait` (`--wake-kinds`, `--kind`; exit
+  `0` delivered, `10` timeout, `11` shutdown). `inbox`, `tail`, `history`, `thread` and `search`
+  inspect messages without advancing cursors; `notes` (up to 16 KB) persist across respawns;
+  `room roll <old> <new>` moves roster and notes and redirects old-room commands.
+- **Host-relayed sandboxed spawns:** `paddock swarm spawn` launches headless workers in per-track
+  git worktrees, always inside a devenv sandbox. From inside a sandbox, `spawn` queues a request in
+  `spawn_requests` for the parent host launcher relay, which checks workspace writability, brief
+  readability, harness and `config/models.yaml` before starting a detached worker loop. Workers run
+  their brief, sleep on `wait` between turns, and resume their session on respawn.
+- **Shared router & HMAC-graded verdicts:** omitting `--model` routes the spawn through the same
+  `routing:` block: `verifier` draws from `routing.fixed.reviewer`, `deep` from `demanding`, and
+  other workers classify their track brief on `@router` and draw from `swarm/1` outcomes in
+  `ledger.db` (defaulting to `omp`, or filtering to Anthropic models for `--harness claude`). Host
+  processes append decisions and outcomes to `swarm-journal/journal.db` (outside sandbox grants),
+  ingested into `ledger.db` by `paddock cost`. Each worker turn gets a per-turn secret
+  (`SWARM_TURN_TOKEN`) used to HMAC-SHA256 sign its posts, so only verified turns grade worker or
+  verifier picks.
+- **Live TUI board:** `paddock swarm board` opens a live-room picker (or `--room R` directly,
+  `--once` for a snapshot, `--bell` for alerts) showing member cards with live token and USD usage
+  tailed from session transcripts, the spawn queue, posts, full message view, worker logs,
+  filtering, thread view and compose.
+
+```sh
+paddock swarm title "Auth refactor"
+paddock swarm spawn --as auth-db --track "Sessions" --workspace ../wt/auth-db --brief brief.md
+paddock swarm wait --wake-kinds question,verdict,done,system --timeout 1800
+paddock swarm board                      # live room picker and TUI
+paddock swarm verify auth-db && paddock swarm done "Verified and merged."
+```
+
 ## Sandbox & launch
 
 ```sh
@@ -130,3 +265,6 @@ to a project's `devenv.nix` show a diff for one-key approval before launch.
 | `paddock audit\|transcript\|replay` | Inspect past `nono` sandbox sessions (macOS) |
 | `paddock diagrams <file.md>` | Lint box-drawing diagrams in Markdown files |
 | `paddock judge fetch\|train\|gate\|bench` | Manage and benchmark the local command judge |
+| `paddock cost ingest\|report\|dataset` | Ingest transcripts and swarm journal into `ledger.db`, report spend/routing/speed, or export redacted JSONL |
+| `paddock route pick` | Draw a model arm for a routing tier from `ledger.db` stats (JSON stdin/stdout) |
+| `paddock swarm <subcommand>` | SQLite agent rooms: `rooms`, `title`, `join`, `state`, `roster`, `send`, `poll`, `wait`, `inbox`, `tail`, `history`, `thread`, `search`, `notes`, `verify`, `stop`, `done`, `stats`, `board`, `room roll`, `archive`, `unarchive`, `clear`, `logs`, `spawn`, `doctor` |
