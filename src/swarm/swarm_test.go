@@ -504,7 +504,7 @@ func boardSnap() Snapshot {
 			{Agent: "coordinator", Role: "coordinator", Harness: "omp", State: "waiting", StateSince: at(45 * time.Second), LastSeen: at(0)},
 			{Agent: "db", Role: "worker", Harness: "claude", Model: "claude-sonnet-5-5", State: "working", StateSince: at(3 * time.Minute),
 				Track: "schema", Doing: "migrating", Verified: true, SessionID: "s-db", LastSeen: at(0)},
-			{Agent: "api", Role: "worker", Harness: "codex", State: "blocked", LastSeen: at(0)},
+			{Agent: "api", Role: "worker", Harness: "omp", State: "blocked", LastSeen: at(0)},
 		},
 		Unread: map[string]int{"coordinator": 2},
 		Usage:  map[string]Usage{"db": {Input: 1000, Output: 500, CacheRead: 20000, USD: 0.42, Calls: 3}},
@@ -541,7 +541,7 @@ func TestBoardShowsUnitsUsageAndTheSelectedPost(t *testing.T) {
 	}
 
 	unit := Render(snap, View{Unit: 3, UnitFilter: true}, 140, 60, false)
-	for _, want := range []string{"Posts · 2 total", "unit api", "role          worker", "harness       codex · default model", "usage         -"} {
+	for _, want := range []string{"Posts · 2 total", "unit api", "role          worker", "harness       omp · default model", "usage         -"} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit api lacks %q:\n%s", want, unit)
 		}
