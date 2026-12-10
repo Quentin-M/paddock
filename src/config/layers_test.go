@@ -101,10 +101,13 @@ func TestInstructionsExact(t *testing.T) {
 	sheet := "## pstack models\n\npstack per-role model choices (override the skill defaults), one line per role:\n\n```\n"
 	omp := "# BASE\n\n# EXTRA\n\nRULE-A\n\nRULE-B\n\nRULE-EXTRA\n\n" + sheet +
 		"judgment and prose: gw/big\ninterrogate reviewers: gw/big, gw/rev\n```\n\nSTYLE-BODY\n"
-	if got := f.set.Instructions(f.gw, "omp"); got != omp {
+	if got := f.set.Instructions(f.gw, "omp", true); got != omp {
 		t.Fatalf("got\n%s\nwant\n%s", got, omp)
 	}
-	if got := (&Layers{Root: t.TempDir()}).Instructions(f.gw, "omp"); got != "\n" {
+	if got := f.set.Instructions(f.gw, "omp", false); got != strings.TrimSuffix(omp, "\n\nSTYLE-BODY\n")+"\n" {
+		t.Fatalf("without style: %q", got)
+	}
+	if got := (&Layers{Root: t.TempDir()}).Instructions(f.gw, "omp", true); got != "\n" {
 		t.Fatalf("%q", got)
 	}
 }

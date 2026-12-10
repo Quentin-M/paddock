@@ -1,10 +1,13 @@
 package agents
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -171,6 +174,13 @@ func Prepare(ctx *Ctx, d Driver, l Launch) (Plan, error) {
 		return Plan{}, fmt.Errorf("%s not found on PATH", sp.Bin)
 	}
 	argv := []string{bin}
+	ctx.Env.Unset(MainDecisionEnv)
+	if sp.Name == "omp" && l.Model == "" && !gives(l.Args, ompKeepsModel) {
+		if arms := ctx.Models.MainAB(sp.Name); arms != nil {
+			l.Model = arms[pickArm(len(arms))]
+			ctx.Env.Set(MainDecisionEnv, mainDecision(arms, l.Model))
+		}
+	}
 	if l.Model != "" && sp.ModelFlag != "" {
 		resolved := ctx.Models.ResolveFlag(sp.Name, l.Model)
 		argv = append(argv, sp.ModelFlag, resolved)
@@ -191,6 +201,33 @@ func Prepare(ctx *Ctx, d Driver, l Launch) (Plan, error) {
 		argv = append(argv, mode...)
 	}
 	return Plan{Argv: append(argv, args...), Env: ctx.Env}, nil
+}
+
+// MainDecisionEnv carries the main-model A/B pick, a paddock.decision entry, to the session.
+const MainDecisionEnv = "PADDOCK_MAIN_DECISION"
+
+// ompKeepsModel are the omp flags that already fix the session's model: a resume keeps its own.
+var ompKeepsModel = []string{"--model", "-m", "--resume", "-r", "--continue", "-c"}
+
+// pickArm draws an index in [0, n) uniformly; tests replace it.
+var pickArm = func(n int) int {
+	i, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		return 0
+	}
+	return int(i.Int64())
+}
+
+func mainDecision(arms []string, model string) string {
+	id := make([]byte, 8)
+	_, _ = rand.Read(id)
+	b, _ := json.Marshal(map[string]any{
+		"v": 1, "id": hex.EncodeToString(id), "kind": "main.model", "intervention": "main.model/1", "version": costVersion(mainModelConfig(arms)), "variant": model,
+		"agent":  map[string]any{"kind": "main", "id": "", "name": "main"},
+		"input":  map[string]any{"arms": arms},
+		"action": map[string]any{"model": model},
+	})
+	return string(b)
 }
 
 // gives reports whether the user's args already set one of flags, which then defer to them.
@@ -216,10 +253,11 @@ func gives(args, flags []string) bool {
 // its binary, its state dir with the startup config protected, the layers its skills link into,
 // the hosts of the gateway and of its own logins, and where its sessions message each other.
 func Grants(ctx *Ctx) sandbox.Grants {
-	// Inside, the archive is read-only: a session there restores from it and indexes into its own
-	// dir, and only the host archives and prunes.
+	// Inside, the archive and the cost ledger are read-only: a session there restores from the
+	// archive, reads arm stats from the ledger and indexes into its own dir, and only the host
+	// archives, ingests and prunes.
 	g := sandbox.Grants{
-		Read:  append(slices.Clone(ctx.Layers.Dirs), ctx.Self(), filepath.Join(ctx.State, "memory")),
+		Read:  append(slices.Clone(ctx.Layers.Dirs), ctx.Self(), filepath.Join(ctx.State, "memory"), filepath.Join(ctx.State, "cost")),
 		Write: []string{memory.IndexDir(ctx.State)},
 		Hosts: ctx.Models.Gateway.Hosts(),
 		Env:   append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_DEFAULT", "REVIEW_AUTHOR_MODEL"}, config.GatewayVars...),

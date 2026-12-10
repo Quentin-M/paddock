@@ -1,6 +1,9 @@
 package agents
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -339,5 +342,167 @@ func TestGrantsProtectNativeHomes(t *testing.T) {
 	}
 	if slices.Contains(g.Env, "HARNESS_LAYERS") {
 		t.Error("HARNESS_LAYERS still let in")
+	}
+}
+
+func TestOmpSyncRendersCostProgram(t *testing.T) {
+	m := gateway()
+	m.Raw["routing"] = map[string]any{"agents": []any{"task"}, "classifier": "@router", "floor": 0.7,
+		"tiers": map[string]any{"routine": []any{"small"}, "standard": []any{"big"}}}
+	ctx := fixture(t, m)
+	write(t, filepath.Join(ctx.Root, "rules", "engineering.md"), "RULE-A\n", 0o644)
+	d := (omp{}).Home(ctx)
+	write(t, filepath.Join(d, "config.yml"), "tools:\n  artifactSpillThreshold: 50\nbashInterceptor:\n  enabled: true\n", 0o644)
+	if err := (omp{}).Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cfg := readYAML(t, filepath.Join(d, "config.yml"))
+	tools := cfg["tools"].(map[string]any)
+	if tools["artifactHeadBytes"] != 4 || tools["artifactTailBytes"] != 4 || tools["artifactSpillThreshold"] != 8 || tools["outputMaxColumns"] != 256 {
+		t.Errorf("tools = %v", tools)
+	}
+	if cfg["bashInterceptor"].(map[string]any)["enabled"] != false || cfg["find"].(map[string]any)["enabled"] != "on" ||
+		cfg["mcp"].(map[string]any)["evalNamespaces"] != true {
+		t.Errorf("owned keys: %v %v %v", cfg["bashInterceptor"], cfg["find"], cfg["mcp"])
+	}
+	over := cfg["task"].(map[string]any)["agentCompactionThresholdOverrides"].(map[string]any)
+	if len(over) != 11 || over["sonic"] != 200000 || over["poteto-agent"] != 200000 {
+		t.Errorf("compaction overrides = %v", over)
+	}
+	if len(cfg["skills"].(map[string]any)["manualSkills"].([]any)) != 9 {
+		t.Errorf("manualSkills = %v", cfg["skills"])
+	}
+	agents, _ := os.ReadFile(filepath.Join(d, "AGENTS.md"))
+	if strings.Contains(string(agents), "STYLE-BODY") || !strings.Contains(string(agents), "RULE-A") {
+		t.Errorf("AGENTS.md = %q", agents)
+	}
+	raw, err := os.ReadFile(filepath.Join(ctx.State, "cost", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cost struct {
+		SHA           string
+		Interventions []struct {
+			ID      string
+			Version string
+			Config  map[string]any
+		}
+	}
+	if err := json.Unmarshal(raw, &cost); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	versions := map[string]string{}
+	for _, iv := range cost.Interventions {
+		ids = append(ids, iv.ID)
+		versions[iv.ID] = iv.Version
+		if iv.ID == "role.task/1" && iv.Config["model"] != "gw/small" {
+			t.Errorf("role.task = %v", iv.Config)
+		}
+		if iv.ID == "guard.cap/1" && (iv.Config["tools.artifactSpillThreshold"] != 8.0 || iv.Config["tools.artifactHeadBytes"] != 4.0 || iv.Config["tools.outputMaxColumns"] != 256.0) {
+			t.Errorf("guard.cap = %v", iv.Config)
+		}
+	}
+	want := []string{"guard.cap/1", "guard.block/1", "guard.reduce/1", "guard.digest/1", "guard.brief/1", "route/1",
+		"compaction.subagent/1", "mcp.eval/1", "role.task/1", "context.dedupe/1"}
+	if !slices.Equal(ids, want) {
+		t.Errorf("interventions = %v, want %v", ids, want)
+	}
+	sum := sha256.Sum256([]byte(`{"model":"gw/small"}`))
+	if got, want := versions["role.task/1"], hex.EncodeToString(sum[:])[:12]; got != want {
+		t.Errorf("role.task version = %q, want the first 12 hex of sha256 of its config, %q", got, want)
+	}
+	seen := map[string]string{}
+	for id, v := range versions {
+		if len(v) != 12 || strings.Trim(v, "0123456789abcdef") != "" {
+			t.Errorf("%s version = %q, want 12 hex", id, v)
+		}
+		if other, dup := seen[v]; dup {
+			t.Errorf("%s and %s share version %s", id, other, v)
+		}
+		seen[v] = id
+	}
+
+	route, _ := os.ReadFile(filepath.Join(d, ompRouteExt))
+	wantRoute := `{"intervention":"route/1","agents":["task"],"classifier":"@router","floor":0.7,"timeout_ms":4000,` +
+		`"order":["routine","standard"],"tiers":{"routine":["gw/small"],"standard":["gw/big"]},"version":"` + versions["route/1"] + `"}`
+	if !strings.Contains(string(route), wantRoute) || strings.Contains(string(route), "__") {
+		t.Errorf("route extension = %q, want %s", route, wantRoute)
+	}
+	guard, _ := os.ReadFile(filepath.Join(d, ompGuardExt))
+	wantGuard := `{"block":{"intervention":"guard.block/1","version":"` + versions["guard.block/1"] + `","enabled":true},` +
+		`"reduce":{"intervention":"guard.reduce/1","version":"` + versions["guard.reduce/1"] + `","enabled":true},` +
+		`"digest":{"intervention":"guard.digest/1","version":"` + versions["guard.digest/1"] + `","role":"@digest","share":0.5,"min_bytes":8192,"main_only":true,"timeout_ms":8000},` +
+		`"brief":{"intervention":"guard.brief/1","version":"` + versions["guard.brief/1"] + `","agents":["sonic"]}}`
+	if !strings.Contains(string(guard), wantGuard) || strings.Contains(string(guard), "__") {
+		t.Errorf("guard extension = %q, want %s", guard, wantGuard)
+	}
+}
+
+func TestCostVersionNamesTheConfig(t *testing.T) {
+	a := costVersion(map[string]any{"head": 4, "tail": 4})
+	if b := costVersion(map[string]any{"tail": 4, "head": 4}); a != b {
+		t.Errorf("key order changed the version: %s vs %s", a, b)
+	}
+	if b := costVersion(map[string]any{"head": 4, "tail": 8}); a == b {
+		t.Errorf("a changed value kept version %s", a)
+	}
+}
+
+func TestMainABPicksOneModelAndRecordsIt(t *testing.T) {
+	m := gateway()
+	m.Raw["main_ab"] = []any{"big", "rev"}
+	ctx := fixture(t, m)
+	old := pickArm
+	defer func() { pickArm = old }()
+	pickArm = func(n int) int { return 1 }
+	p, err := Prepare(ctx, omp{}, Launch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Argv[1] != "--model" || p.Argv[2] != "gw/rev" {
+		t.Fatalf("argv = %v", p.Argv)
+	}
+	var d map[string]any
+	if err := json.Unmarshal([]byte(p.Env[MainDecisionEnv]), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d["kind"] != "main.model" || d["intervention"] != "main.model/1" || d["variant"] != "gw/rev" || len(d["id"].(string)) != 16 ||
+		d["version"] != costVersion(mainModelConfig([]string{"gw/big", "gw/rev"})) {
+		t.Errorf("decision = %v", d)
+	}
+	if err := (omp{}).Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cfgRaw, err := os.ReadFile(filepath.Join(ctx.State, "cost", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registered struct {
+		Interventions []struct{ ID, Kind, Version string }
+	}
+	if err := json.Unmarshal(cfgRaw, &registered); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, iv := range registered.Interventions {
+		if iv.ID == "main.model/1" {
+			found = true
+			if iv.Version != d["version"] || iv.Kind != "main.model" {
+				t.Errorf("config.json main.model = %+v, decision version %v", iv, d["version"])
+			}
+		}
+	}
+	if !found {
+		t.Errorf("main.model/1 not registered in config.json: %s", cfgRaw)
+	}
+	for _, args := range [][]string{{"--model", "gw/big"}, {"-m", "gw/big"}, {"--model=gw/big"}, {"--resume", "abc"}, {"-r", "abc"}, {"--continue"}, {"-c"}} {
+		p, err = Prepare(ctx, omp{}, Launch{Args: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, set := p.Env[MainDecisionEnv]; set || !slices.Equal(p.Argv[len(p.Argv)-len(args):], args) || slices.Contains(p.Argv, "gw/rev") {
+			t.Errorf("%v: A/B must stay off, got argv %v, decision %q", args, p.Argv, p.Env[MainDecisionEnv])
+		}
 	}
 }

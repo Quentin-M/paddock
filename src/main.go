@@ -55,7 +55,7 @@ func main() {
 
 // commands are paddock's own; any other first word goes to the agent.
 var commands = []string{"sync", "doctor", "cache", "hook", "enter", "approve", "audit", "transcript", "replay",
-	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge"}
+	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge", "cost", "route"}
 
 type args struct {
 	agent            agents.Driver
@@ -131,6 +131,10 @@ func run(argv []string) (int, error) {
 		return warmCmd(env, a.rest)
 	case "judge":
 		return 0, judgeCmd(env, a.rest)
+	case "cost":
+		return costCmd(env, a.rest)
+	case "route":
+		return routeCmd(env, a.rest)
 	case "audit", "transcript", "replay":
 		sb, err := newSandbox(env)
 		if err != nil {

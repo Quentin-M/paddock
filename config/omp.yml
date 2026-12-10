@@ -56,6 +56,23 @@ autolearn:
   autoContinue: true
 bash:
   allowCompoundCommands: true
+bashInterceptor:
+  enabled: false
+find:
+  enabled: 'on'
+mcp:
+  evalNamespaces: true
+skills:
+  manualSkills:
+  - ambition
+  - rethink
+  - swarm
+  - swarm-rooms
+  - verify-template
+  - leanrea
+  - visual-explainer
+  - add-skill
+  - herdr
 astGrep:
   enabled: true
 computer:
@@ -78,8 +95,24 @@ task:
   agentModelOverrides:
     reviewer: '@review'
     security-reviewer: '@review'
+  agentCompactionThresholdOverrides:
+    task: 200000
+    sonic: 200000
+    scout: 200000
+    reviewer: 200000
+    security-reviewer: 200000
+    comment-sicko: 200000
+    designer: 200000
+    engineer: 200000
+    lead: 200000
+    poteto-agent: 200000
+    verifier: 200000
 tools:
   outputMaxColumns: 256
+  # KB: 4 KB head and 4 KB tail inline, the rest in an artifact once a result passes 8 KB.
+  artifactHeadBytes: 4
+  artifactTailBytes: 4
+  artifactSpillThreshold: 8
 dev:
   autoqaConsent: granted
 read:

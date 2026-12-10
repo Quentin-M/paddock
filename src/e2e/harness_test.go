@@ -398,7 +398,6 @@ func TestInstructionOrderAndPstackSheet(t *testing.T) {
 	}
 	contains(t, text, "judgment and prose: gw/big", "sheet")
 	contains(t, text, "interrogate reviewers: gw/big, gw/rev", "sheet")
-	contains(t, text, "STYLE-BODY", "omp style")
 	eq(t, strings.TrimSpace(read(t, f.omp("APPEND_SYSTEM.md"))), "STYLE-BODY", "APPEND_SYSTEM")
 }
 
@@ -1097,4 +1096,60 @@ echo '{"type":"message_end","message":{"role":"assistant","provider":"gw","model
 	out, code = cache("--claude", "cache")
 	eq(t, code, 0, "claude alone passes")
 	eq(t, strings.Count(out, "\n"), 1, "only the flagged agent runs")
+}
+
+func TestOmpCostProgramRendering(t *testing.T) {
+	f := newFixture(t)
+	write(t, f.root+"/config/models.yaml", read(t, filepath.Join(code, "config", "models.yaml")))
+	write(t, f.root+"/rules/communication.md", read(t, filepath.Join(code, "rules", "communication.md")))
+	f.run("sync")
+	eq(t, strings.Count(read(t, f.omp("AGENTS.md")), "# Communication"), 0, "omp AGENTS.md style copies")
+	eq(t, strings.Count(read(t, f.omp("APPEND_SYSTEM.md")), "# Communication"), 1, "omp APPEND_SYSTEM style copies")
+	eq(t, strings.Count(read(t, f.claude("CLAUDE.md")), "# Communication"), 1, "claude CLAUDE.md style copies")
+	if strings.Contains(read(t, f.omp("APPEND_SYSTEM.md")), "Glyph kit") {
+		t.Error("diagram kit is a skill, not part of the style")
+	}
+	cfg := readYAML(t, f.omp("config.yml"))
+	eq(t, get(cfg, "mcp", "evalNamespaces"), true, "mcp.evalNamespaces")
+	eq(t, get(cfg, "tools", "artifactHeadBytes"), 4, "artifactHeadBytes")
+	eq(t, get(cfg, "tools", "artifactTailBytes"), 4, "artifactTailBytes")
+	eq(t, get(cfg, "tools", "artifactSpillThreshold"), 8, "artifactSpillThreshold")
+	eq(t, get(cfg, "bashInterceptor", "enabled"), false, "bashInterceptor")
+	eq(t, get(cfg, "find", "enabled"), "on", "find")
+	eq(t, get(cfg, "computer", "enabled"), true, "computer")
+	eq(t, len(get(cfg, "skills", "manualSkills").([]any)), 9, "manualSkills")
+	eq(t, len(get(cfg, "task", "agentCompactionThresholdOverrides").(map[string]any)), 11, "compaction overrides")
+	roles := get(cfg, "modelRoles").(map[string]any)
+	eq(t, roles["router"], "agentgateway/gemini-4-hydrogen", "router role")
+	eq(t, roles["digest"], "agentgateway/gemini-4-hydrogen", "digest role")
+	eq(t, roles["task"], "agentgateway/gemini-4-neon", "task role")
+	for _, ext := range []string{"guard", "route", "handoff"} {
+		src := read(t, f.omp("extensions/paddock-"+ext+".ts"))
+		if strings.Contains(src, "__GUARD__") || strings.Contains(src, "__ROUTING__") || strings.Contains(src, "__SUB_WARN_AT__") || strings.Contains(src, "__PADDOCK__") {
+			t.Errorf("paddock-%s.ts has an unreplaced placeholder", ext)
+		}
+	}
+	for ext, ph := range map[string]string{"guard": "const CONFIG = ", "route": "const CONFIG = "} {
+		src := read(t, f.omp("extensions/paddock-"+ext+".ts"))
+		i := strings.Index(src, ph)
+		if i < 0 {
+			continue
+		}
+		var v map[string]any
+		if err := json.NewDecoder(strings.NewReader(src[i+len(ph):])).Decode(&v); err != nil {
+			t.Errorf("paddock-%s.ts config is not JSON: %v", ext, err)
+		}
+	}
+	var cost struct {
+		Interventions []struct{ ID string }
+	}
+	if err := json.Unmarshal([]byte(read(t, f.p("cost/config.json"))), &cost); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, iv := range cost.Interventions {
+		ids = append(ids, iv.ID)
+	}
+	eq(t, ids, []string{"guard.cap/1", "guard.block/1", "guard.reduce/1", "guard.digest/1", "guard.brief/1", "route/1",
+		"compaction.subagent/1", "mcp.eval/1", "role.task/1", "context.dedupe/1"}, "cost interventions")
 }
