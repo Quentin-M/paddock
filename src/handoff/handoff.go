@@ -22,6 +22,14 @@ import (
 // which leaves the agent about 40K tokens to write both files.
 const WarnAt = 380_000
 
+// SubWarnAt is the warning size for an omp subagent, which compacts at its 200K cap: 40K tokens
+// of room to write its note.
+const SubWarnAt = 160_000
+
+// ompAdvisorID is the agent id omp gives an advisor's tool calls, which reach the advising
+// session's hooks under that session's id.
+const ompAdvisorID = "advisor"
+
 // maxFile bounds what Restore reads back from each file.
 const maxFile = 64 << 10
 
@@ -30,13 +38,15 @@ const initiativeKey = "Initiative:"
 
 // Input is the hook payload: claude's on stdin, or the same fields from omp's extension, which
 // sends the context size itself in Tokens. claude sets AgentID only on a subagent's or
-// teammate's tool call, which carries its parent's session_id and transcript.
+// teammate's tool call, which carries its parent's session_id and transcript. omp's extension
+// sets Harness to "omp" and, for a subagent, its own session_id with AgentID.
 type Input struct {
 	SessionID  string `json:"session_id"`
 	Cwd        string `json:"cwd"`
 	Transcript string `json:"transcript_path"`
 	Tokens     int    `json:"tokens"`
 	AgentID    string `json:"agent_id"`
+	Harness    string `json:"harness"`
 }
 
 // Read decodes a hook payload; it must name a session and an absolute cwd.
@@ -59,12 +69,18 @@ func Path(state, session string) string { return filepath.Join(state, "handoff",
 
 func marker(state, session string) string { return Path(state, session) + ".warned" }
 
-// Tool returns the warning when the main thread's context has reached WarnAt and this compaction
-// cycle has not been warned yet; "" otherwise, and always "" for a subagent's call, whose small
-// context would write the parent's handoff and spend the parent's one warning.
+// Tool returns the warning when the context has reached the warning size and this compaction
+// cycle has not been warned yet; "" otherwise. A claude subagent's call never warns: its small
+// context would write the parent's handoff and spend the parent's one warning. An omp subagent
+// has its own session and handoff file, and warns at SubWarnAt.
 func Tool(state string, in Input) (string, error) {
-	if in.AgentID != "" {
+	sub := in.AgentID != "" && in.Harness == "omp"
+	if in.AgentID != "" && (!sub || in.AgentID == ompAdvisorID) {
 		return "", nil
+	}
+	warnAt := WarnAt
+	if sub {
+		warnAt = SubWarnAt
 	}
 	tokens := in.Tokens
 	if tokens == 0 && in.Transcript != "" {
@@ -74,7 +90,7 @@ func Tool(state string, in Input) (string, error) {
 		}
 		tokens = t
 	}
-	if tokens < WarnAt {
+	if tokens < warnAt {
 		return "", nil
 	}
 	m := marker(state, in.SessionID)
@@ -91,6 +107,10 @@ func Tool(state string, in Input) (string, error) {
 	}
 	if err := f.Close(); err != nil {
 		return "", err
+	}
+	if sub {
+		return fmt.Sprintf("Context is at %dK tokens and compacts soon. Before your next step, write %s: your goal, what is done, what is next, and the files you touched. Keep it short. It comes back to you after the compaction.",
+			tokens/1000, Path(state, in.SessionID)), nil
 	}
 	return fmt.Sprintf("Context is at %dK tokens and compacts at about 420K. Before your next step, while you still hold the full context:\n%s",
 		tokens/1000, Request(state, in.SessionID)), nil
