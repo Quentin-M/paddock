@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Quentin-M/paddock/agents"
+	"github.com/Quentin-M/paddock/cost"
 	"github.com/Quentin-M/paddock/memory"
 	"github.com/Quentin-M/paddock/sys"
 )
@@ -73,7 +74,11 @@ func memoryCmd(env sys.Env, argv []string) (int, error) {
 		if err := fs.Parse(rest); err != nil {
 			return 2, err
 		}
-		return 0, memorySync(ctx, state, *prune, *dry, os.Stdout)
+		if err := memorySync(ctx, state, *prune, *dry, os.Stdout); err != nil {
+			return 0, err
+		}
+		costIngest(ctx, state)
+		return 0, nil
 	case "search":
 		return memorySearch(ctx, state, rest)
 	case "read":
@@ -192,6 +197,21 @@ func memoryMCP(ctx context.Context, env sys.Env, state string) error {
 	cwd, _ := os.Getwd()
 	s := &memory.Server{Index: x, Project: memory.Project(cwd), Sync: func() { spawnSync(env, state, false) }}
 	return s.Serve(ctx, os.Stdin, os.Stdout)
+}
+
+// costIngest reads the new transcript lines into the cost ledger. A failure is printed and never
+// fails the sync.
+func costIngest(ctx context.Context, state string) {
+	st, err := cost.Ingest(ctx, state)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "paddock memory sync: cost ingest:", err)
+		return
+	}
+	fmt.Fprintf(os.Stdout, "%s cost: %d requests, %d decisions, %d outcomes, %d interventions\n", time.Now().UTC().Format(time.RFC3339),
+		st.Requests, st.Decisions, st.Outcomes, st.Interventions)
+	for _, f := range st.Failed {
+		fmt.Fprintln(os.Stderr, "paddock memory sync: cost ingest failed:", f)
+	}
 }
 
 // memorySync archives what is new on disk (on the host), indexes it, and with prune deletes the

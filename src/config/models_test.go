@@ -184,3 +184,37 @@ func TestKeyValue(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRoutingAndMainABQualifyModels(t *testing.T) {
+	d := t.TempDir()
+	write(t, filepath.Join(d, "models.yaml"), models+`routing:
+  agents: [task]
+  classifier: "@router"
+  floor: 0.7
+  tiers:
+    routine: [small, rev]
+    standard: [big]
+main_ab: [big, small]
+`)
+	c, err := Load(filepath.Join(d, "models.yaml"), filepath.Join(d, "none"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Gateway = Gateway{URL: "https://gw.example"}
+	got, ok := c.Routing("omp")
+	want := Routing{Intervention: "route/1", Agents: []string{"task"}, Classifier: "@router", Floor: 0.7, TimeoutMS: 4000,
+		Order: []string{"routine", "standard"}, Tiers: map[string][]string{"routine": {"gw/small", "gw/rev"}, "standard": {"gw/big"}}}
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("routing = %+v, %v; want %+v", got, ok, want)
+	}
+	if ab := c.MainAB("omp"); !reflect.DeepEqual(ab, []string{"gw/big", "gw/small"}) {
+		t.Fatalf("main_ab = %v", ab)
+	}
+	c.Gateway = Gateway{}
+	if _, ok := c.Routing("omp"); ok {
+		t.Fatal("no gateway and no subscription model: nothing to route")
+	}
+	if c.MainAB("omp") != nil {
+		t.Fatal("main_ab without reachable models")
+	}
+}

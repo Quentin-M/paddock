@@ -256,3 +256,72 @@ func (c *Models) KeyValue(s *sys.Sys) string {
 	}
 	return s.Shell(c.Gateway.KeyCmd)
 }
+
+// Routing is the `routing:` block with every model qualified for one agent.
+type Routing struct {
+	Intervention string              `json:"intervention"`
+	Agents       []string            `json:"agents"`
+	Classifier   string              `json:"classifier"`
+	Floor        float64             `json:"floor"`
+	TimeoutMS    int                 `json:"timeout_ms"`
+	Order        []string            `json:"order"`
+	Tiers        map[string][]string `json:"tiers"`
+}
+
+const (
+	routeIntervention = "route/1"
+	routeTimeoutMS    = 4000
+)
+
+// Routing is the routing block for agent, ok false when unset or when the agent reaches no tier model.
+func (c *Models) Routing(agent string) (Routing, bool) {
+	raw := c.Map("routing")
+	if raw == nil {
+		return Routing{}, false
+	}
+	r := Routing{Intervention: routeIntervention, Agents: strList(raw["agents"]), Classifier: str(raw["classifier"]),
+		TimeoutMS: routeTimeoutMS, Tiers: map[string][]string{}}
+	switch f := raw["floor"].(type) {
+	case float64:
+		r.Floor = f
+	case int:
+		r.Floor = float64(f)
+	}
+	tiers, _ := raw["tiers"].(map[string]any)
+	for _, tier := range fsx.Keys(tiers) {
+		var refs []string
+		for _, id := range strList(tiers[tier]) {
+			if c.serves(agent, id) {
+				refs = append(refs, c.Ref(agent, id))
+			}
+		}
+		if len(refs) > 0 {
+			r.Order = append(r.Order, tier)
+			r.Tiers[tier] = refs
+		}
+	}
+	return r, len(r.Order) > 0
+}
+
+// MainAB is the `main_ab` model list qualified for agent, nil when unset or fewer than two are reachable.
+func (c *Models) MainAB(agent string) []string {
+	var refs []string
+	for _, id := range strList(c.Raw["main_ab"]) {
+		if c.serves(agent, id) {
+			refs = append(refs, c.Ref(agent, id))
+		}
+	}
+	if len(refs) < 2 {
+		return nil
+	}
+	return refs
+}
+
+func strList(v any) []string {
+	list, _ := v.([]any)
+	out := make([]string, 0, len(list))
+	for _, e := range list {
+		out = append(out, str(e))
+	}
+	return out
+}

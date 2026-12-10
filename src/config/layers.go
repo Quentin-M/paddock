@@ -72,7 +72,7 @@ func (s *Layers) Skills() map[string]string {
 }
 
 // StyleRule is the rule that ships as the output style: the last layer's copy wins, and it
-// reaches each agent through its style slot and its AGENTS.md, which subagents read too.
+// reaches each agent through its style slot, and claude's CLAUDE.md as well.
 const StyleRule = "communication.md"
 
 // File is the path of the last layer's config/<name>, "" when no layer has one.
@@ -118,8 +118,9 @@ func toString(v any) string {
 }
 
 // Instructions is the agent's AGENTS.md: every layer's AGENTS.md, then every layer's rules but
-// the style rule, then the pstack model sheet, then the style body.
-func (s *Layers) Instructions(m *Models, agent string) string {
+// the style rule, then the pstack model sheet, then the style body unless the agent gets the
+// style through its own style slot.
+func (s *Layers) Instructions(m *Models, agent string, withStyle bool) string {
 	var parts []string
 	for _, d := range s.Dirs {
 		if f := filepath.Join(d, "AGENTS.md"); isFile(f) {
@@ -156,7 +157,9 @@ func (s *Layers) Instructions(m *Models, agent string) string {
 		parts = append(parts, "## pstack models\n\npstack per-role model choices (override the skill defaults), "+
 			"one line per role:\n\n```\n"+strings.Join(rows, "\n")+"\n```")
 	}
-	parts = append(parts, s.StyleBody())
+	if withStyle {
+		parts = append(parts, s.StyleBody())
+	}
 	var kept []string
 	for _, part := range parts {
 		if t := strings.TrimSpace(part); t != "" {

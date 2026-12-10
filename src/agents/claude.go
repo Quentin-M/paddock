@@ -116,7 +116,7 @@ func (c claude) Sync(ctx *Ctx) error {
 	if err := writeSettings(filepath.Join(d, "settings.json"), s, ctx.Self()); err != nil {
 		return err
 	}
-	if err := fsx.Write(filepath.Join(d, "CLAUDE.md"), []byte(ctx.Layers.Instructions(m, "claude"))); err != nil {
+	if err := fsx.Write(filepath.Join(d, "CLAUDE.md"), []byte(ctx.Layers.Instructions(m, "claude", true))); err != nil {
 		return err
 	}
 	if err := fsx.Write(filepath.Join(d, "output-styles", ctx.Layers.StyleName()+".md"), []byte(ctx.Layers.Style())); err != nil {

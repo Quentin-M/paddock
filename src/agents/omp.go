@@ -28,7 +28,7 @@ func (omp) Spec() Spec {
 		Name: "omp", Flags: []string{"--omp"}, Bin: "omp", ModelFlag: "--model",
 		Modes: map[Mode][]string{Sandboxed: {"--approval-mode=yolo"}},
 		Judge: func(extension string) []string { return []string{"-e", extension} },
-		Env:   []string{"PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR"},
+		Env:   []string{"PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR", MainDecisionEnv},
 		// models.yml holds the key command, config.yml the extensions omp loads.
 		Protected: []string{"config.yml", "models.yml", "AGENTS.md", "APPEND_SYSTEM.md",
 			"WATCHDOG.yml", "extensions", "skills"},
@@ -144,6 +144,12 @@ func (o omp) Sync(ctx *Ctx) error {
 	// files would be a second store nobody searches.
 	cfg := fsx.Merge(fsx.Merge(base, have), fsx.OMap("skills", fsx.OMap("enableAgentsUser", false),
 		"memory", fsx.OMap("backend", "off"), "sharpshooter", fsx.OMap("enabled", false)))
+	forceOwned(cfg, base)
+	guard := ompGuardConfig(cfg)
+	routing, routed := ctx.Models.Routing("omp")
+	if !routed {
+		routing = config.Routing{Intervention: "route/1", Agents: []string{}, Order: []string{}, Tiers: map[string][]string{}}
+	}
 	// models.yaml owns the roles: replace them whole so a role the harness dropped doesn't linger.
 	fsx.Put(cfg, "modelRoles", fsx.OMap(kv...))
 	files := []struct {
@@ -152,7 +158,7 @@ func (o omp) Sync(ctx *Ctx) error {
 	}{
 		{"config.yml", fsx.DumpYAML(cfg)},
 		{"models.yml", fsx.DumpYAML(fsx.OMap("providers", Providers(ctx.Models)))},
-		{"AGENTS.md", []byte(ctx.Layers.Instructions(ctx.Models, "omp"))},
+		{"AGENTS.md", []byte(ctx.Layers.Instructions(ctx.Models, "omp", false))},
 		{"APPEND_SYSTEM.md", []byte(ompStyle(ctx))},
 	}
 	mcp, err := ompMCP(ctx, filepath.Join(d, "mcp.json"))
@@ -168,11 +174,20 @@ func (o omp) Sync(ctx *Ctx) error {
 	}{ompMemoryExt, ompMemoryExtension(ctx)}, struct {
 		name string
 		data []byte
-	}{ompHandoffExt, ompHandoffExtension(ctx)})
+	}{ompHandoffExt, ompHandoffExtension(ctx)}, struct {
+		name string
+		data []byte
+	}{ompGuardExt, ompGuardExtension(ctx, guard)}, struct {
+		name string
+		data []byte
+	}{ompRouteExt, ompRouteExtension(ctx, routing)})
 	for _, f := range files {
 		if err := fsx.Write(filepath.Join(d, f.name), f.data); err != nil {
 			return err
 		}
+	}
+	if err := fsx.Write(ompCostConfigPath(ctx), ompCostConfig(ctx, cfg, guard, routing, routed, ctx.Models.Resolve("omp", roles["task"]))); err != nil {
+		return err
 	}
 	if err := seed(filepath.Join(d, "WATCHDOG.yml"), WatchdogSeed); err != nil {
 		return err
@@ -285,7 +300,7 @@ const ompHandoffExt = "extensions/paddock-handoff.ts"
 // ompHandoffExtension runs `paddock handoff` from omp's tool and compaction events.
 func ompHandoffExtension(ctx *Ctx) []byte {
 	self, _ := json.Marshal(ctx.Self())
-	return []byte(strings.NewReplacer("__PADDOCK__", string(self), "__WARN_AT__", strconv.Itoa(handoff.WarnAt)).Replace(ompHandoffTS))
+	return []byte(strings.NewReplacer("__PADDOCK__", string(self), "__SUB_WARN_AT__", strconv.Itoa(handoff.SubWarnAt), "__WARN_AT__", strconv.Itoa(handoff.WarnAt)).Replace(ompHandoffTS))
 }
 
 // ompMCP is agent/mcp.json with the memory server set: servers added through omp's /mcp stay.

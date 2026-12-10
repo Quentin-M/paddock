@@ -1,0 +1,280 @@
+package cost
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestOpenReadOnlyServesStatsFromAReadOnlyLedgerDir(t *testing.T) {
+	f := newFixture(t)
+	routeFixture(f)
+	f.ingest()
+	dir := filepath.Dir(LedgerPath(f.state))
+	must(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	l, err := OpenReadOnly(f.state)
+	must(t, err)
+	defer l.Close()
+	got, err := l.ArmStats(ctx, "route/1", "routine")
+	must(t, err)
+	if want := (ArmStat{N: 1, Verified: 1, Passed: 1, CostUSD: 16}); got["agentgateway/claude-opus-5-5"] != want {
+		t.Errorf("big arm = %+v, want %+v", got["agentgateway/claude-opus-5-5"], want)
+	}
+	if cheap := got["agentgateway/gemini-4-hydrogen"]; cheap.N != 10 || cheap.Verified != 8 || cheap.Passed != 3 {
+		t.Errorf("cheap arm = %+v", cheap)
+	}
+	entries, err := os.ReadDir(dir)
+	must(t, err)
+	if len(entries) != 1 || entries[0].Name() != "ledger.db" {
+		t.Errorf("read-only open left %v in the ledger dir", entries)
+	}
+}
+
+func TestOpenReadOnlyWithoutALedgerReadsEmptyAndCreatesNothing(t *testing.T) {
+	state := t.TempDir()
+	l, err := OpenReadOnly(state)
+	must(t, err)
+	defer l.Close()
+	stats, err := l.ArmStats(ctx, "route/1", "routine")
+	must(t, err)
+	r, err := l.Report(ctx, ByIntervention, time.Time{})
+	must(t, err)
+	if len(stats) != 0 || len(r.Rows.([]VariantRow)) != 0 {
+		t.Errorf("empty ledger read %+v and %+v", stats, r.Rows)
+	}
+	if _, err := os.Stat(filepath.Join(state, "cost")); !os.IsNotExist(err) {
+		t.Errorf("read-only open created the cost dir: %v", err)
+	}
+}
+
+func TestIngestRedactsCredentialsBeforeStoring(t *testing.T) {
+	f := newFixture(t)
+	gh := "ghp_" + strings.Repeat("a1B2", 8)
+	sk := "sk-" + strings.Repeat("Zy9", 10)
+	d := decision("d1", "route", "route/1", "arm", "m1", "routine")
+	d["input"] = m{"task": "use " + gh, "command": "curl -H 'Authorization: Bearer abcdefghijklmnop' x"}
+	d["classifier"] = m{"prompt": "key " + sk, "reply": "ok"}
+	f.put(ompMain,
+		ompCustom("c1", "2026-12-09T10:10:00.000Z", "paddock.decision", d),
+		ompCustom("o1", "2026-12-09T10:20:00.000Z", "paddock.outcome", outcome("d1", "route", m{"exit_code": 0, "next_tool": "export API_KEY=" + sk})),
+	)
+	f.ingest()
+	l := f.ledger()
+	for _, table := range []string{"decision", "outcome"} {
+		rows, err := l.db.Query(`SELECT * FROM ` + table)
+		must(t, err)
+		cols, _ := rows.Columns()
+		var all strings.Builder
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			must(t, rows.Scan(ptrs...))
+			for _, v := range vals {
+				fmt.Fprint(&all, v, "\n")
+			}
+		}
+		rows.Close()
+		for _, secret := range []string{gh, sk, "abcdefghijklmnop"} {
+			if strings.Contains(all.String(), secret) {
+				t.Errorf("%s table stores %q", table, secret)
+			}
+		}
+		if !strings.Contains(all.String(), "[REDACTED]") {
+			t.Errorf("%s table has no redaction marker: %s", table, all.String())
+		}
+	}
+	var task string
+	must(t, l.db.QueryRow(`SELECT json_extract(input, '$.task') FROM decision`).Scan(&task))
+	if task != "use [REDACTED]" {
+		t.Errorf("stored task = %q", task)
+	}
+}
+
+func TestVerdictCountsFailuresAndManualLabels(t *testing.T) {
+	passTests := m{"ran": true, "passed": true}
+	for name, tc := range map[string]struct {
+		sig  m
+		want Result
+	}{
+		"nothing":                  {m{"exit_code": 0.0}, Result{}},
+		"manual accept alone":      {m{"manual": "accept"}, Result{Verified: true, Passed: true}},
+		"manual accept hard fail":  {m{"manual": "accept", "exit_code": 1.0}, Result{Verified: true}},
+		"manual accept rejected":   {m{"manual": "accept", "rejected_by": "d2", "exit_code": 0.0}, Result{Verified: true, Passed: true}},
+		"manual reject":            {m{"manual": "reject", "tests": passTests}, Result{Verified: true}},
+		"yield aborted":            {m{"yield_status": "aborted", "tests": passTests}, Result{Verified: true}},
+		"yield success with tests": {m{"yield_status": "success", "exit_code": 0.0, "tests": passTests}, Result{Verified: true, Passed: true}},
+		"reviewer changes":         {m{"reviewer": "CHANGES_NEEDED", "exit_code": 0.0}, Result{Verified: true}},
+		"aborted":                  {m{"aborted": true}, Result{Verified: true}},
+	} {
+		if got := Verdict(tc.sig); got != tc.want {
+			t.Errorf("%s: Verdict = %+v, want %+v", name, got, tc.want)
+		}
+	}
+}
+
+func TestMergedOutcomesKeepEveryFailure(t *testing.T) {
+	f := newFixture(t)
+	var a armFixture
+	for _, id := range []string{"c1", "c2", "c3", "c4"} {
+		a.decision(id, "route/1", "m", "m", "routine")
+	}
+	a.outcome("c1", "10:20:00", m{"exit_code": 1, "tests": tests(true, true)})
+	a.outcome("c1", "10:30:00", m{"exit_code": 0, "aborted": false, "retry_failure": false})
+	a.outcome("c2", "10:20:00", m{"aborted": true})
+	a.outcome("c2", "10:30:00", m{"exit_code": 0, "aborted": false, "tests": tests(true, true)})
+	a.outcome("c3", "10:20:00", m{"retry_failure": true})
+	a.outcome("c3", "10:30:00", m{"exit_code": 0, "retry_failure": false, "reviewer": "PASS"})
+	a.outcome("c4", "10:20:00", m{"yield_status": "aborted"})
+	a.outcome("c4", "10:30:00", m{"yield_status": "success", "exit_code": 0, "tests": tests(true, true)})
+	f.put(ompMain, a.lines...)
+	f.ingest()
+	got, err := f.ledger().ArmStats(ctx, "route/1", "routine")
+	must(t, err)
+	if want := (ArmStat{N: 4, Verified: 4, Passed: 0}); got["m"] != want {
+		t.Errorf("ArmStats = %+v, want %+v", got["m"], want)
+	}
+}
+
+func TestOmpPricesFromTheTableWhenItLoggedZeroAndKeepsTheProvider(t *testing.T) {
+	f := newFixture(t)
+	line := func(id, provider, model string, in, out, cr int, total float64) string {
+		return js(m{"type": "message", "id": id, "timestamp": "2026-12-09T10:00:01.000Z", "message": m{"role": "assistant", "provider": provider, "model": model,
+			"usage": m{"input": in, "output": out, "cacheRead": cr, "cacheWrite": 0, "cost": m{"total": total}}}})
+	}
+	f.put(ompMain,
+		line("n1", "agentgateway", "gemini-4-neon", 1000, 100, 10000, 0),
+		line("e1", "agentgateway", "amazon-ergo-1.0", 1000000, 100000, 1000000, 0),
+		line("l1", "agentgateway", "gpt-6-luna", 1000000, 1000000, 1000000, 0),
+		line("k1", "agentgateway", "mystery-9", 1000, 100, 0, 0),
+		line("p1", "", "gemini-4-hydrogen", 1000000, 0, 0, 0.75),
+	)
+	f.ingest()
+	got := f.ledger().requests(t)
+	want := map[string]struct {
+		model string
+		cost  float64
+	}{
+		"omp:n1:2026-12-09T10:00:01.000Z": {"agentgateway/gemini-4-neon", (1000*3 + 100*15 + 10000*0.15) / 1e6},
+		"omp:e1:2026-12-09T10:00:01.000Z": {"agentgateway/amazon-ergo-1.0", 1 + 0.3 + 0.1},
+		"omp:l1:2026-12-09T10:00:01.000Z": {"agentgateway/gpt-6-luna", 0.1 + 0.5 + 0.01},
+		"omp:k1:2026-12-09T10:00:01.000Z": {"agentgateway/mystery-9", 0},
+		"omp:p1:2026-12-09T10:00:01.000Z": {"gemini-4-hydrogen", 0.75},
+	}
+	for k, w := range want {
+		if got[k].model != w.model {
+			t.Errorf("%s model = %q, want %q", k, got[k].model, w.model)
+		}
+		approx(t, k+" cost", got[k].cost, w.cost)
+	}
+}
+
+func TestDecisionsJoinTheirConfigVersionExactly(t *testing.T) {
+	f := newFixture(t)
+	clock := time.UnixMilli(ms("2026-12-09T10:00:00Z"))
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	const v1, v2, model = "111111111111", "222222222222", "gw/a"
+	writeConfig := func(sha, version string, floor int) {
+		must(t, os.MkdirAll(filepath.Join(f.state, "cost"), 0o700))
+		cfg := js(m{"sha": sha, "interventions": []m{{"id": "route/1", "kind": "route", "version": version, "config": m{"floor": floor}}}})
+		must(t, os.WriteFile(ConfigPath(f.state), []byte(cfg), 0o600))
+	}
+	line := func(id, version, at string, signals m) []string {
+		d := decision(id, "route", "route/1", model, model, "routine")
+		if version != "" {
+			d["version"] = version
+		}
+		out := []string{ompCustom("c-"+id, "2026-12-09T"+at+".000Z", "paddock.decision", d)}
+		if signals != nil {
+			out = append(out, ompCustom("o-"+id, "2026-12-09T"+at+".500Z", "paddock.outcome", outcome(id, "route", signals)))
+		}
+		return out
+	}
+	pass := func(usd float64) m { return m{"exit_code": 0, "tests": tests(true, true), "cost_usd": usd} }
+	var first []string
+	first = append(first, line("d0", "", "08:00:00", pass(4))...)
+	first = append(first, line("d1", v1, "09:00:00", pass(1))...)
+	first = append(first, line("d2", v1, "10:10:00", m{"exit_code": 1, "cost_usd": 2})...)
+	f.put(ompMain, first...)
+	writeConfig("sha1", v1, 7)
+	f.ingest()
+
+	clock = time.UnixMilli(ms("2026-12-09T10:30:00Z"))
+	writeConfig("sha2", v2, 8)
+	var second []string
+	second = append(second, line("d3", v2, "10:20:00", pass(1))...)
+	fail := decision("d4", "route", "route/1", "", "", "")
+	fail["version"], fail["action"] = v2, m{"model": "", "fail_open": true, "reason": "timeout"}
+	second = append(second, ompCustom("c-d4", "2026-12-09T10:21:00.000Z", "paddock.decision", fail))
+	second = append(second, line("d5", v1, "10:35:00", pass(8))...)
+	f.append(ompMain, strings.Join(second, "\n")+"\n")
+	f.ingest()
+
+	l := f.ledger()
+	got, err := l.ArmStats(ctx, "route/1", "routine")
+	must(t, err)
+	if want := (ArmStat{N: 1, Verified: 1, Passed: 1, CostUSD: 1}); len(got) != 1 || got[model] != want {
+		t.Errorf("ArmStats = %+v, want only %+v: the decision made before the ingest that saw v2, not the late v1 one", got, want)
+	}
+
+	r, err := l.Report(ctx, ByIntervention, time.Time{})
+	must(t, err)
+	type short struct {
+		Version             string
+		Started, Ended      int64
+		Tier, Variant       string
+		FailOpen            bool
+		N, Verified, Passed int
+		CostUSD             float64
+	}
+	var gotRows []short
+	for _, v := range r.Rows.([]VariantRow) {
+		s := short{Version: v.Version, Tier: v.Tier, Variant: v.Variant, FailOpen: v.FailOpen, N: v.N, Verified: v.Verified, Passed: v.Passed, CostUSD: v.CostUSD}
+		if v.Started != nil {
+			s.Started = *v.Started
+		}
+		if v.Ended != nil {
+			s.Ended = *v.Ended
+		}
+		gotRows = append(gotRows, s)
+	}
+	t0, t1 := ms("2026-12-09T10:00:00Z"), ms("2026-12-09T10:30:00Z")
+	wantRows := []short{
+		{Version: v2, Started: t1, FailOpen: true, N: 1},
+		{Version: "", Tier: "routine", Variant: model, N: 1, Verified: 1, Passed: 1, CostUSD: 4},
+		{Version: v1, Started: t0, Ended: t1, Tier: "routine", Variant: model, N: 3, Verified: 3, Passed: 2, CostUSD: 11},
+		{Version: v2, Started: t1, Tier: "routine", Variant: model, N: 1, Verified: 1, Passed: 1, CostUSD: 1},
+	}
+	if js(gotRows) != js(wantRows) {
+		t.Errorf("rows:\n got %s\nwant %s", js(gotRows), js(wantRows))
+	}
+}
+
+func TestMainModelVariantTakesSpendFromTheSessionsRequests(t *testing.T) {
+	f := newFixture(t)
+	d := decision("mm1", "main.model", "main.model/1", "claude-opus-5-5", "", "")
+	d["action"] = m{"model": "claude-opus-5-5"}
+	f.put(ompMain,
+		ompCustom("c1", "2026-12-09T10:00:00.000Z", "paddock.decision", d),
+		ompCustom("o1", "2026-12-09T10:30:00.000Z", "paddock.outcome", outcome("mm1", "main.model", m{"exit_code": 0, "tests": tests(true, true), "cost_usd": 99})),
+		ompAssistant("a1", "2026-12-09T10:00:01.000Z", "claude-opus-5-5", ompUsageOf(1, 1, 1, 0, 0, m{"total": 0.5})),
+	)
+	f.put(ompSub, ompAssistant("s1", "2026-12-09T10:05:00.000Z", "gemini-4-neon", ompUsageOf(1, 1, 1, 0, 0, m{"total": 1.5})))
+	f.put(claudeMain, claudeAssistant("msg_1", "2026-12-09T11:00:00.000Z", "claude-opus-5-5", m{"input_tokens": 100, "output_tokens": 10}))
+	f.ingest()
+	r, err := f.ledger().Report(ctx, ByIntervention, time.Time{})
+	must(t, err)
+	rows := r.Rows.([]VariantRow)
+	if len(rows) != 1 || rows[0].Variant != "claude-opus-5-5" || rows[0].N != 1 || rows[0].Passed != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	approx(t, "main.model $", rows[0].CostUSD, 2)
+	approx(t, "main.model $/pass", *rows[0].USDPerPass, 2)
+}
