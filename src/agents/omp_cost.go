@@ -89,7 +89,8 @@ type guardDigest struct {
 	Share        float64 `json:"share"`
 	MinBytes     int     `json:"min_bytes"`
 	MainOnly     bool    `json:"main_only"`
-	TimeoutMS    int     `json:"timeout_ms"`
+	TimeoutMS    int      `json:"timeout_ms"`
+	Tools        []string `json:"tools"`
 }
 
 type guardSwitch struct {
@@ -122,7 +123,7 @@ func ompGuardConfig(cfg map[string]any) GuardConfig {
 	g := GuardConfig{
 		Block:  guardSwitch{Intervention: "guard.block/1", Enabled: true},
 		Reduce: guardSwitch{Intervention: "guard.reduce/1", Enabled: true},
-		Digest: guardDigest{Intervention: "guard.digest/1", Role: "@digest", Share: 0.5, MinBytes: minBytes, MainOnly: true, TimeoutMS: 8000},
+		Digest: guardDigest{Intervention: "guard.digest/1", Role: "@digest", Share: 0.5, MinBytes: minBytes, MainOnly: true, TimeoutMS: 8000, Tools: []string{"bash"}},
 		Brief:  guardBrief{Intervention: "guard.brief/1", Agents: []string{"sonic"}},
 	}
 	g.Block.Version = costVersion(g.Block)

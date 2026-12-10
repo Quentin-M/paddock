@@ -525,7 +525,7 @@ export default function (pi) {
   async function digestResult(event, ctx, text) {
     const section = CONFIG.digest;
     if (!section || (section.main_only && identity(ctx).kind !== "main")) return null;
-    if (!["bash", "read", "grep"].includes(event.toolName) || refetchCalls.has(event.toolCallId)) return null;
+    if (!(section.tools ?? ["bash"]).includes(event.toolName) || refetchCalls.has(event.toolCallId)) return null;
     const located = await locateOutput(ctx, event, text);
     const size = located.size;
     if (size < section.min_bytes) return null;

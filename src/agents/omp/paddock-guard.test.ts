@@ -9,7 +9,7 @@ mock.module("@oh-my-pi/pi-ai", () => ({ completeSimple: (...a: any[]) => complet
 const BASE = {
   block: { intervention: "guard.block/1", version: "aaaaaaaaaaaa", enabled: true },
   reduce: { intervention: "guard.reduce/1", version: "bbbbbbbbbbbb", enabled: true },
-  digest: { intervention: "guard.digest/1", version: "cccccccccccc", role: "@digest", share: 0.5, min_bytes: 8192, main_only: true, timeout_ms: 200 },
+  digest: { intervention: "guard.digest/1", version: "cccccccccccc", role: "@digest", share: 0.5, min_bytes: 8192, main_only: true, timeout_ms: 200, tools: ["bash"] },
   brief: { intervention: "guard.brief/1", version: "dddddddddddd", agents: ["sonic"] },
 };
 
@@ -476,15 +476,23 @@ describe("digest A/B", () => {
   test("the digest is capped at 1 KB", async () => {
     await load(cfgFor(1));
     completion = async () => ({ stopReason: "stop", content: [{ type: "text", text: "x".repeat(5000) }] });
-    const r = await handlers.tool_result(resultOf("grep", "c1", big, { pattern: "x" }), ctxOf());
+    const r = await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls" }), ctxOf());
     expect(decisions("guard.digest")[0].action.digest_bytes).toBe(1024);
     expect(r.content[0].text.startsWith("x".repeat(1024) + "\n[paddock digest")).toBe(true);
   });
 
   test("cap variant leaves the content alone and logs the arm", async () => {
     await load(cfgFor(0));
-    expect(await handlers.tool_result(resultOf("read", "c1", big, { path: "big.txt" }), ctxOf())).toBeUndefined();
+    expect(await handlers.tool_result(resultOf("bash", "c1", big, { command: "ls" }), ctxOf())).toBeUndefined();
     expect(decisions("guard.digest")[0]).toMatchObject({ variant: "cap", action: { digest: false, log: "local://0.log" } });
+  });
+
+  test("ranged reads and greps are never digested", async () => {
+    await load(cfgFor(1));
+    completion = async () => ({ stopReason: "stop", content: [{ type: "text", text: "summary" }] });
+    expect(await handlers.tool_result(resultOf("read", "r1", big, { path: "a.yaml:1-165,252-360" }), ctxOf())).toBeUndefined();
+    expect(await handlers.tool_result(resultOf("grep", "g1", big, { pattern: "x" }), ctxOf())).toBeUndefined();
+    expect(decisions("guard.digest")).toEqual([]);
   });
 
   test("a digest timeout falls back to the cap", async () => {

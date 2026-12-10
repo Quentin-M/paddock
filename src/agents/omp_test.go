@@ -434,7 +434,7 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 	guard, _ := os.ReadFile(filepath.Join(d, ompGuardExt))
 	wantGuard := `{"block":{"intervention":"guard.block/1","version":"` + versions["guard.block/1"] + `","enabled":true},` +
 		`"reduce":{"intervention":"guard.reduce/1","version":"` + versions["guard.reduce/1"] + `","enabled":true},` +
-		`"digest":{"intervention":"guard.digest/1","version":"` + versions["guard.digest/1"] + `","role":"@digest","share":0.5,"min_bytes":8192,"main_only":true,"timeout_ms":8000},` +
+		`"digest":{"intervention":"guard.digest/1","version":"` + versions["guard.digest/1"] + `","role":"@digest","share":0.5,"min_bytes":8192,"main_only":true,"timeout_ms":8000,"tools":["bash"]},` +
 		`"brief":{"intervention":"guard.brief/1","version":"` + versions["guard.brief/1"] + `","agents":["sonic"]}}`
 	if !strings.Contains(string(guard), wantGuard) || strings.Contains(string(guard), "__") {
 		t.Errorf("guard extension = %q, want %s", guard, wantGuard)
