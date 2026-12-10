@@ -85,7 +85,10 @@ CREATE TABLE IF NOT EXISTS request(
   cost_output REAL NOT NULL,
   cost_cache_read REAL NOT NULL,
   cost_cache_write REAL NOT NULL,
-  context_tokens INTEGER NOT NULL
+  context_tokens INTEGER NOT NULL,
+  duration_ms INTEGER,        -- whole request; NULL when the harness logs no timing
+  ttft_ms INTEGER,
+  decode_tps REAL             -- output tokens per second after the first token; NULL when too short to mean anything
 );
 CREATE INDEX IF NOT EXISTS request_ts ON request(ts);
 CREATE TABLE IF NOT EXISTS cursor(
@@ -97,7 +100,7 @@ CREATE TABLE IF NOT EXISTS cursor(
 
 // ledgerVersion is bumped when the tables change or ingest stores something new. The ledger is
 // derived from the archive and config.json, so an older one is dropped and ingested again.
-const ledgerVersion = 4
+const ledgerVersion = 5
 
 // Ledger is ledger.db under the state dir.
 type Ledger struct {

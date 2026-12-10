@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"strings"
@@ -206,17 +207,46 @@ func unixMilli(ts string) int64 {
 	return t.UnixMilli()
 }
 
-func insertRequest(ctx context.Context, tx *sql.Tx, key string, f archivedFile, kind, model string, ts int64, t tokens, s spend, total float64) error {
+// timing is how long one request took, in milliseconds; a zero duration means the harness logged none.
+type timing struct {
+	duration, ttft float64
+}
+
+const (
+	// minDecodeMS and minDecodeTokens are the shortest decode that says anything about speed.
+	minDecodeMS     = 500
+	minDecodeTokens = 50
+)
+
+// decode is the output tokens per second after the first token, and false when the call was too short.
+func (t timing) decode(output int64) (float64, bool) {
+	ms := t.duration - t.ttft
+	if t.duration == 0 || ms < minDecodeMS || output < minDecodeTokens {
+		return 0, false
+	}
+	return float64(output) / (ms / 1000), true
+}
+
+func insertRequest(ctx context.Context, tx *sql.Tx, key string, f archivedFile, kind, model string, ts int64, t tokens, s spend, total float64, tm timing) error {
+	var duration, ttft, tps any
+	if tm.duration > 0 {
+		duration, ttft = int64(math.Round(tm.duration)), int64(math.Round(tm.ttft))
+	}
+	if v, ok := tm.decode(t.output); ok {
+		tps = v
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO request(key, harness, session, agent_kind, model, ts, input, output, cache_read,
-		cache_write_5m, cache_write_1h, cost_usd, cost_input, cost_output, cost_cache_read, cost_cache_write, context_tokens)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		cache_write_5m, cache_write_1h, cost_usd, cost_input, cost_output, cost_cache_read, cost_cache_write, context_tokens,
+		duration_ms, ttft_ms, decode_tps)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(key) DO UPDATE SET input = excluded.input, output = excluded.output, cache_read = excluded.cache_read,
 		  cache_write_5m = excluded.cache_write_5m, cache_write_1h = excluded.cache_write_1h, cost_usd = excluded.cost_usd,
 		  cost_input = excluded.cost_input, cost_output = excluded.cost_output, cost_cache_read = excluded.cost_cache_read,
-		  cost_cache_write = excluded.cost_cache_write, context_tokens = excluded.context_tokens
+		  cost_cache_write = excluded.cost_cache_write, context_tokens = excluded.context_tokens,
+		  duration_ms = excluded.duration_ms, ttft_ms = excluded.ttft_ms, decode_tps = excluded.decode_tps
 		WHERE excluded.output > request.output`,
 		key, f.harness, f.session, kind, model, ts, t.input, t.output, t.cacheRead, t.cacheWrite5m, t.cacheWrite1h,
-		total, s.input, s.output, s.cacheRead, s.cacheWrite, t.context())
+		total, s.input, s.output, s.cacheRead, s.cacheWrite, t.context(), duration, ttft, tps)
 	return err
 }
 
@@ -246,11 +276,15 @@ type ompLine struct {
 	Provider   string          `json:"provider"`
 	Model      string          `json:"model"`
 	Usage      *ompUsage       `json:"usage"`
+	Duration   float64         `json:"duration"`
+	TTFT       float64         `json:"ttft"`
 	Message    *struct {
 		Role     string    `json:"role"`
 		Provider string    `json:"provider"`
 		Model    string    `json:"model"`
 		Usage    *ompUsage `json:"usage"`
+		Duration float64   `json:"duration"`
+		TTFT     float64   `json:"ttft"`
 	} `json:"message"`
 }
 
@@ -278,9 +312,9 @@ func parseOmp(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, line
 	case e.Type == "custom" && custom:
 		return ingestCustom(ctx, tx, f, e)
 	case e.Type == "message" && e.Message != nil && e.Message.Role == "assistant" && e.Message.Usage != nil:
-		return ingestOmpUsage(ctx, tx, f, kind, e, qualified(e.Message.Provider, e.Message.Model), e.Message.Usage)
+		return ingestOmpUsage(ctx, tx, f, kind, e, qualified(e.Message.Provider, e.Message.Model), e.Message.Usage, timing{e.Message.Duration, e.Message.TTFT})
 	case e.Type == "model_usage" && e.Usage != nil:
-		return ingestOmpUsage(ctx, tx, f, kind, e, qualified(e.Provider, e.Model), e.Usage)
+		return ingestOmpUsage(ctx, tx, f, kind, e, qualified(e.Provider, e.Model), e.Usage, timing{e.Duration, e.TTFT})
 	}
 	return nil
 }
@@ -292,7 +326,7 @@ func qualified(provider, model string) string {
 	return provider + "/" + model
 }
 
-func ingestOmpUsage(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, e ompLine, model string, u *ompUsage) error {
+func ingestOmpUsage(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, e ompLine, model string, u *ompUsage, tm timing) error {
 	t := tokens{input: u.Input, output: u.Output, cacheRead: u.CacheRead,
 		cacheWrite5m: u.CacheWrite - u.Cttl.Ephemeral1h, cacheWrite1h: u.Cttl.Ephemeral1h}
 	if t.cacheWrite5m < 0 {
@@ -307,7 +341,7 @@ func ingestOmpUsage(ctx context.Context, tx *sql.Tx, f archivedFile, kind string
 		s = priceOf(model).spend(t)
 		total = s.total()
 	}
-	return insertRequest(ctx, tx, "omp:"+e.ID+":"+e.Timestamp, f, kind, model, unixMilli(e.Timestamp), t, s, total)
+	return insertRequest(ctx, tx, "omp:"+e.ID+":"+e.Timestamp, f, kind, model, unixMilli(e.Timestamp), t, s, total, tm)
 }
 
 type claudeUsage struct {
@@ -349,7 +383,7 @@ func parseClaude(ctx context.Context, tx *sql.Tx, f archivedFile, kind string, l
 		return nil
 	}
 	s := priceOf(e.Message.Model).spend(t)
-	return insertRequest(ctx, tx, "claude:"+e.Message.ID, f, kind, e.Message.Model, unixMilli(e.Timestamp), t, s, s.total())
+	return insertRequest(ctx, tx, "claude:"+e.Message.ID, f, kind, e.Message.Model, unixMilli(e.Timestamp), t, s, s.total(), timing{})
 }
 
 type decisionData struct {

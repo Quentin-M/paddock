@@ -2,6 +2,7 @@ package cost
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,6 +37,13 @@ type SpendRow struct {
 	CostCacheWriteUSD float64 `json:"cost_cache_write_usd"`
 	ContextP50        int64   `json:"context_p50"`
 	ContextP90        int64   `json:"context_p90"`
+	// TTFTP50 is the median time to first token in ms over requests with timing. DecodeP50 and
+	// DecodeP10 are tokens per second after the first token, over the TimedN requests long enough
+	// to measure; all three are nil when there are none.
+	TTFTP50   *float64 `json:"ttft_p50_ms"`
+	DecodeP50 *float64 `json:"decode_p50_tps"`
+	DecodeP10 *float64 `json:"decode_p10_tps"`
+	TimedN    int      `json:"timed_n"`
 }
 
 // VariantRow is one variant of one intervention config version, split by tier for route decisions.
@@ -106,20 +114,22 @@ func sinceMillis(since time.Time) int64 {
 
 func (l *Ledger) spend(ctx context.Context, by string, since time.Time) ([]SpendRow, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT harness, agent_kind, model, ts, input, output, cache_read, cache_write_5m,
-		cache_write_1h, cost_usd, cost_input, cost_output, cost_cache_read, cost_cache_write, context_tokens
-		FROM request WHERE ts >= ? ORDER BY ts, key`, sinceMillis(since))
+		cache_write_1h, cost_usd, cost_input, cost_output, cost_cache_read, cost_cache_write, context_tokens,
+		ttft_ms, decode_tps FROM request WHERE ts >= ? ORDER BY ts, key`, sinceMillis(since))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	groups := map[string]*SpendRow{}
 	contexts := map[string][]int64{}
+	ttfts, decodes := map[string][]float64{}, map[string][]float64{}
 	for rows.Next() {
 		var harness, kind, model string
 		var ts, ctxTokens int64
 		var s SpendRow
+		var ttft, tps sql.NullFloat64
 		if err := rows.Scan(&harness, &kind, &model, &ts, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite5m, &s.CacheWrite1h,
-			&s.CostUSD, &s.CostInputUSD, &s.CostOutputUSD, &s.CostCacheReadUSD, &s.CostCacheWriteUSD, &ctxTokens); err != nil {
+			&s.CostUSD, &s.CostInputUSD, &s.CostOutputUSD, &s.CostCacheReadUSD, &s.CostCacheWriteUSD, &ctxTokens, &ttft, &tps); err != nil {
 			return nil, err
 		}
 		var key string
@@ -148,6 +158,12 @@ func (l *Ledger) spend(ctx context.Context, by string, since time.Time) ([]Spend
 		g.CostCacheReadUSD += s.CostCacheReadUSD
 		g.CostCacheWriteUSD += s.CostCacheWriteUSD
 		contexts[key] = append(contexts[key], ctxTokens)
+		if ttft.Valid {
+			ttfts[key] = append(ttfts[key], ttft.Float64)
+		}
+		if tps.Valid {
+			decodes[key] = append(decodes[key], tps.Float64)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -155,6 +171,9 @@ func (l *Ledger) spend(ctx context.Context, by string, since time.Time) ([]Spend
 	out := make([]SpendRow, 0, len(groups))
 	for key, g := range groups {
 		g.ContextP50, g.ContextP90 = percentile(contexts[key], 0.5), percentile(contexts[key], 0.9)
+		g.TimedN = len(decodes[key])
+		g.TTFTP50 = quantile(ttfts[key], 0.5)
+		g.DecodeP50, g.DecodeP10 = quantile(decodes[key], 0.5), quantile(decodes[key], 0.1)
 		out = append(out, *g)
 	}
 	slices.SortFunc(out, func(a, b SpendRow) int {
@@ -167,6 +186,16 @@ func (l *Ledger) spend(ctx context.Context, by string, since time.Time) ([]Spend
 		return strings.Compare(a.Key, b.Key)
 	})
 	return out, nil
+}
+
+// quantile is the nearest-rank quantile of v, which it sorts; nil for no values.
+func quantile(v []float64, p float64) *float64 {
+	if len(v) == 0 {
+		return nil
+	}
+	slices.Sort(v)
+	q := v[max(int(math.Ceil(p*float64(len(v))))-1, 0)]
+	return &q
 }
 
 // percentile is the nearest-rank percentile of v, which it sorts.
@@ -331,12 +360,21 @@ func (r Report) WriteText(w io.Writer) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	switch rows := r.Rows.(type) {
 	case []SpendRow:
-		fmt.Fprintln(tw, strings.ToUpper(r.By)+"\tREQS\tINPUT\tOUTPUT\tCACHE-READ\tWRITE-5M\tWRITE-1H\t$IN\t$OUT\t$READ\t$WRITE\t$TOTAL\tCTX-P50\tCTX-P90")
+		speed := r.By == ByModel || r.By == ByAgent
+		head := strings.ToUpper(r.By) + "\tREQS\tINPUT\tOUTPUT\tCACHE-READ\tWRITE-5M\tWRITE-1H\t$IN\t$OUT\t$READ\t$WRITE\t$TOTAL\tCTX-P50\tCTX-P90"
+		if speed {
+			head += "\tTTFT-P50\tDECODE-P50\tDECODE-P10\tN-TIMED"
+		}
+		fmt.Fprintln(tw, head)
 		var total SpendRow
 		for _, s := range rows {
-			fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%d\n", s.Key, s.Requests, s.Input, s.Output,
+			fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%d", s.Key, s.Requests, s.Input, s.Output,
 				s.CacheRead, s.CacheWrite5m, s.CacheWrite1h, s.CostInputUSD, s.CostOutputUSD, s.CostCacheReadUSD, s.CostCacheWriteUSD,
 				s.CostUSD, s.ContextP50, s.ContextP90)
+			if speed {
+				fmt.Fprintf(tw, "\t%s\t%s\t%s\t%d", figure(s.TTFTP50, "%.0fms"), figure(s.DecodeP50, "%.1f"), figure(s.DecodeP10, "%.1f"), s.TimedN)
+			}
+			fmt.Fprintln(tw)
 			total.Requests += s.Requests
 			total.CostUSD += s.CostUSD
 		}
@@ -353,6 +391,13 @@ func (r Report) WriteText(w io.Writer) error {
 		}
 	}
 	return tw.Flush()
+}
+
+func figure(v *float64, format string) string {
+	if v == nil {
+		return "-"
+	}
+	return fmt.Sprintf(format, *v)
 }
 
 func percent(p *float64) string {
