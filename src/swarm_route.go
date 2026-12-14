@@ -14,7 +14,7 @@ import (
 	"github.com/Quentin-M/paddock/swarm"
 )
 
-const swarmClassifierTimeout = 12 * time.Second
+const swarmClassifierTimeout = 30 * time.Second
 
 // routeSwarmSeat picks a spawn's harness and model. An explicit --model wins. Otherwise, with a
 // gateway and a routing block, the spawn goes through the same router as omp's task spawns: a
