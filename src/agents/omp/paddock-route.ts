@@ -15,7 +15,7 @@ import {
   createRouteState,
 } from "./paddock-reload.ts";
 const TEXT_CAP = 4000;
-const CLASSIFIER_TIMEOUT_MS = 12000;
+const CLASSIFIER_TIMEOUT_MS = 30000;
 const TEST_RUN =
   /\b(go\s+test|pytest|jest|vitest|bun\s+test|cargo\s+(test|nextest)|(npm|pnpm|yarn)\s+(run\s+)?test|mvn\s+(\S+\s+)*(test|verify)|gradlew?\s+(\S+\s+)*(test|check)|make\s+(test|check)|rspec|phpunit|ctest|tox)\b/;
 const RETRY_NAME = /^(.+)~(\d+)$/;
