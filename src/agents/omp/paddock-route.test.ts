@@ -1039,4 +1039,20 @@ describe("the parent grades a child that returned cleanly", () => {
     turns(6);
     expect(grades(id)).toEqual([]);
   });
+
+  test("a record spawned before a hot reload still gets its outcome, and no window", async () => {
+    handlers.tool_call({ toolName: "task", toolCallId: "g1", input: flat({ name: "Fix" }) });
+    await handlers.before_subagent_spawn(spawn("g1", 0, { spawnKey: "Fix" }), ctxOf());
+    const record = shared.records[0];
+    for (const key of ["paths", "seen", "commands", "window", "graded"]) delete record[key];
+    handlers = mount();
+    handlers.tool_result({ isError: false, ...editA }, ctxOf("sub", "Fix"));
+    handlers.tool_result({ toolName: "task", toolCallId: "g1", details: { results: [{ id: "Fix", index: 0, exitCode: 0 }] } }, ctxOf());
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, ctxOf());
+    turns(6);
+    expect(outcomes()).toEqual([
+      { v: 1, decision: record.decision, kind: "route", signals: { exit_code: 0, aborted: false, cost_usd: 0, tokens: 0, requests: 0, duration_ms: 0, model: "gw/hydrogen" } },
+    ]);
+    expect(record.edited).toBe(true);
+  });
 });
