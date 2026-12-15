@@ -441,7 +441,7 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRoute := `{"intervention":"route/1","agents":["task"],"classifier":"@router","floor":0.7,"timeout_ms":4000,` +
+	wantRoute := `{"intervention":"route/1","agents":["task"],"classifier":"gw/big","floor":0.7,"timeout_ms":4000,` +
 		`"order":["routine","standard"],"tiers":{"routine":["gw/small"],"standard":["gw/big"]},` +
 		`"fixed":{"reviewer":["gw/big","gw/small"]},"version":"` + versions["route/1"] + `","paddock":`
 	if !strings.Contains(string(routeCfg), wantRoute) {
