@@ -16,7 +16,7 @@
 # review    reviewers, other family than default
 # fast      general subagents: claude CLAUDE_CODE_SUBAGENT_MODEL and Explore, omp task
 # smol      omp scout/sonic/commit: read-only discovery and summaries
-# advisor   omp Reviewer (Ergo), every 4th turn (advisor.reviewInterval: 4); default when unset
+# advisor   omp advisor (Ergo), every 5th turn in the WATCHDOG.yml roster; default when unset
 # vision    omp vision
 # tiny      omp tiny/memory/judge
 # router    omp subagent router: classifies a task into a tier
