@@ -231,12 +231,16 @@ const (
 	// minDecodeMS and minDecodeTokens are the shortest decode that says anything about speed.
 	minDecodeMS     = 500
 	minDecodeTokens = 50
+	// minDecodeShare is the least share of a call the tokens must stream over: a gateway that
+	// buffers the reply delivers most of it at once, which reads as thousands of tokens a second.
+	minDecodeShare = 0.25
 )
 
-// decode is the output tokens per second after the first token, and false when the call was too short.
+// decode is the output tokens per second after the first token, and false when the call was too
+// short or its reply arrived buffered.
 func (t timing) decode(output int64) (float64, bool) {
 	ms := t.duration - t.ttft
-	if t.duration == 0 || ms < minDecodeMS || output < minDecodeTokens {
+	if t.duration == 0 || ms < minDecodeMS || ms < minDecodeShare*t.duration || output < minDecodeTokens {
 		return 0, false
 	}
 	return float64(output) / (ms / 1000), true

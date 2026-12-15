@@ -25,6 +25,7 @@ func speedFixture(f *fixture) {
 		timedAssistant("e", "2026-12-09T10:00:05.000Z", "fast", 49, 10000, 1000),
 		timedAssistant("f", "2026-12-09T10:00:06.000Z", "fast", 900, 0, 0),
 		timedAssistant("g", "2026-12-09T10:00:07.000Z", "slow", 100, 20000, 0),
+		timedAssistant("h", "2026-12-09T10:00:08.000Z", "buffered", 3000, 10000, 9400),
 	)
 	f.put(ompSub,
 		timedAssistant("s1", "2026-12-09T10:05:00.000Z", "gemini", 300, 4000, 1000),
@@ -64,6 +65,7 @@ func TestDecodeSpeedIsStoredOnlyForCallsLongEnoughToMeasure(t *testing.T) {
 		"omp:e" + ts + "5.000Z": {v(10000), v(1000), none},
 		"omp:f" + ts + "6.000Z": {none, none, none},
 		"omp:g" + ts + "7.000Z": {v(20000), v(0), v(5)},
+		"omp:h" + ts + "8.000Z": {v(10000), v(9400), none},
 		"claude:msg_1":          {none, none, none},
 	}
 	for k, w := range want {
