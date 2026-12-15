@@ -1021,16 +1021,11 @@ describe("the parent grades a child that returned cleanly", () => {
     expect(grades(id)).toEqual([{ rediscovery: "fail", rediscovered: "/repo/src/cost" }]);
   });
 
-  test("a read-only child the parent does not redo passes; one whose command the parent reruns fails", async () => {
-    const id = await returned([{ toolName: "bash", input: { command: "kubectl get pods" }, details: { exitCode: 0 } }]);
+  test("a read-only child passes when the parent only reruns its commands", async () => {
+    const id = await returned([{ toolName: "bash", input: { command: "git status" }, details: { exitCode: 0 } }]);
+    handlers.tool_result({ toolName: "bash", input: { command: "git status" }, details: { exitCode: 0 }, isError: false }, ctxOf());
     turns(6);
     expect(grades(id)).toEqual([{ rediscovery: "pass" }]);
-
-    entries = [];
-    await load();
-    const again = await returned([{ toolName: "bash", input: { command: "kubectl get pods" }, details: { exitCode: 0 } }]);
-    handlers.tool_result({ toolName: "bash", input: { command: "kubectl get pods" }, details: { exitCode: 0 }, isError: false }, ctxOf());
-    expect(grades(again)).toEqual([{ rediscovery: "fail", rediscovered: "kubectl get pods" }]);
   });
 
   test("a crashed child opens no window: its exit code alone grades it", async () => {
@@ -1044,7 +1039,7 @@ describe("the parent grades a child that returned cleanly", () => {
     handlers.tool_call({ toolName: "task", toolCallId: "g1", input: flat({ name: "Fix" }) });
     await handlers.before_subagent_spawn(spawn("g1", 0, { spawnKey: "Fix" }), ctxOf());
     const record = shared.records[0];
-    for (const key of ["paths", "seen", "commands", "window", "graded"]) delete record[key];
+    for (const key of ["paths", "seen", "window", "graded"]) delete record[key];
     handlers = mount();
     handlers.tool_result({ isError: false, ...editA }, ctxOf("sub", "Fix"));
     handlers.tool_result({ toolName: "task", toolCallId: "g1", details: { results: [{ id: "Fix", index: 0, exitCode: 0 }] } }, ctxOf());

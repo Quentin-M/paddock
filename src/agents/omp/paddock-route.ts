@@ -276,7 +276,7 @@ export function create(pi, config, state = createRouteState(shared)) {
         }
         continue;
       }
-      const again = searched.find(p => r.seen.has(p)) ?? (command !== "" && r.commands.has(command) ? command : undefined);
+      const again = searched.find(p => r.seen.has(p));
       if (again) closeWindow(r, { rediscovery: "fail", rediscovered: again });
     }
   }
@@ -292,10 +292,9 @@ export function create(pi, config, state = createRouteState(shared)) {
     }
     if (!record.paths) return;
     for (const p of changed) record.paths.add(p);
-    if (event.toolName === "bash") {
+    if (event.toolName === "bash" && record.edited) {
       const command = String(event.input?.command ?? "");
-      if (command !== "") record.commands.add(command);
-      if (record.edited && commandRunner(command) !== null) state.tests = checkOf(event, command);
+      if (commandRunner(command) !== null) state.tests = checkOf(event, command);
     }
     if (Object.hasOwn(DISCOVERY_TOOLS, event.toolName)) {
       for (const p of namedPaths(event.input?.path, cwd)) record.seen.add(p);
@@ -543,7 +542,6 @@ export function create(pi, config, state = createRouteState(shared)) {
         edited: false,
         paths: new Set(),
         seen: new Set(),
-        commands: new Set(),
         window: null,
         graded: false,
       });
