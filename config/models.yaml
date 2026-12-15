@@ -52,6 +52,9 @@ models:
                          cost: {input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10}, prompt_cache: {short: 300, long: 3600}, compat: {supportsLongCacheRetention: true}, subscription: anthropic}
   deepseek-v4.1-flash-1017: {name: DeepSeek V4.1 Flash 1017, context: 1048576, max_tokens: 262144, reasoning: true, input: [text, image],
                              fallback: claude-sonnet-5-5}
+  # DeepSeek V4.1 Flash 1214 through Requesty (TensorX); the gateway speaks only chat completions to it.
+  deepseek-v4.1-flash-1214: {name: DeepSeek V4.1 Flash 1214, api: openai-completions, context: 1048576, max_tokens: 64000, reasoning: true, input: [text, image],
+                             cost: {input: 0.33, output: 1.32, cacheRead: 0.066, cacheWrite: 0}, fallback: claude-sonnet-5-5}
   # Gemini 4 through Eden AI. The gateway speaks only chat completions to Eden, so omp sends that.
   # The router 400s on reasoning_effort "minimal": Gemini 4 can't turn thinking off, so omp floors
   # a reasoning-off call (MCP hints, titles) to its lowest effort, minimal. Send low instead.
