@@ -94,3 +94,5 @@ routing:
     demanding: [claude-opus-5-5]
   fixed:
     reviewer: [gpt-6.1-sol, gpt-6.2-sol]
+    scout: [gemini-4-hydrogen, amazon-ergo-1.0]
+    sonic: [gemini-4-hydrogen, amazon-ergo-1.0]
