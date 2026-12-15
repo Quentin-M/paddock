@@ -50,6 +50,7 @@ type RunConfig struct {
 	Env          sys.Env
 	GatewayEnv   map[string]string
 	Judge        JudgeConfig
+	Jail         Jail
 	PollInterval time.Duration
 	Out          io.Writer
 }
@@ -225,9 +226,8 @@ func runTrial(ctx context.Context, cfg RunConfig, job trialJob, refDiff DiffStat
 	t := job.task
 	slug := ModelSlug(job.model)
 	trialDir := filepath.Join(cfg.StateDir, "eval", "runs", cfg.RunID, t.Name, slug, strconv.Itoa(job.trial))
-	sessionDir := filepath.Join(trialDir, "session")
-	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
-		return Result{}, fmt.Errorf("eval trial %s/%s/%d: mkdir session: %w", t.Name, job.model, job.trial, err)
+	if err := os.MkdirAll(trialDir, 0o755); err != nil {
+		return Result{}, fmt.Errorf("eval trial %s/%s/%d: %w", t.Name, job.model, job.trial, err)
 	}
 
 	started := time.Now()
@@ -246,37 +246,39 @@ func runTrial(ctx context.Context, cfg RunConfig, job trialJob, refDiff DiffStat
 		Graders:     []GraderResult{},
 	}
 
-	overlayFile, err := os.CreateTemp("", "paddock-eval-omp-*.yml")
-	if err != nil {
-		res.Status = StatusError
-		res.Error = fmt.Sprintf("overlay temp: %v", err)
-		res.DurationMS = time.Since(started).Milliseconds()
-		return res, WriteResult(filepath.Join(trialDir, "result.json"), res)
-	}
-	overlayPath := overlayFile.Name()
-	_, werr := overlayFile.Write(OmpOverlay(job.model))
-	cerr := overlayFile.Close()
-	defer os.Remove(overlayPath)
-	if werr != nil || cerr != nil {
-		if werr == nil {
-			werr = cerr
-		}
-		res.Status = StatusError
-		res.Error = fmt.Sprintf("write overlay: %v", werr)
-		res.DurationMS = time.Since(started).Milliseconds()
-		return res, WriteResult(filepath.Join(trialDir, "result.json"), res)
-	}
-
-	wt, err := NewWorktree(t.FixtureDir)
-	if err != nil {
+	fail := func(err error) (Result, error) {
 		res.Status = StatusError
 		res.Error = err.Error()
 		res.DurationMS = time.Since(started).Milliseconds()
 		return res, WriteResult(filepath.Join(trialDir, "result.json"), res)
 	}
+	scratch, err := os.MkdirTemp("", "paddock-eval-trial-*")
+	if err != nil {
+		return fail(fmt.Errorf("scratch: %w", err))
+	}
+	defer os.RemoveAll(scratch)
+	sessionDir := filepath.Join(scratch, "session")
+	if err := os.Mkdir(sessionDir, 0o700); err != nil {
+		return fail(fmt.Errorf("scratch: %w", err))
+	}
+	overlayPath := filepath.Join(scratch, "omp.yml")
+	if err := os.WriteFile(overlayPath, OmpOverlay(job.model), 0o600); err != nil {
+		return fail(fmt.Errorf("write overlay: %w", err))
+	}
+	if err := agentDir(ompHome(cfg.Env), filepath.Join(scratch, "agent")); err != nil {
+		return fail(err)
+	}
+
+	wt, err := NewWorktree(t.FixtureDir)
+	if err != nil {
+		return fail(err)
+	}
 	defer wt.Close()
 
-	status, errMsg, sp, transcript := execOmp(ctx, cfg, t, job.model, wt.Dir, sessionDir, overlayPath)
+	status, errMsg, sp, transcript := execOmp(ctx, cfg, t, job.model, wt.Dir, scratch, overlayPath)
+	if err := copyTree(sessionDir, filepath.Join(trialDir, "session")); err != nil && status == StatusDone {
+		status, errMsg = StatusError, fmt.Sprintf("keep transcript: %v", err)
+	}
 	res.Status = status
 	res.Error = errMsg
 	res.USD = sp.USD
@@ -317,7 +319,7 @@ func runTrial(ctx context.Context, cfg RunConfig, job trialJob, refDiff DiffStat
 			res.Status = StatusError
 			res.Error = err.Error()
 		} else {
-			res.Graders = Grade(ctx, t, wt.Dir, cfg.Env, diffStats, refDiff, cfg.Judge, false)
+			res.Graders = Grade(ctx, t, wt.Dir, cfg.Env, cfg.Jail, diffStats, refDiff, cfg.Judge, false)
 			res.Pass, res.Score = ComputeOutcome(res.Status, t.Graders, res.Graders)
 		}
 	}
@@ -329,18 +331,29 @@ func runTrial(ctx context.Context, cfg RunConfig, job trialJob, refDiff DiffStat
 	return res, nil
 }
 
-func execOmp(ctx context.Context, cfg RunConfig, t *Task, model, worktreeDir, sessionDir, overlayPath string) (status, errMsg string, sp cost.Spend, transcript string) {
-	args := OmpArgs(model, worktreeDir, sessionDir, overlayPath, t.Timeout, t.Prompt)
-	var zigCache string
+func execOmp(ctx context.Context, cfg RunConfig, t *Task, model, worktreeDir, scratch, overlayPath string) (status, errMsg string, sp cost.Spend, transcript string) {
+	sessionDir := filepath.Join(scratch, "session")
+	argv := append([]string{cfg.OmpBin}, OmpArgs(model, worktreeDir, sessionDir, overlayPath, t.Timeout, t.Prompt)...)
+	extra := map[string]string{"PI_CODING_AGENT_SESSION_DIR": sessionDir, "PI_NATIVES_DIR": filepath.Join(cfg.StateDir, "omp", "natives"),
+		"PI_CODING_AGENT_DIR": filepath.Join(scratch, "agent")}
 	if t.Lang == "zig" {
-		if d, err := os.MkdirTemp("", "paddock-eval-zig-*"); err == nil {
-			zigCache = d
-			defer os.RemoveAll(d)
-		}
+		extra["ZIG_LOCAL_CACHE_DIR"] = filepath.Join(scratch, "zig-cache")
 	}
-	cmd := exec.Command(cfg.OmpBin, args...)
+	if cfg.Jail != nil {
+		jailedTools(extra, filepath.Join(scratch, "cache"))
+	}
+	for k, v := range cfg.GatewayEnv {
+		extra[k] = v
+	}
+	for k, v := range t.Env {
+		extra[k] = v
+	}
+	if cfg.Jail != nil {
+		argv = cfg.Jail(argv, []string{worktreeDir, scratch}, sortedNames(extra))
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = worktreeDir
-	cmd.Env = buildOmpEnv(cfg, t, sessionDir, zigCache)
+	cmd.Env = buildOmpEnv(cfg, extra)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 5 * time.Second
 	var stderr bytes.Buffer
@@ -370,21 +383,18 @@ func execOmp(ctx context.Context, cfg RunConfig, t *Task, model, worktreeDir, se
 			if cur.USD > t.MaxUSD {
 				killed = StatusCapped
 				errMsg = fmt.Sprintf("spend $%.4f exceeded max_usd $%.2f", cur.USD, t.MaxUSD)
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				cmdErr = <-waitCh
+				cmdErr = stopGroup(cmd.Process.Pid, waitCh, cfg.Jail != nil)
 				goto done
 			}
 		case <-timer.C:
 			killed = StatusTimeout
 			errMsg = fmt.Sprintf("exceeded timeout %s", t.Timeout)
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			cmdErr = <-waitCh
+			cmdErr = stopGroup(cmd.Process.Pid, waitCh, cfg.Jail != nil)
 			goto done
 		case <-ctx.Done():
 			killed = StatusError
 			errMsg = ctx.Err().Error()
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			cmdErr = <-waitCh
+			cmdErr = stopGroup(cmd.Process.Pid, waitCh, cfg.Jail != nil)
 			goto done
 		}
 	}
@@ -408,7 +418,7 @@ done:
 	}
 }
 
-func buildOmpEnv(cfg RunConfig, t *Task, sessionDir, zigCache string) []string {
+func buildOmpEnv(cfg RunConfig, extra map[string]string) []string {
 	e := cfg.Env.Clone()
 	ensureMiseShims(e)
 	for _, k := range []string{
@@ -417,18 +427,41 @@ func buildOmpEnv(cfg RunConfig, t *Task, sessionDir, zigCache string) []string {
 	} {
 		e.Unset(k)
 	}
-	e.Set("PI_CODING_AGENT_SESSION_DIR", sessionDir)
-	e.Set("PI_NATIVES_DIR", filepath.Join(cfg.StateDir, "omp", "natives"))
-	if zigCache != "" {
-		e.Set("ZIG_LOCAL_CACHE_DIR", zigCache)
-	}
-	for k, v := range cfg.GatewayEnv {
-		e.Set(k, v)
-	}
-	for k, v := range t.Env {
+	for k, v := range extra {
 		e.Set(k, v)
 	}
 	return e.Environ()
+}
+
+// agentShared is what a trial's omp takes from the user's: its config, gateway, rules and skills.
+// Sessions, blobs, prompt history and memory stay behind, and the sandbox denies them.
+var agentShared = []string{"config.yml", "models.yml", "AGENTS.md", "APPEND_SYSTEM.md", "SYSTEM.md", "skills", "rules", "agents"}
+
+// AgentPrivate is what the user's omp agent dir holds that a trial must never read.
+var AgentPrivate = []string{"sessions", "blobs", "custom-session-files", "terminal-sessions", "history.db", "agent.db"}
+
+func ompHome(env sys.Env) string {
+	if d := env.Get("PI_CODING_AGENT_DIR"); d != "" {
+		return d
+	}
+	return filepath.Join(env.Get("HOME"), ".omp", "agent")
+}
+
+// agentDir builds a trial's own omp agent dir in dst, linking agentShared from src.
+func agentDir(src, dst string) error {
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		return fmt.Errorf("eval agent dir: %w", err)
+	}
+	for _, name := range agentShared {
+		from := filepath.Join(src, name)
+		if _, err := os.Stat(from); err != nil {
+			continue
+		}
+		if err := os.Symlink(from, filepath.Join(dst, name)); err != nil {
+			return fmt.Errorf("eval agent dir: %w", err)
+		}
+	}
+	return nil
 }
 
 func sessionDirSpend(sessionDir string) (cost.Spend, string) {

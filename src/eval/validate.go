@@ -38,7 +38,7 @@ func ValidateContext(ctx context.Context, t *Task, baseEnv sys.Env) error {
 	if err := wtFix.Overlay(t.GradersDir); err != nil {
 		return fmt.Errorf("validate %s fixture: %w", t.Name, err)
 	}
-	fixRes := Grade(ctx, t, wtFix.Dir, baseEnv, DiffStats{}, DiffStats{}, JudgeConfig{}, true)
+	fixRes := Grade(ctx, t, wtFix.Dir, baseEnv, nil, DiffStats{}, DiffStats{}, JudgeConfig{}, true)
 	reqFailed := false
 	for _, r := range fixRes {
 		if reqByName[r.Name] && !r.Pass {
@@ -61,7 +61,7 @@ func ValidateContext(ctx context.Context, t *Task, baseEnv sys.Env) error {
 	if err := wtRef.Overlay(t.GradersDir); err != nil {
 		return fmt.Errorf("validate %s reference: %w", t.Name, err)
 	}
-	refRes := Grade(ctx, t, wtRef.Dir, baseEnv, DiffStats{}, DiffStats{}, JudgeConfig{}, true)
+	refRes := Grade(ctx, t, wtRef.Dir, baseEnv, nil, DiffStats{}, DiffStats{}, JudgeConfig{}, true)
 	for _, r := range refRes {
 		if !r.Pass {
 			return fmt.Errorf("validate %s: reference failed grader %q: %s", t.Name, r.Name, r.Detail)

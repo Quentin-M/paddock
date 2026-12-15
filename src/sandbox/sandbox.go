@@ -92,7 +92,15 @@ func Locate(start string) (p Project, ok bool, err error) {
 // The lock is copied once only: devenv records its pin there, and a rewrite would void the approval.
 // local, a layer's config/devenv.local.nix, goes beside them for devenv to merge in; nil removes it.
 func (s *Sandbox) Default(nix, lock, local []byte, start string) (Project, error) {
-	dir := filepath.Join(s.root, "default")
+	return s.Owned("default", nix, lock, local, start)
+}
+
+// Owned is a project paddock keeps under its state dir by name, as Default does for "default".
+func (s *Sandbox) Owned(name string, nix, lock, local []byte, start string) (Project, error) {
+	dir := filepath.Join(s.root, name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Project{}, err
+	}
 	if err := writeChanged(filepath.Join(dir, "devenv.nix"), nix); err != nil {
 		return Project{}, err
 	}

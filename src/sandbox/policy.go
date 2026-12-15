@@ -46,6 +46,7 @@ type Grants struct {
 	// message across the sandbox; $XDG_RUNTIME_DIR/ starts one under the sessions' runtime dir.
 	// Open only under claude.messaging.
 	Sockets []string
+	Deny    []string // neither readable nor writable, whatever else grants them
 }
 
 // What gh and git over https reach under isolation.github: the API, uploads, archives, raw files
@@ -359,6 +360,13 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 			}
 			*step.out = append(*step.out, path)
 		}
+	}
+	for _, path := range g.Deny {
+		path = canonical(path)
+		if err := unquotable(path); err != nil {
+			return nil, err
+		}
+		a.denied = append(a.denied, path)
 	}
 
 	// The sandbox cannot widen its own next session or plant code that runs outside it: the files

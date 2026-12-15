@@ -21,7 +21,7 @@ func TestGradeCmdAndDetailTail(t *testing.T) {
 		Name: "big",
 		Kind: "cmd",
 		Run:  `python3 -c 'print("A"*3000 + "TAIL_MARKER")'`,
-	}, dir, os.Environ())
+	}, Shell{Dir: dir, Env: os.Environ()})
 	if !res.Pass || res.Score != 1 || res.Unknown {
 		t.Fatalf("unexpected res: %+v", res)
 	}
@@ -32,7 +32,7 @@ func TestGradeCmdAndDetailTail(t *testing.T) {
 		t.Fatalf("detail missing tail marker: %q", res.Detail[max(0, len(res.Detail)-40):])
 	}
 
-	fail := GradeCmd(context.Background(), Grader{Name: "fail", Kind: "cmd", Run: "echo boom >&2; exit 2"}, dir, os.Environ())
+	fail := GradeCmd(context.Background(), Grader{Name: "fail", Kind: "cmd", Run: "echo boom >&2; exit 2"}, Shell{Dir: dir, Env: os.Environ()})
 	if fail.Pass || fail.Score != 0 || !strings.Contains(fail.Detail, "boom") {
 		t.Fatalf("unexpected fail res: %+v", fail)
 	}
@@ -53,7 +53,7 @@ func TestGradeBenchSerializesAcrossGoroutines(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r := GradeBench(context.Background(), g, dir, os.Environ())
+			r := GradeBench(context.Background(), g, Shell{Dir: dir, Env: os.Environ()})
 			if !r.Pass {
 				t.Errorf("bench failed: %+v", r)
 			}

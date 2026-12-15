@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -36,27 +37,45 @@ type JudgeConfig struct {
 	Model   string
 }
 
+// Jail wraps argv so it runs sandboxed: writing only under writable, and seeing only the host
+// variables named in pass.
+type Jail func(argv, writable, pass []string) []string
+
+// Shell is where a grader command runs: in Dir, which with Cache is all it writes, with Env, on the host
+// when Jail is nil and inside it otherwise, where only the variables named in Pass get through.
+type Shell struct {
+	Dir   string
+	Cache string
+	Env   []string
+	Pass  []string
+	Jail  Jail
+}
+
 // Grade runs every grader declared on task against worktreeDir.
-func Grade(ctx context.Context, task *Task, worktreeDir string, baseEnv sys.Env, agentDiff, refDiff DiffStats, judge JudgeConfig, skipJudge bool) []GraderResult {
-	extra := task.Env
-	if task.Lang == "zig" {
-		m := make(map[string]string, len(task.Env)+1)
-		for k, v := range task.Env {
-			m[k] = v
-		}
-		if _, ok := m["ZIG_LOCAL_CACHE_DIR"]; !ok {
-			m["ZIG_LOCAL_CACHE_DIR"] = filepath.Join(worktreeDir, ".zig-cache")
-		}
-		extra = m
+func Grade(ctx context.Context, task *Task, worktreeDir string, baseEnv sys.Env, jail Jail, agentDiff, refDiff DiffStats, judge JudgeConfig, skipJudge bool) []GraderResult {
+	extra := make(map[string]string, len(task.Env)+3)
+	for k, v := range task.Env {
+		extra[k] = v
 	}
-	env := buildTaskEnv(baseEnv, extra)
+	if task.Lang == "zig" && extra["ZIG_LOCAL_CACHE_DIR"] == "" {
+		extra["ZIG_LOCAL_CACHE_DIR"] = filepath.Join(worktreeDir, ".zig-cache")
+	}
+	cache := ""
+	if jail != nil {
+		cache = worktreeDir + "-cache"
+		if err := os.MkdirAll(cache, 0o700); err == nil {
+			defer os.RemoveAll(cache)
+		}
+		jailedTools(extra, cache)
+	}
+	sh := Shell{Dir: worktreeDir, Cache: cache, Env: buildTaskEnv(baseEnv, extra), Pass: sortedNames(extra), Jail: jail}
 	out := make([]GraderResult, 0, len(task.Graders))
 	for _, g := range task.Graders {
 		switch g.Kind {
 		case "cmd":
-			out = append(out, GradeCmd(ctx, g, worktreeDir, env))
+			out = append(out, GradeCmd(ctx, g, sh))
 		case "bench":
-			out = append(out, GradeBench(ctx, g, worktreeDir, env))
+			out = append(out, GradeBench(ctx, g, sh))
 		case "judge":
 			if skipJudge {
 				continue
@@ -68,9 +87,9 @@ func Grade(ctx context.Context, task *Task, worktreeDir string, baseEnv sys.Env,
 }
 
 // GradeCmd runs a shell command grader with GraderTimeout. Exit 0 passes with score 1.
-func GradeCmd(ctx context.Context, g Grader, dir string, env []string) GraderResult {
+func GradeCmd(ctx context.Context, g Grader, sh Shell) GraderResult {
 	started := time.Now()
-	out, err := runShell(ctx, dir, env, g.Run, GraderTimeout)
+	out, err := runShell(ctx, sh, g.Run, GraderTimeout)
 	res := GraderResult{
 		Name:       g.Name,
 		Kind:       g.Kind,
@@ -88,12 +107,12 @@ func GradeCmd(ctx context.Context, g Grader, dir string, env []string) GraderRes
 
 // GradeBench runs a benchmark grader under a process-wide mutex so benchmarks never overlap,
 // then scores all declared metric budgets against parsed benchmark lines.
-func GradeBench(ctx context.Context, g Grader, dir string, env []string) GraderResult {
+func GradeBench(ctx context.Context, g Grader, sh Shell) GraderResult {
 	benchMu.Lock()
 	defer benchMu.Unlock()
 
 	started := time.Now()
-	out, err := runShell(ctx, dir, env, g.Run, GraderTimeout)
+	out, err := runShell(ctx, sh, g.Run, GraderTimeout)
 	res := GraderResult{
 		Name:       g.Name,
 		Kind:       g.Kind,
@@ -268,13 +287,21 @@ func parseJudgeReply(reply string) (verdict string, score float64, reason string
 	return v, score, strings.TrimSpace(payload.Reason), nil
 }
 
-func runShell(ctx context.Context, dir string, env []string, script string, timeout time.Duration) (string, error) {
+func runShell(ctx context.Context, sh Shell, script string, timeout time.Duration) (string, error) {
 	gctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.Command("/bin/sh", "-c", script)
-	cmd.Dir = dir
-	cmd.Env = env
+	argv := []string{"/bin/sh", "-c", script}
+	if sh.Jail != nil {
+		writable := []string{sh.Dir}
+		if sh.Cache != "" {
+			writable = append(writable, sh.Cache)
+		}
+		argv = sh.Jail(argv, writable, sh.Pass)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = sh.Dir
+	cmd.Env = sh.Env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 5 * time.Second
 	var buf bytes.Buffer
@@ -291,13 +318,47 @@ func runShell(ctx context.Context, dir string, env []string, script string, time
 	case err = <-waitCh:
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	case <-gctx.Done():
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		err = <-waitCh
-		if gctx.Err() != nil {
-			err = gctx.Err()
-		}
+		stopGroup(cmd.Process.Pid, waitCh, sh.Jail != nil)
+		err = gctx.Err()
 	}
 	return buf.String(), err
+}
+
+// stopGroup ends a process group and returns once the leader is reaped. A jailed group gets
+// SIGTERM first, so the sandbox launcher tears its session down, then SIGKILL after the grace.
+func stopGroup(pid int, waitCh <-chan error, jailed bool) error {
+	if !jailed {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		return <-waitCh
+	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	select {
+	case err := <-waitCh:
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		return err
+	case <-time.After(stopGrace):
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		return <-waitCh
+	}
+}
+
+const stopGrace = 3 * time.Second
+
+func sortedNames(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// jailedTools points what the toolchains write into cache, the only place a jailed command may:
+// Go keeps its build cache under ~/Library/Caches on macOS, and git reads the user's config.
+func jailedTools(extra map[string]string, cache string) {
+	extra["GOCACHE"] = filepath.Join(cache, "go-build")
+	extra["GOMODCACHE"] = filepath.Join(cache, "go-mod")
+	extra["GIT_CONFIG_GLOBAL"] = "/dev/null"
 }
 
 func buildTaskEnv(base sys.Env, extra map[string]string) []string {
