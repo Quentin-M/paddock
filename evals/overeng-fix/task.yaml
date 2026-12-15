@@ -1,5 +1,6 @@
 name: overeng-fix
-suite: regression
+suite: capability
+scoring: gate
 tier: routine
 lang: go
 timeout: 15m

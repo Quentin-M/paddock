@@ -76,6 +76,8 @@ func Grade(ctx context.Context, task *Task, worktreeDir string, baseEnv sys.Env,
 			out = append(out, GradeCmd(ctx, g, sh))
 		case "bench":
 			out = append(out, GradeBench(ctx, g, sh))
+		case "ratio":
+			out = append(out, GradeRatio(ctx, g, sh))
 		case "judge":
 			if skipJudge {
 				continue
@@ -136,6 +138,83 @@ func GradeBench(ctx context.Context, g Grader, sh Shell) GraderResult {
 			combined += "\n"
 		}
 		combined += summary
+	}
+	res.Detail = tailBytes(combined, MaxDetailBytes)
+	return res
+}
+
+// GradeRatio runs a benchmark grader under the same mutex as GradeBench and scores each
+// declared metric as log2(candidate / reference), sign flipped for latency. The weighted
+// mean is clipped at -4. Missing metrics make the grader fail.
+func GradeRatio(ctx context.Context, g Grader, sh Shell) GraderResult {
+	benchMu.Lock()
+	defer benchMu.Unlock()
+
+	started := time.Now()
+	out, err := runShell(ctx, sh, g.Run, GraderTimeout)
+	res := GraderResult{Name: g.Name, Kind: g.Kind, DurationMS: time.Since(started).Milliseconds()}
+	if err != nil {
+		if out == "" {
+			res.Detail = tailBytes(err.Error(), MaxDetailBytes)
+		} else {
+			res.Detail = tailBytes(out, MaxDetailBytes)
+		}
+		return res
+	}
+	samples := ParseBenchOutput(out)
+	byName := map[string][]BenchSample{}
+	for _, s := range samples {
+		byName[s.Name] = append(byName[s.Name], s)
+	}
+	var summary strings.Builder
+	var wSum, sSum float64
+	ok := true
+	for _, m := range g.Metrics {
+		var best float64
+		found := false
+		for name, ss := range byName {
+			if !m.re.MatchString(name) {
+				continue
+			}
+			for _, s := range ss {
+				v, has := s.Metrics[m.Metric]
+				if !has || v <= 0 {
+					continue
+				}
+				if !found || (m.Mode == "throughput" && v > best) || (m.Mode == "latency" && v < best) {
+					best, found = v, true
+				}
+			}
+		}
+		if !found {
+			ok = false
+			fmt.Fprintf(&summary, "MISSING %s %s\n", m.Bench, m.Metric)
+			continue
+		}
+		r := math.Log2(best / m.Reference)
+		if m.Mode == "latency" {
+			r = -r
+		}
+		w := m.Weight
+		if w <= 0 {
+			w = 1
+		}
+		wSum += w
+		sSum += w * r
+		fmt.Fprintf(&summary, "%s %s=%g ref=%g log2=%+.3f\n", m.Bench, m.Metric, best, m.Reference, r)
+	}
+	score := -4.0
+	if wSum > 0 {
+		score = math.Max(-4, sSum/wSum)
+	}
+	res.Score = score
+	res.Pass = ok
+	combined := out
+	if summary.Len() > 0 {
+		if combined != "" && !strings.HasSuffix(combined, "\n") {
+			combined += "\n"
+		}
+		combined += summary.String()
 	}
 	res.Detail = tailBytes(combined, MaxDetailBytes)
 	return res

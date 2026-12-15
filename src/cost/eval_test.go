@@ -206,9 +206,11 @@ func TestEvalReportComputesExactPassAtKPassPowKSuspectAndFilters(t *testing.T) {
 	if !byTask["broken-task"].Suspect || byTask["broken-task"].Trials != 4 || byTask["broken-task"].Passed != 0 {
 		t.Fatalf("broken-task = %+v, want Suspect with 4 trials 0 passes", byTask["broken-task"])
 	}
+	tm1 := byTask["spsc-ring"].ByModel[m1]
+	tm2 := byTask["spsc-ring"].ByModel[m2]
 	if byTask["spsc-ring"].Suspect || byTask["spsc-ring"].TaskVersion != "aaaaaaaaaaaa" ||
-		byTask["spsc-ring"].ByModel[m1] != (EvalTaskModel{Trials: 4, Passed: 2, PassRate: 0.5}) ||
-		byTask["spsc-ring"].ByModel[m2] != (EvalTaskModel{Trials: 2, Passed: 1, PassRate: 0.5}) {
+		tm1.Trials != 4 || tm1.Passed != 2 || tm1.PassRate != 0.5 || tm1.MeanScore == nil || !near(*tm1.MeanScore, 0.6) ||
+		tm2.Trials != 2 || tm2.Passed != 1 || tm2.PassRate != 0.5 || tm2.MeanScore == nil || !near(*tm2.MeanScore, 0.5) {
 		t.Fatalf("spsc-ring = %+v", byTask["spsc-ring"])
 	}
 
