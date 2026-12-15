@@ -78,6 +78,8 @@ type VariantRow struct {
 	ChangesNeeded     int      `json:"changes_needed"`
 	ChangesNeededRate *float64 `json:"changes_needed_rate"`
 	USDPerReview      *float64 `json:"usd_per_review"`
+	// GradeBasis counts the verified decisions by the Basis* signal that graded them.
+	GradeBasis map[string]int `json:"grade_basis,omitempty"`
 }
 
 // Report is the ledger summed by one grouping. Rows are SpendRow, or VariantRow by intervention.
@@ -259,6 +261,10 @@ func (l *Ledger) variants(ctx context.Context, since time.Time) ([]VariantRow, e
 		}
 		if v.Verified {
 			g.Verified++
+			if g.GradeBasis == nil {
+				g.GradeBasis = map[string]int{}
+			}
+			g.GradeBasis[v.Basis]++
 		}
 		if v.Passed {
 			g.Passed++
@@ -380,14 +386,14 @@ func (r Report) WriteText(w io.Writer) error {
 		}
 		fmt.Fprintf(tw, "total\t%d\t\t\t\t\t\t\t\t\t\t%.2f\t\t\n", total.Requests, total.CostUSD)
 	case []VariantRow:
-		fmt.Fprintln(tw, "INTERVENTION\tVERSION\tKIND\tTIER\tVARIANT\tN\tVERIFIED\tPASSED\tPASS-RATE\t90% INTERVAL\t$\t$/PASS\tREFETCH\tCHANGES-NEEDED\t$/REVIEW")
+		fmt.Fprintln(tw, "INTERVENTION\tVERSION\tKIND\tTIER\tVARIANT\tN\tVERIFIED\tPASSED\tPASS-RATE\t90% INTERVAL\t$\t$/PASS\tREFETCH\tCHANGES-NEEDED\t$/REVIEW\tGRADE-BASIS")
 		for _, v := range rows {
 			variant := v.Variant
 			if v.FailOpen {
 				variant = "(fail-open)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%.2f\t%s\t%s\t%s\t%s\n", v.Intervention, v.Version, v.Kind, v.Tier, variant, v.N, v.Verified, v.Passed,
-				percent(v.PassRate), interval(v.WilsonLow, v.WilsonHigh), v.CostUSD, dollars(v.USDPerPass), refetch(v), changesNeeded(v), dollars(v.USDPerReview))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%.2f\t%s\t%s\t%s\t%s\t%s\n", v.Intervention, v.Version, v.Kind, v.Tier, variant, v.N, v.Verified, v.Passed,
+				percent(v.PassRate), interval(v.WilsonLow, v.WilsonHigh), v.CostUSD, dollars(v.USDPerPass), refetch(v), changesNeeded(v), dollars(v.USDPerReview), gradeBasis(v.GradeBasis))
 		}
 	}
 	return tw.Flush()
@@ -433,4 +439,19 @@ func changesNeeded(v VariantRow) string {
 		return "-"
 	}
 	return fmt.Sprintf("%d/%d (%.1f%%)", v.ChangesNeeded, v.Reviews, *v.ChangesNeededRate*100)
+}
+
+var basisOrder = []string{BasisManual, BasisCrash, BasisRetry, BasisTests, BasisReviewer, BasisReviewed, BasisRework, BasisRediscovery}
+
+func gradeBasis(counts map[string]int) string {
+	var parts []string
+	for _, b := range basisOrder {
+		if counts[b] > 0 {
+			parts = append(parts, fmt.Sprintf("%s:%d", b, counts[b]))
+		}
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, " ")
 }

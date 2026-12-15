@@ -207,24 +207,43 @@ func failed(key string, value any) bool {
 	return false
 }
 
+// Grade bases name the signal that decided a route decision's grade, strongest first.
+const (
+	BasisManual      = "manual"
+	BasisCrash       = "crash"
+	BasisRetry       = "retry"
+	BasisTests       = "tests"
+	BasisReviewer    = "reviewer"
+	BasisRework      = "rework"
+	BasisRediscovery = "rediscovery"
+	// BasisReviewed grades a reviewer decision by the work it reviewed.
+	BasisReviewed = "reviewed"
+)
+
 // Result is how one route decision turned out.
 type Result struct {
-	// Verified: a hard fail, a rejection, a manual accept, tests ran, or a reviewer gave a verdict.
+	// Verified: a signal that could have passed or failed the work fired: Q's label, tests, a
+	// reviewer, or the parent's rework or rediscovery window. A hard fail or a rejection counts too.
 	Verified bool
-	// Passed: no hard fail, not rejected, and tests passed, the reviewer said PASS, or Q accepted it.
+	// Passed: not failed, and Q accepted it, tests passed, the reviewer said PASS, or, with no
+	// reviewer verdict, the parent closed its window without redoing the work.
 	Passed bool
-	// Failed: a hard fail, a rejection, or tests that ran and failed without Q accepting the work.
+	// Failed: a hard fail, a rejection, or, unless Q accepted the work, tests that ran and failed or
+	// a parent that redid it.
 	Failed bool
 	// Accepted: Q accepted it by hand.
 	Accepted bool
 	// Confirmed: not failed, and the tests passed or Q accepted it. A reviewer's PASS does not count.
 	Confirmed bool
-	CostUSD   float64
+	// Basis is the Basis* signal that decided a verified grade, "" when unverified.
+	Basis   string
+	CostUSD float64
 }
 
 // Verdict reads a decision's merged outcome signals. A hard fail is a non-zero exit_code, aborted,
 // a yield_status of aborted, or a retry_failure. Rejected is a manual reject, or a rejected_by
-// decision id unless Q accepted it by hand; a manual reject beats a manual accept.
+// decision id unless Q accepted it by hand; a manual reject beats a manual accept. rework and
+// rediscovery ("pass" or "fail") are the parent's verdict once a child returned.
 func Verdict(sig map[string]any) Result {
 	var r Result
 	if v, ok := sig["cost_usd"].(float64); ok {
@@ -234,21 +253,45 @@ func Verdict(sig map[string]any) Result {
 	ran, _ := tests["ran"].(bool)
 	testsPassed, _ := tests["passed"].(bool)
 	reviewer, _ := sig["reviewer"].(string)
+	rework, _ := sig["rework"].(string)
+	rediscovery, _ := sig["rediscovery"].(string)
 	hardFail := failed("exit_code", sig["exit_code"]) || failed("aborted", sig["aborted"]) ||
 		failed("retry_failure", sig["retry_failure"]) || failed("yield_status", sig["yield_status"])
 	rejected := failed("rejected_by", sig["rejected_by"])
+	manual := strings.ToLower(fmt.Sprint(sig["manual"]))
 	accepted := false
-	switch strings.ToLower(fmt.Sprint(sig["manual"])) {
+	switch manual {
 	case "accept":
 		accepted, rejected = true, false
 	case "reject":
 		rejected = true
+	default:
+		manual = ""
 	}
-	r.Verified = hardFail || rejected || accepted || ran || reviewer != ""
-	r.Passed = !hardFail && !rejected && (accepted || ran && testsPassed || reviewer == "PASS")
+	window := reviewer == "" && (rework == "pass" || rediscovery == "pass")
 	r.Accepted = accepted
-	r.Failed = hardFail || rejected || ran && !testsPassed && !accepted
+	r.Failed = hardFail || rejected || !accepted && (ran && !testsPassed || rework == "fail" || rediscovery == "fail")
+	r.Passed = !r.Failed && (accepted || ran && testsPassed || reviewer == "PASS" || window)
 	r.Confirmed = !r.Failed && (accepted || ran && testsPassed)
+	r.Verified = r.Failed || r.Passed || manual != "" || ran || reviewer != "" || rework != "" || rediscovery != ""
+	for _, b := range []struct {
+		basis      string
+		fail, pass bool
+		undecided  bool
+	}{
+		{BasisManual, manual == "reject", accepted, false},
+		{BasisCrash, hardFail, false, false},
+		{BasisRetry, rejected, false, false},
+		{BasisTests, ran && !testsPassed, ran && testsPassed, false},
+		{BasisReviewer, false, reviewer == "PASS", reviewer != ""},
+		{BasisRework, rework == "fail", rework == "pass", false},
+		{BasisRediscovery, rediscovery == "fail", rediscovery == "pass", false},
+	} {
+		if r.Failed && b.fail || r.Passed && b.pass || !r.Failed && !r.Passed && b.undecided {
+			r.Basis = b.basis
+			break
+		}
+	}
 	return r
 }
 
@@ -342,6 +385,9 @@ func (g *grader) of(d decisionRow, sig map[string]any) Result {
 		r.Verified, r.Passed = true, true
 	case verdict == "CHANGES_NEEDED" && whole.Accepted && after.Accepted && !g.retried[id]:
 		r.Verified = true
+	}
+	if r.Verified {
+		r.Basis = BasisReviewed
 	}
 	return r
 }
