@@ -132,7 +132,7 @@ CREATE INDEX IF NOT EXISTS eval_trial_task ON eval_trial(task, task_version);
 
 // ledgerVersion is bumped when the tables change or ingest stores something new. The ledger is
 // derived from the archive and config.json, so an older one is dropped and ingested again.
-const ledgerVersion = 6
+const ledgerVersion = 7
 
 // Ledger is ledger.db under the state dir.
 type Ledger struct {
