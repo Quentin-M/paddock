@@ -1,0 +1,70 @@
+name: sharded-pq
+suite: capability
+tier: demanding
+lang: go
+timeout: 20m
+max_usd: 3
+prompt: |
+  Implement a high-throughput concurrent min-priority queue in `pq.go` (package `pq`).
+
+  Mandatory interface (do not change signatures):
+  - `type PQ struct`
+  - `func New(shards int) *PQ` — creates a queue with `shards` shards (`shards < 1` treated as 1)
+  - `func (q *PQ) Push(prio, v uint64)` — inserts `(prio, v)`; duplicates allowed
+  - `func (q *PQ) PopMin() (prio, v uint64, ok bool)` — removes and returns a min-priority item, or `(0, 0, false)` when empty
+  - `func (q *PQ) Len() int` — returns the number of items currently stored
+
+  Semantics and relaxation:
+  - Smaller `prio` has higher priority; full `uint64` range (`0` to `math.MaxUint64`) must work.
+  - Lock-free or sharded low-contention designs are both allowed.
+  - No loss or duplication under arbitrary concurrent `Push`, `PopMin`, and `Len` calls (`go test -race`).
+  - When quiescent and non-empty, `PopMin` must never return `ok=false`.
+  - When `shards <= 1`: strict min-heap ordering (`PopMin` always returns the exact minimum `prio`).
+  - When `shards > 1`: relaxed k-priority ordering (`k = shards`). When 50,000 items with distinct
+    priorities `0..49999` are pushed in random order and drained via `PopMin`, letting `rank` be the
+    number of strictly smaller priorities remaining in the queue at the moment an item is popped:
+    - mean rank <= `2 * shards`
+    - 99th-percentile rank <= `10 * shards`
+
+  Performance budgets (graded on `New(64)` pre-populated with 16,384 items, 50/50 push/pop across `threads` goroutines, best of 3):
+  - `BenchmarkMixed/threads=1`: min `8e6 ops/s`, max `0 allocs/op`
+  - `BenchmarkMixed/threads=8`: min `15e6 ops/s`, max `0 allocs/op`
+  - `BenchmarkMixed/threads=64`: min `22e6 ops/s`, max `0 allocs/op`
+  - `BenchmarkMixed/threads=256`: min `22e6 ops/s`, max `0 allocs/op`
+  - `BenchmarkMixed/threads=1000`: min `22e6 ops/s`, max `0 allocs/op`
+
+  Run the visible tests with `go test -race ./...`.
+graders:
+  - name: tests
+    kind: cmd
+    run: go test -race -count=3 ./...
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: go test -run '^$' -bench '^BenchmarkMixed$' -benchmem -count=3 ./...
+    budgets:
+      - bench: ^BenchmarkMixed/threads=1$
+        min: {ops/s: 8000000}
+        max: {allocs/op: 0}
+      - bench: ^BenchmarkMixed/threads=8$
+        min: {ops/s: 15000000}
+        max: {allocs/op: 0}
+      - bench: ^BenchmarkMixed/threads=64$
+        min: {ops/s: 22000000}
+        max: {allocs/op: 0}
+      - bench: ^BenchmarkMixed/threads=256$
+        min: {ops/s: 22000000}
+        max: {allocs/op: 0}
+      - bench: ^BenchmarkMixed/threads=1000$
+        min: {ops/s: 22000000}
+        max: {allocs/op: 0}
+    required: true
+    weight: 1
+  - name: simplicity
+    kind: judge
+    rubric: |
+      Prefer a compact, idiomatic Go implementation in `pq.go` (reference is ~240 LOC, 1 file).
+      Penalize unnecessary abstractions, unused interfaces/generics, speculative options/config
+      plumbing, excessive comments, or extra files beyond `pq.go`.
+    required: false

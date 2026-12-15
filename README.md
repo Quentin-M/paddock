@@ -18,6 +18,7 @@ giving all of them one config, one sandbox boundary, one memory, and one cost-aw
 - [Memory that spans every session](#memory-that-spans-every-session)
 - [Automatic model routing with A/B testing](#automatic-model-routing-with-ab-testing)
 - [Cost ledger and guardrails](#cost-ledger-and-guardrails)
+- [Offline model evals](#offline-model-evals)
 - [Agent swarms](#agent-swarms)
 - [Long sessions and handoff](#long-sessions-and-handoff)
 - [One config for every harness](#one-config-for-every-harness)
@@ -112,6 +113,29 @@ intervention, dollar spent, and latency sample.
   Cargo, Maven, and Gradle collapses down to pass counts, failing test names, and assertion lines.
 - **Narrow runner briefs:** test-runner subagents receive a tight brief instructing them to run the
   command and return counts and failures without burning turns reading source or diagnosing.
+
+## Offline model evals
+
+Live A/B data takes time to accumulate and only compares models already in a tier. `paddock eval`
+measures how well candidate models handle real systems engineering work before traffic reaches them,
+running each model pinned and headless inside an isolated git worktree and storing every trial in
+the same SQLite ledger.
+
+- **Verified task bank:** tasks span Go, Zig, and Java across regression and capability suites, each
+  shipping a compiling fixture repo, a reference solution, and hidden graders. A validation check
+  proves the reference passes every grader and the bare fixture fails before a task can run.
+- **Outcome-first graders:** hidden tests, race and linearizability checks, and benchmark budgets
+  grade the finished worktree after the agent stops, never the path it took. An optional LLM rubric
+  grader scores over-engineering against the reference diff and excludes unknown verdicts from pass
+  and score.
+- **Capability vs reliability:** reports separate **pass@k** (chance at least one of *k* trials
+  passes, measuring ceiling capability) from **pass^k** (chance all *k* trials pass, measuring
+  production reliability), alongside 90% Wilson intervals on pass@1, cost per pass, median duration,
+  decode throughput, and a suspect flag for tasks with zero passes across every model.
+- **Bounded router priors:** per-tier Beta pseudo-counts exported from eval trials can optionally
+  seed the router's Thompson sampler from the first live spawn. Prior weight is capped strictly
+  below the live warm-up threshold so live production outcomes quickly take over, while fixed
+  reviewer splits and any newly added unevaluated arm keep uniform exploration.
 
 ## Agent swarms
 

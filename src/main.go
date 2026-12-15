@@ -19,6 +19,7 @@
 //	paddock resume [QUERY]           (pick a past session of any agent, restore it, resume it)
 //	paddock herdr start|end|resume
 //	paddock judge fetch | train [--force] | gate [--status on|off] | bench run|compare ...
+//	paddock eval run|validate|report|prior ...
 //
 // Sandboxed, an agent asks for nothing: the sandbox is the boundary. --no-sandbox runs it on the
 // host with its own approvals (claude: auto mode). --judge runs omp on the host with the local
@@ -56,7 +57,7 @@ func main() {
 
 // commands are paddock's own; any other first word goes to the agent.
 var commands = []string{"sync", "doctor", "cache", "hook", "enter", "approve", "audit", "transcript", "replay",
-	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge", "cost", "route", "swarm"}
+	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge", "cost", "route", "swarm", "eval"}
 
 type args struct {
 	agent            agents.Driver
@@ -134,6 +135,8 @@ func run(argv []string) (int, error) {
 		return 0, judgeCmd(env, a.rest)
 	case "cost":
 		return costCmd(env, a.rest)
+	case "eval":
+		return evalCmd(env, a.rest)
 	case "route":
 		return routeCmd(env, a.rest)
 	case "swarm":

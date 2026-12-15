@@ -1,0 +1,83 @@
+name: sbe-decoder
+suite: regression
+tier: standard
+lang: go
+timeout: 20m
+max_usd: 3
+prompt: |
+  Implement a zero-copy flyweight decoder and encoder for a fixed little-endian SBE-style
+  `BookSnapshot` binary message layout in `sbe.go` (package `sbe`).
+
+  Wire layout (all multi-byte integers are little-endian):
+  1. Message Header (`HeaderSize = 8` bytes, offset 0):
+     - offset 0: `BlockLength` (`uint16`) — byte length of root fixed block (`24` when encoding)
+     - offset 2: `TemplateID` (`uint16`) — `TemplateBookSnapshot = 1`
+     - offset 4: `SchemaID` (`uint16`) — `SchemaID = 1`
+     - offset 6: `Version` (`uint16`) — `SchemaVersion = 1`
+  2. Root Fixed Block (`RootBlockLength = 24` bytes, offset 8):
+     - offset +0:  `InstrumentID` (`uint64`)
+     - offset +8:  `TimestampNs` (`int64`)
+     - offset +16: `Sequence` (`uint64`)
+     (When decoding, honor `Header.BlockLength >= 24` to locate the repeating group for forward
+     compatibility with extended root blocks.)
+  3. Repeating Group Header (`GroupHeaderSize = 4` bytes, offset `8 + int(Header.BlockLength)`):
+     - offset +0: `GroupBlockLength` (`uint16`) — byte length per entry (`20` when encoding)
+     - offset +2: `NumInGroup` (`uint16`) — number of entries
+  4. Repeating Group Entries (`NumInGroup` entries, stride `int(GroupBlockLength)`, each at least
+     `LevelBlockSize = 20` bytes):
+     - offset +0:  `Price` (`int64`)
+     - offset +8:  `Quantity` (`uint64`)
+     - offset +16: `OrderCount` (`uint32`)
+     (When decoding, honor `GroupBlockLength >= 20` as the per-entry stride.)
+
+  Mandatory interface (keep existing exported constants, errors, types, and signatures in `sbe.go`):
+  - `DecodeHeader(buf []byte) (Header, error)` — returns `ErrShortBuffer` if `len(buf) < HeaderSize`.
+  - `(*BookSnapshot).Wrap(buf []byte) error` — validates `buf` and binds the flyweight directly
+    to `buf` with zero copying and zero allocations. Validation errors:
+    - `ErrShortBuffer` if header, group header, or all group entries do not fit in `buf`
+    - `ErrInvalidTemplate` if `TemplateID != TemplateBookSnapshot`
+    - `ErrInvalidBlockSize` if `Header.BlockLength < RootBlockLength` or `GroupBlockLength < LevelBlockSize`
+  - `(*BookSnapshot).Header() Header`
+  - `(*BookSnapshot).InstrumentID() uint64`
+  - `(*BookSnapshot).TimestampNs() int64`
+  - `(*BookSnapshot).Sequence() uint64`
+  - `(*BookSnapshot).NumLevels() int`
+  - `(*BookSnapshot).Level(i int) Level` — reads directly from `buf`; panics if `i < 0 || i >= NumLevels()`.
+  - `EncodedSize(numLevels int) int` — exact encoded size for `numLevels` entries.
+  - `Encode(dst []byte, instrumentID uint64, timestampNs int64, sequence uint64, levels []Level) (int, error)` —
+    returns `ErrTooManyLevels` if `len(levels) > 65535`, `ErrShortBuffer` if `len(dst) < EncodedSize(len(levels))`.
+
+  Graded budgets:
+  - Must pass `go vet ./...` and all round-trip, zero-copy, forward-compat, and error tests.
+  - Decode 10-level snapshot (Wrap + read all root fields and all 10 levels): `<= 70 ns/op`, `0 B/op`, `0 allocs/op`.
+  - Encode 10-level snapshot into preallocated buffer: `<= 50 ns/op`, `0 B/op`, `0 allocs/op`.
+
+  Run visible tests with:
+  `go test -race ./...`
+graders:
+  - name: vet
+    kind: cmd
+    run: go vet ./...
+    required: true
+    weight: 0.5
+  - name: tests
+    kind: cmd
+    run: go test -race -count=3 ./...
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: go test -run '^$' -bench '^BenchmarkGrader' -benchmem -count=3 ./...
+    budgets:
+      - bench: ^BenchmarkGraderDecode$
+        max:
+          ns/op: 70
+          B/op: 0
+          allocs/op: 0
+      - bench: ^BenchmarkGraderEncode$
+        max:
+          ns/op: 50
+          B/op: 0
+          allocs/op: 0
+    required: true
+    weight: 1

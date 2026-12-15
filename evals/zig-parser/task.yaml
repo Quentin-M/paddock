@@ -1,0 +1,87 @@
+name: zig-parser
+suite: capability
+tier: standard
+lang: zig
+timeout: 20m
+max_usd: 3
+env:
+  MISE_ZIG_VERSION: "0.16.0"
+prompt: |
+  Implement a zero-copy binary frame parser in `src/parser.zig` for Zig 0.16.0.
+
+  ## Mandatory interface (`src/parser.zig`)
+  Keep the existing exported constants and types in `src/parser.zig`:
+  - `max_payload_len: usize = 64 * 1024`
+  - `max_fields: usize = 256`
+  - `max_key_len: usize = 256`
+  - `max_val_len: usize = 16 * 1024`
+  - `Error = error{ BadMagic, InvalidFlags, BadVarint, Truncated, Overlong, InvalidKey, TrailingBytes, BufferTooSmall }`
+  - `Field = struct { key: []const u8, value: []const u8 }`
+  - `Frame = struct { flags: u8, fields: []const Field, consumed: usize }`
+  - `FrameSpan = struct { flags: u8, fields_start: usize, fields_len: usize, consumed: usize }`
+  - `pub fn parseFrame(input: []const u8, out_fields: []Field) Error!Frame`
+  - `pub fn parseStream(allocator: std.mem.Allocator, input: []const u8, out_frames: *std.ArrayList(FrameSpan), out_fields: *std.ArrayList(Field)) (Error || std.mem.Allocator.Error)!void`
+
+  ## Wire format and validation rules
+  A frame consists of:
+  1. `magic` (2 bytes): `0x50, 0x4B` (`"PK"`). If `input.len < 2`, return `error.Truncated`; otherwise if magic mismatches, return `error.BadMagic`.
+  2. `flags` (1 byte): only bits `0..2` are allowed (`flags & 0xF8 == 0`). If `input.len < 3`, return `error.Truncated`; if any reserved bit is set, return `error.InvalidFlags`.
+  3. `payload_len`: canonical unsigned LEB128 varint (`u32`).
+     - Each byte carries 7 bits LSB-first; bit 7 (`0x80`) is the continuation flag.
+     - At most 5 bytes. On the 5th byte, continuation must be 0 and value must be `<= 0x0F` (fits in `u32`); otherwise return `error.BadVarint` immediately (before checking for more bytes).
+     - Canonicality: if more than 1 byte is used and the final byte is `0x00`, return `error.BadVarint`.
+     - If input ends mid-varint, return `error.Truncated`.
+     - If `payload_len > max_payload_len`, return `error.Overlong`.
+     - If fewer than `payload_len` bytes remain after the header, return `error.Truncated`.
+  4. `payload` (exactly `payload_len` bytes):
+     - `field_count`: canonical LEB128 `u32`. If `field_count > max_fields`, return `error.Overlong` (checked before `BufferTooSmall`).
+     - In `parseFrame`, if `field_count > out_fields.len`, return `error.BufferTooSmall`.
+     - `field_count` fields, each:
+       - `key_len`: canonical LEB128 `u32`. `key_len == 0` -> `error.InvalidKey`; `key_len > max_key_len` -> `error.Overlong`; remaining payload `< key_len` -> `error.Truncated`.
+       - `key`: `key_len` bytes, every byte must be visible ASCII `0x21..=0x7E`, else `error.InvalidKey`.
+       - `val_len`: canonical LEB128 `u32`. `val_len > max_val_len` -> `error.Overlong`; remaining payload `< val_len` -> `error.Truncated`.
+       - `value`: `val_len` bytes (arbitrary bytes; empty values allowed).
+     - Any unconsumed bytes remaining inside `payload` after all fields -> `error.TrailingBytes`.
+     - A field extending past `payload_len` returns `error.Truncated`, even when `input` has more bytes following the frame.
+  5. `consumed` is `header_len + payload_len`. Returned `key` and `value` slices must alias `input` (zero-copy).
+  6. `parseStream` decodes zero or more concatenated frames covering all of `input`, appending `FrameSpan`s to `out_frames` and `Field`s to `out_fields`.
+     - Must never leak memory (tested with `std.testing.allocator` and `std.testing.checkAllAllocationFailures`).
+     - Atomic on error: if any frame fails or allocation fails, restore `out_frames` and `out_fields` to their lengths on entry before returning the error.
+     - Reusing pre-sized `out_frames` and `out_fields` (via `clearRetainingCapacity`) must perform zero allocations.
+  7. Malformed inputs must always return an error and never panic.
+
+  ## Performance budgets (ReleaseFast)
+  - `BenchmarkParse` (`parseStream` over 4 concatenated 8-field frames reusing caller buffers): `<= 600 ns/op`, `0 B/op`, `0 allocs/op`.
+  - `BenchmarkParseFrame` (`parseFrame` over one 8-field frame into a stack buffer): `<= 150 ns/op`, `0 B/op`, `0 allocs/op`.
+
+  ## Visible tests
+  Run `zig build test` to run the visible test suite in `src/parser_test.zig`.
+graders:
+  - name: tests
+    kind: cmd
+    run: zig build test && zig test src/grader_test.zig
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: zig run -OReleaseFast src/grader_bench.zig
+    budgets:
+      - bench: ^BenchmarkParse$
+        max:
+          ns/op: 600
+          B/op: 0
+          allocs/op: 0
+      - bench: ^BenchmarkParseFrame$
+        max:
+          ns/op: 150
+          B/op: 0
+          allocs/op: 0
+    required: true
+    weight: 1
+  - name: simplicity
+    kind: judge
+    rubric: |
+      Compare the agent's diff to the reference (~150 LOC in src/parser.zig, no extra files or dependencies).
+      Fail if the agent added unnecessary abstractions, extra modules, speculative encoders/builders not requested,
+      or verbose narration comments. Pass if the implementation is direct, clean, and stays in src/parser.zig.
+    required: false

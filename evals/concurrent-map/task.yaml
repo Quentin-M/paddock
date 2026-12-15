@@ -1,0 +1,62 @@
+name: concurrent-map
+suite: capability
+tier: demanding
+lang: go
+timeout: 20m
+max_usd: 3
+prompt: |
+  Implement a high-throughput concurrent `uint64 -> uint64` hash map in `cmap.go` (package `cmap`).
+
+  Mandatory interface (do not change signatures):
+  - `type Map struct`
+  - `func New(capacityHint int) *Map` — creates a map sized using `capacityHint` (`capacityHint < 0` treated as 0)
+  - `func (m *Map) Get(k uint64) (v uint64, ok bool)` — returns `(v, true)` if present, `(0, false)` if absent
+  - `func (m *Map) Put(k, v uint64)` — inserts or overwrites `k` with `v`
+  - `func (m *Map) Delete(k uint64) bool` — removes `k` and returns `true` iff it was present
+  - `func (m *Map) Len() int` — returns the number of stored entries
+
+  Semantics:
+  - Must support the full `uint64` range for both keys and values (including `0` and `math.MaxUint64`).
+  - Lock-free or sharded designs are both allowed; must substantially beat a single-mutex map under read-heavy concurrency.
+  - Must be race-free (`go test -race`) and match sequential map semantics under random `Put`/`Get`/`Delete`/`Len` operations and concurrent partitioned/shared workloads.
+
+  Performance budgets (best of 3; `BenchmarkReadHeavy` runs 90% `Get` / 5% `Put` / 5% `Delete` over 65,536 keys):
+  - `BenchmarkGet`: max `80 ns/op`, `0 B/op`, `0 allocs/op`
+  - `BenchmarkReadHeavy/threads=1`: min `9e6 ops/s`
+  - `BenchmarkReadHeavy/threads=8`: min `16e6 ops/s`
+  - `BenchmarkReadHeavy/threads=64`: min `35e6 ops/s`
+  - `BenchmarkReadHeavy/threads=256`: min `35e6 ops/s`
+  - `BenchmarkReadHeavy/threads=1000`: min `35e6 ops/s`
+
+  Run the visible tests with `go test -race ./...`.
+graders:
+  - name: tests
+    kind: cmd
+    run: go test -race -count=3 ./...
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: go test -run '^$' -bench '^Benchmark(Get|ReadHeavy)$' -benchmem -count=3 ./...
+    budgets:
+      - bench: ^BenchmarkGet$
+        max: {ns/op: 80, B/op: 0, allocs/op: 0}
+      - bench: ^BenchmarkReadHeavy/threads=1$
+        min: {ops/s: 9000000}
+      - bench: ^BenchmarkReadHeavy/threads=8$
+        min: {ops/s: 16000000}
+      - bench: ^BenchmarkReadHeavy/threads=64$
+        min: {ops/s: 35000000}
+      - bench: ^BenchmarkReadHeavy/threads=256$
+        min: {ops/s: 35000000}
+      - bench: ^BenchmarkReadHeavy/threads=1000$
+        min: {ops/s: 35000000}
+    required: true
+    weight: 1
+  - name: simplicity
+    kind: judge
+    rubric: |
+      Prefer a compact, idiomatic Go implementation in `cmap.go` (reference is ~210 LOC, 1 file).
+      Penalize unnecessary abstractions, unused generics/interfaces, speculative config options,
+      excessive comments, or extra files beyond `cmap.go`.
+    required: false
