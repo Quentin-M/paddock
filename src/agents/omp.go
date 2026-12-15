@@ -188,7 +188,7 @@ func (o omp) Sync(ctx *Ctx) error {
 	if err := fsx.Write(ompCostConfigPath(ctx), ompCostConfig(ctx, cfg, guard, routing, routed, ctx.Models.Resolve("omp", roles["task"]))); err != nil {
 		return err
 	}
-	if err := seed(filepath.Join(d, "WATCHDOG.yml"), WatchdogSeed); err != nil {
+	if err := ompWatchdog(ctx, filepath.Join(d, "WATCHDOG.yml")); err != nil {
 		return err
 	}
 	if err := ctx.Layers.LinkSkills(filepath.Join(d, "skills")); err != nil {
@@ -229,16 +229,18 @@ func unpackNatives(ctx *Ctx) error {
 	return nil
 }
 
-// WatchdogSeed is the first user-scope WATCHDOG.yml, so every repo and session gets it: an Opus Reviewer
-// once the agent stops, and the advisor-role model (Ergo) every 5th tool-call round.
-const WatchdogSeed = "advisors:\n  - name: \"reviewer [agent-end]\"\n    model: agentgateway/claude-opus-5-5:high\n    reviewMode: agent-end\n  - name: \"advisor [turn]\"\n    reviewInterval: 5\n"
-
-// seed writes data to path unless the file exists: from then on omp's editor owns it.
-func seed(path, data string) error {
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+// ompWatchdog writes config/watchdog.yml as omp's user-scope advisor roster, so every repo and session
+// gets the same advisors. Edit the repo file: an /advisor configure save is replaced on the next sync.
+func ompWatchdog(ctx *Ctx, path string) error {
+	src := ctx.Layers.File("watchdog.yml")
+	if src == "" {
+		return nil
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
 		return err
 	}
-	return fsx.Write(path, []byte(data))
+	return writeIfChanged(path, data)
 }
 
 // readOmpConfig parses an existing omp config.yml; a missing file is an empty map.
