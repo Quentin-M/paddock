@@ -241,7 +241,7 @@ export function create(pi, config, state = createRouteState(shared)) {
   /** A routed child that returned cleanly is graded by what its parent does next: within REWORK_TURNS parent
    * turns, touching the files it changed, a failing first check, or redoing its discovery fails it. */
   function openWindow(record) {
-    if (!record.window && !record.graded) record.window = { turns: 0, checked: false };
+    if (record.paths && !record.window && !record.graded) record.window = { turns: 0, checked: false };
   }
 
   function closeWindow(record, signals) {
@@ -290,6 +290,7 @@ export function create(pi, config, state = createRouteState(shared)) {
       record.edited = true;
       state.tests = null;
     }
+    if (!record.paths) return;
     for (const p of changed) record.paths.add(p);
     if (event.toolName === "bash") {
       const command = String(event.input?.command ?? "");
