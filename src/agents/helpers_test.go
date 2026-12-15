@@ -49,6 +49,11 @@ func fixture(t *testing.T, m *config.Models) *Ctx {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(h, "config", "omp.yml"), string(omp), 0o644)
+	watchdog, err := os.ReadFile("../../config/watchdog.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(h, "config", "watchdog.yml"), string(watchdog), 0o644)
 	write(t, filepath.Join(h, "skills", "trace", "SKILL.md"), "---\nname: trace\n---\nx\n", 0o644)
 	bins := filepath.Join(tmp, "bin")
 	for _, b := range []string{"claude", "omp"} {

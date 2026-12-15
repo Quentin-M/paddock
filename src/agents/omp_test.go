@@ -48,8 +48,17 @@ func TestOmpSyncGateway(t *testing.T) {
 	if _, ok := roles["image"]; ok {
 		t.Errorf("image role points at a chat model: %v", roles["image"])
 	}
-	if b, _ := os.ReadFile(filepath.Join(d, "WATCHDOG.yml")); string(b) != WatchdogSeed {
-		t.Errorf("WATCHDOG.yml = %q", b)
+	want, _ := os.ReadFile("../../config/watchdog.yml")
+	if b, _ := os.ReadFile(filepath.Join(d, "WATCHDOG.yml")); len(want) == 0 || string(b) != string(want) {
+		t.Errorf("WATCHDOG.yml = %q, want the config/watchdog.yml roster", b)
+	}
+	// The repo roster wins over an edit on the machine, like models.yml.
+	write(t, filepath.Join(d, "WATCHDOG.yml"), "advisors: []\n", 0o644)
+	if err := (omp{}).Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(d, "WATCHDOG.yml")); string(b) != string(want) {
+		t.Errorf("WATCHDOG.yml after a local edit = %q, want the repo roster restored", b)
 	}
 	if s := cfg["startup"].(map[string]any); s["checkUpdate"] != false {
 		t.Errorf("startup = %v: `omp update` would replace the fork build", s)
@@ -130,19 +139,6 @@ func TestKeyCmdRunsWithTheProviderPair(t *testing.T) {
 		if got := strings.TrimSpace(string(out)); got != tc.want {
 			t.Errorf("%s printed %q, want %q", key, got, tc.want)
 		}
-	}
-}
-
-// /advisor configure owns WATCHDOG.yml once it exists.
-func TestOmpSyncKeepsAnEditedWatchdog(t *testing.T) {
-	ctx := fixture(t, gateway())
-	path := filepath.Join((omp{}).Home(ctx), "WATCHDOG.yml")
-	write(t, path, "advisors:\n  - name: Mine\n", 0o644)
-	if err := (omp{}).Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(path); string(b) != "advisors:\n  - name: Mine\n" {
-		t.Errorf("WATCHDOG.yml = %q", b)
 	}
 }
 
