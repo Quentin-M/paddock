@@ -3,6 +3,7 @@ package eval
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 
@@ -65,6 +66,50 @@ func ModelSlug(model string) string {
 
 // ComputeOutcome derives task pass and weighted partial-credit score from status and grader results.
 func ComputeOutcome(status string, graders []Grader, results []GraderResult) (pass bool, score float64) {
+	return ComputeTaskOutcome("", status, graders, results)
+}
+
+// ComputeTaskOutcome applies the task scoring mode: default weighted grader score, gate
+// (1 if every required grader passes, else 0), or speed (error -4, otherwise the ratio
+// grader's log2-vs-reference score).
+func ComputeTaskOutcome(scoring, status string, graders []Grader, results []GraderResult) (pass bool, score float64) {
+	if scoring == "speed" || scoring == "gate" {
+		if status != StatusDone {
+			if scoring == "speed" {
+				return false, -4
+			}
+			return false, 0
+		}
+		byName := make(map[string]GraderResult, len(results))
+		for _, r := range results {
+			byName[r.Name] = r
+		}
+		gate := true
+		var ratio *GraderResult
+		for _, g := range graders {
+			if !g.Required {
+				continue
+			}
+			r, ok := byName[g.Name]
+			if !ok || r.Unknown || !r.Pass {
+				gate = false
+			}
+			if g.Kind == "ratio" {
+				cp := r
+				ratio = &cp
+			}
+		}
+		if scoring == "gate" {
+			if gate {
+				return true, 1
+			}
+			return false, 0
+		}
+		if !gate || ratio == nil {
+			return false, -4
+		}
+		return true, math.Max(-4, ratio.Score)
+	}
 	if status != StatusDone {
 		return false, 0
 	}

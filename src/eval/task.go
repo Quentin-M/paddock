@@ -32,6 +32,7 @@ type Task struct {
 	MaxUSD  float64           `yaml:"max_usd"`
 	Env     map[string]string `yaml:"env"`
 	Prompt  string            `yaml:"prompt"`
+	Scoring string            `yaml:"scoring"`
 	Graders []Grader          `yaml:"graders"`
 
 	Dir          string `yaml:"-"`
@@ -43,13 +44,26 @@ type Task struct {
 
 // Grader is one outcome check declared in task.yaml.
 type Grader struct {
-	Name     string   `yaml:"name"`
-	Kind     string   `yaml:"kind"`
-	Run      string   `yaml:"run"`
-	Budgets  []Budget `yaml:"budgets"`
-	Rubric   string   `yaml:"rubric"`
-	Required bool     `yaml:"required"`
-	Weight   float64  `yaml:"weight"`
+	Name     string        `yaml:"name"`
+	Kind     string        `yaml:"kind"`
+	Run      string        `yaml:"run"`
+	Budgets  []Budget      `yaml:"budgets"`
+	Metrics  []RatioMetric `yaml:"metrics"`
+	Rubric   string        `yaml:"rubric"`
+	Required bool          `yaml:"required"`
+	Weight   float64       `yaml:"weight"`
+}
+
+// RatioMetric scores one benchmark metric as log2(candidate / reference), or
+// log2(reference / candidate) for latency (smaller is better).
+type RatioMetric struct {
+	Bench     string  `yaml:"bench"`
+	Metric    string  `yaml:"metric"`
+	Mode      string  `yaml:"mode"`
+	Reference float64 `yaml:"reference"`
+	Weight    float64 `yaml:"weight"`
+
+	re *regexp.Regexp `yaml:"-"`
 }
 
 // EffectiveWeight is Weight when positive, else the default weight of 1.
@@ -120,6 +134,10 @@ func LoadTask(dir string) (*Task, error) {
 		return nil, fmt.Errorf("eval task %s: at least one grader is required", t.Name)
 	}
 
+	if t.Scoring != "" && t.Scoring != "speed" && t.Scoring != "gate" {
+		return nil, fmt.Errorf("eval task %s: scoring %q: want speed or gate", t.Name, t.Scoring)
+	}
+	ratioGraders := 0
 	seen := map[string]bool{}
 	for i := range t.Graders {
 		g := &t.Graders[i]
@@ -138,8 +156,8 @@ func LoadTask(dir string) (*Task, error) {
 			if strings.TrimSpace(g.Run) == "" {
 				return nil, fmt.Errorf("eval task %s: grader %q: cmd requires run", t.Name, g.Name)
 			}
-			if len(g.Budgets) > 0 || g.Rubric != "" {
-				return nil, fmt.Errorf("eval task %s: grader %q: cmd forbids budgets and rubric", t.Name, g.Name)
+			if len(g.Budgets) > 0 || len(g.Metrics) > 0 || g.Rubric != "" {
+				return nil, fmt.Errorf("eval task %s: grader %q: cmd forbids budgets, metrics and rubric", t.Name, g.Name)
 			}
 		case "bench":
 			if strings.TrimSpace(g.Run) == "" {
@@ -148,8 +166,8 @@ func LoadTask(dir string) (*Task, error) {
 			if len(g.Budgets) == 0 {
 				return nil, fmt.Errorf("eval task %s: grader %q: bench requires budgets", t.Name, g.Name)
 			}
-			if g.Rubric != "" {
-				return nil, fmt.Errorf("eval task %s: grader %q: bench forbids rubric", t.Name, g.Name)
+			if g.Rubric != "" || len(g.Metrics) > 0 {
+				return nil, fmt.Errorf("eval task %s: grader %q: bench forbids metrics and rubric", t.Name, g.Name)
 			}
 			for j := range g.Budgets {
 				b := &g.Budgets[j]
@@ -165,16 +183,53 @@ func LoadTask(dir string) (*Task, error) {
 					return nil, fmt.Errorf("eval task %s: grader %q: budget[%d]: at least one max or min bound is required", t.Name, g.Name, j)
 				}
 			}
+		case "ratio":
+			if strings.TrimSpace(g.Run) == "" {
+				return nil, fmt.Errorf("eval task %s: grader %q: ratio requires run", t.Name, g.Name)
+			}
+			if len(g.Budgets) > 0 || g.Rubric != "" {
+				return nil, fmt.Errorf("eval task %s: grader %q: ratio forbids budgets and rubric", t.Name, g.Name)
+			}
+			if len(g.Metrics) == 0 {
+				return nil, fmt.Errorf("eval task %s: grader %q: ratio requires metrics", t.Name, g.Name)
+			}
+			ratioGraders++
+			for j := range g.Metrics {
+				m := &g.Metrics[j]
+				if m.Bench == "" || m.Metric == "" || m.Reference <= 0 {
+					return nil, fmt.Errorf("eval task %s: grader %q: metric[%d]: bench, metric and positive reference are required", t.Name, g.Name, j)
+				}
+				if m.Mode == "" {
+					m.Mode = "throughput"
+				}
+				if m.Mode != "throughput" && m.Mode != "latency" {
+					return nil, fmt.Errorf("eval task %s: grader %q: metric[%d]: mode %q", t.Name, g.Name, j, m.Mode)
+				}
+				re, err := regexp.Compile(m.Bench)
+				if err != nil {
+					return nil, fmt.Errorf("eval task %s: grader %q: metric[%d]: bench regexp %q: %w", t.Name, g.Name, j, m.Bench, err)
+				}
+				m.re = re
+				if m.Weight < 0 {
+					return nil, fmt.Errorf("eval task %s: grader %q: metric[%d]: negative weight", t.Name, g.Name, j)
+				}
+			}
 		case "judge":
 			if strings.TrimSpace(g.Rubric) == "" {
 				return nil, fmt.Errorf("eval task %s: grader %q: judge requires rubric", t.Name, g.Name)
 			}
-			if g.Run != "" || len(g.Budgets) > 0 {
-				return nil, fmt.Errorf("eval task %s: grader %q: judge forbids run and budgets", t.Name, g.Name)
+			if g.Run != "" || len(g.Budgets) > 0 || len(g.Metrics) > 0 {
+				return nil, fmt.Errorf("eval task %s: grader %q: judge forbids run, budgets and metrics", t.Name, g.Name)
 			}
 		default:
 			return nil, fmt.Errorf("eval task %s: grader %q: unknown kind %q", t.Name, g.Name, g.Kind)
 		}
+	}
+	if t.Scoring == "speed" && ratioGraders != 1 {
+		return nil, fmt.Errorf("eval task %s: scoring speed requires exactly one ratio grader", t.Name)
+	}
+	if t.Scoring != "speed" && ratioGraders > 0 {
+		return nil, fmt.Errorf("eval task %s: ratio grader requires scoring: speed", t.Name)
 	}
 
 	t.Dir = abs

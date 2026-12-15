@@ -62,10 +62,46 @@ func NewWorktree(fixtureDir string) (*Worktree, error) {
 	return w, nil
 }
 
-// Overlay copies every file in srcDir into the worktree, overwriting existing files at the same paths.
+const evalDeleteManifest = ".eval-delete"
+
+// Overlay copies every file in srcDir into the worktree, overwriting existing files at the same
+// paths. If srcDir contains a top-level .eval-delete manifest, each relative clean path listed
+// (one per line) is removed from the worktree after copying; the manifest itself is not copied.
 func (w *Worktree) Overlay(srcDir string) error {
 	if err := copyTree(srcDir, w.Dir); err != nil {
 		return fmt.Errorf("eval worktree overlay %s: %w", srcDir, err)
+	}
+	if err := applyDeletes(srcDir, w.Dir); err != nil {
+		return fmt.Errorf("eval worktree overlay %s: %w", srcDir, err)
+	}
+	return nil
+}
+
+func applyDeletes(srcDir, dstDir string) error {
+	raw, err := os.ReadFile(filepath.Join(srcDir, evalDeleteManifest))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for i, line := range strings.Split(string(raw), "\n") {
+		p := strings.TrimSpace(line)
+		if p == "" || strings.HasPrefix(p, "#") {
+			continue
+		}
+		if strings.HasPrefix(p, "/") || strings.Contains(p, "\\") || filepath.IsAbs(p) {
+			return fmt.Errorf("%s:%d: invalid path %q", evalDeleteManifest, i+1, p)
+		}
+		clean := filepath.Clean(filepath.FromSlash(p))
+		if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) ||
+			clean == ".git" || strings.HasPrefix(clean, ".git"+string(filepath.Separator)) ||
+			filepath.ToSlash(clean) != p {
+			return fmt.Errorf("%s:%d: invalid path %q", evalDeleteManifest, i+1, p)
+		}
+		if err := os.RemoveAll(filepath.Join(dstDir, clean)); err != nil {
+			return fmt.Errorf("%s:%d: remove %q: %w", evalDeleteManifest, i+1, p, err)
+		}
 	}
 	return nil
 }
@@ -217,6 +253,9 @@ func copyTree(src, dst string) error {
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
+		}
+		if rel == evalDeleteManifest {
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {

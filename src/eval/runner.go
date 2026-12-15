@@ -320,7 +320,7 @@ func runTrial(ctx context.Context, cfg RunConfig, job trialJob, refDiff DiffStat
 			res.Error = err.Error()
 		} else {
 			res.Graders = Grade(ctx, t, wt.Dir, cfg.Env, cfg.Jail, diffStats, refDiff, cfg.Judge, false)
-			res.Pass, res.Score = ComputeOutcome(res.Status, t.Graders, res.Graders)
+			res.Pass, res.Score = ComputeTaskOutcome(t.Scoring, res.Status, t.Graders, res.Graders)
 		}
 	}
 

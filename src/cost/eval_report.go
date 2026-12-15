@@ -46,9 +46,11 @@ type EvalModelRow struct {
 
 // EvalTaskModel is one model's pass rate on one task.
 type EvalTaskModel struct {
-	Trials   int     `json:"trials"`
-	Passed   int     `json:"passed"`
-	PassRate float64 `json:"pass_rate"`
+	Trials    int      `json:"trials"`
+	Passed    int      `json:"passed"`
+	PassRate  float64  `json:"pass_rate"`
+	MeanScore *float64 `json:"mean_score,omitempty"`
+	scoreSum  float64
 }
 
 // EvalTaskRow summarises one task across models; Suspect marks >= 4 trials with 0 passes everywhere.
@@ -170,6 +172,7 @@ func (l *Ledger) EvalReport(ctx context.Context, f EvalFilter) (EvalReport, erro
 			ma.byTask[t.task] = mt
 		}
 		mt.n++
+		mt.scoreSum += t.score
 		if t.pass {
 			mt.c++
 		}
@@ -195,6 +198,7 @@ func (l *Ledger) EvalReport(ctx context.Context, f EvalFilter) (EvalReport, erro
 		}
 		tm := ta.row.ByModel[t.model]
 		tm.Trials++
+		tm.scoreSum += t.score
 		if t.pass {
 			tm.Passed++
 		}
@@ -268,6 +272,8 @@ func (l *Ledger) EvalReport(ctx context.Context, f EvalFilter) (EvalReport, erro
 		for m, tm := range r.ByModel {
 			if tm.Trials > 0 {
 				tm.PassRate = float64(tm.Passed) / float64(tm.Trials)
+				ms := tm.scoreSum / float64(tm.Trials)
+				tm.MeanScore = &ms
 			}
 			r.ByModel[m] = tm
 		}
@@ -431,7 +437,7 @@ func (r EvalReport) WriteText(w io.Writer) error {
 		for _, m := range r.Models {
 			line.WriteByte('\t')
 			if tm, ok := t.ByModel[m.Model]; ok && tm.Trials > 0 {
-				fmt.Fprintf(&line, "%d/%d (%.0f%%)", tm.Passed, tm.Trials, tm.PassRate*100)
+				fmt.Fprintf(&line, "%d/%d score=%s", tm.Passed, tm.Trials, figure(tm.MeanScore, "%.2f"))
 			} else {
 				line.WriteByte('-')
 			}
