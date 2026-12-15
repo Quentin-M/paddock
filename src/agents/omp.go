@@ -229,9 +229,9 @@ func unpackNatives(ctx *Ctx) error {
 	return nil
 }
 
-// WatchdogSeed is the first user-scope WATCHDOG.yml: the advisor-role Reviewer on every 4th tool-call
-// round. A scheduled mid-task review re-reads the transcript each time, so its cost grows with turns.
-const WatchdogSeed = "advisors:\n  - name: Reviewer\n    reviewMode: turn\n    reviewInterval: 4\n"
+// WatchdogSeed is the first user-scope WATCHDOG.yml, so every repo and session gets it: an Opus Reviewer
+// once the agent stops, and the advisor-role model (Ergo) every 5th tool-call round.
+const WatchdogSeed = "advisors:\n  - name: \"reviewer [agent-end]\"\n    model: agentgateway/claude-opus-5-5:high\n    reviewMode: agent-end\n  - name: \"advisor [turn]\"\n    reviewInterval: 5\n"
 
 // seed writes data to path unless the file exists: from then on omp's editor owns it.
 func seed(path, data string) error {

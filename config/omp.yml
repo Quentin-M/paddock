@@ -33,9 +33,9 @@ hideThinkingBlock: true
 personality: pragmatic
 advisor:
   enabled: true
-  # WATCHDOG.yml holds one Reviewer every 4th turn; a roster-less session falls back to the same cadence.
+  # WATCHDOG.yml holds the roster; a roster-less session falls back to the advisor role every 5th turn.
   reviewMode: turn
-  reviewInterval: 4
+  reviewInterval: 5
   continueSeverity: blocker
   syncBacklog: 'off'
   immuneTurns: 5
