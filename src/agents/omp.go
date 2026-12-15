@@ -229,9 +229,9 @@ func unpackNatives(ctx *Ctx) error {
 	return nil
 }
 
-// WatchdogSeed is the first user-scope WATCHDOG.yml: one review per handoff on the advisor role.
-// A scheduled mid-task review re-reads the transcript each time, so its cost grows with turns.
-const WatchdogSeed = "advisors:\n  - name: Reviewer\n    reviewMode: agent-end\n"
+// WatchdogSeed is the first user-scope WATCHDOG.yml: the advisor-role Reviewer on every 4th tool-call
+// round. A scheduled mid-task review re-reads the transcript each time, so its cost grows with turns.
+const WatchdogSeed = "advisors:\n  - name: Reviewer\n    reviewMode: turn\n    reviewInterval: 4\n"
 
 // seed writes data to path unless the file exists: from then on omp's editor owns it.
 func seed(path, data string) error {
