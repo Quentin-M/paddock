@@ -189,7 +189,7 @@ func TestRoutingAndMainABQualifyModels(t *testing.T) {
 	d := t.TempDir()
 	write(t, filepath.Join(d, "models.yaml"), models+`routing:
   agents: [task]
-  classifier: "@router"
+  classifier: "@fast"
   floor: 0.7
   tiers:
     routine: [small, rev]
@@ -204,7 +204,7 @@ main_ab: [big, small]
 	}
 	c.Gateway = Gateway{URL: "https://gw.example"}
 	got, ok := c.Routing("omp")
-	want := Routing{Intervention: "route/1", Agents: []string{"task"}, Classifier: "@router", Floor: 0.7, TimeoutMS: 4000,
+	want := Routing{Intervention: "route/1", Agents: []string{"task"}, Classifier: "gw/small:low", Floor: 0.7, TimeoutMS: 4000,
 		Order: []string{"routine", "standard"}, Tiers: map[string][]string{"routine": {"gw/small", "gw/rev"}, "standard": {"gw/big"}},
 		Fixed: map[string][]string{"reviewer": {"gw/rev", "gw/big"}}}
 	if !ok || !reflect.DeepEqual(got, want) {

@@ -16,7 +16,7 @@
 # review    reviewers, other family than default
 # fast      general subagents: claude CLAUDE_CODE_SUBAGENT_MODEL and Explore, omp task
 # smol      omp scout/sonic/commit: read-only discovery and summaries
-# advisor   omp end-of-task Reviewer (advisor.reviewMode: agent-end); default when unset
+# advisor   omp Reviewer (Ergo), every 4th turn (advisor.reviewInterval: 4); default when unset
 # vision    omp vision
 # tiny      omp tiny/memory/judge
 # router    omp subagent router: classifies a task into a tier
@@ -61,8 +61,8 @@ models:
                       cost: {input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0}, compat: {reasoningEffortMap: {minimal: low}}, fallback: claude-sonnet-5-5}
   gemini-4-hydrogen: {name: Gemini 4 Hydrogen, api: openai-completions, context: 1048576, max_tokens: 65536, reasoning: true, input: [text, image],
                       cost: {input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0}, compat: {reasoningEffortMap: {minimal: low}}, fallback: claude-sonnet-5-5}
-  # Amazon Ergo 1.0 through chat completions; limits are conservative.
-  amazon-ergo-1.0:   {name: Amazon Ergo 1.0, api: openai-completions, context: 200000, max_tokens: 8192, input: [text],
+  # Amazon Ergo 1.0 through chat completions; limits as the gateway reports them.
+  amazon-ergo-1.0:   {name: Amazon Ergo 1.0, api: openai-completions, context: 1000000, max_tokens: 131072, reasoning: true, input: [text],
                       cost: {input: 1, output: 3, cacheRead: 0.1, cacheWrite: 0}, fallback: claude-sonnet-5-5}
 
 roles:
@@ -71,18 +71,18 @@ roles:
   fast: claude-sonnet-5-5
   vision: gpt-6.1-terra
   tiny: gpt-6-luna
-  router: gemini-4-hydrogen
+  router: amazon-ergo-1.0
 
 overrides:
   # omp runs on Gemini 4 Neon, with Hydrogen (the cheap one) for the read-only and small roles.
-  # Fable 5.2 thinks for slow and Opus advises; claude falls back to default for slow.
+  # Fable 5.2 thinks for slow and Ergo advises; claude falls back to default for slow.
   omp:
     default: gemini-4-neon
     smol: gemini-4-hydrogen
     tiny: gemini-4-hydrogen
     fast: gemini-4-neon
     slow: claude-fable-5-2
-    advisor: claude-opus-5-5:high
+    advisor: amazon-ergo-1.0
 
 routing:
   agents: [task]

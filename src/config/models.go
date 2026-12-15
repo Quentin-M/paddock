@@ -281,7 +281,7 @@ func (c *Models) Routing(agent string) (Routing, bool) {
 	if raw == nil {
 		return Routing{}, false
 	}
-	r := Routing{Intervention: routeIntervention, Agents: strList(raw["agents"]), Classifier: str(raw["classifier"]),
+	r := Routing{Intervention: routeIntervention, Agents: strList(raw["agents"]), Classifier: c.classifierRef(agent, str(raw["classifier"])),
 		TimeoutMS: routeTimeoutMS, Tiers: map[string][]string{}}
 	switch f := raw["floor"].(type) {
 	case float64:
@@ -318,6 +318,18 @@ func (c *Models) Routing(agent string) (Routing, bool) {
 		}
 	}
 	return r, len(r.Order) > 0 || len(r.Fixed) > 0
+}
+
+// classifierRef qualifies routing.classifier, a model id or "@role", so a role switch reaches running
+// sessions through the hot-reloaded route.json rather than omp's role table read at launch.
+func (c *Models) classifierRef(agent, ref string) string {
+	if role, ok := strings.CutPrefix(ref, "@"); ok {
+		ref = c.RoleModel(agent, role)
+	}
+	if ref == "" {
+		return ""
+	}
+	return c.Ref(agent, ref)
 }
 
 // MainAB is the `main_ab` model list qualified for agent, nil when unset or fewer than two are reachable.

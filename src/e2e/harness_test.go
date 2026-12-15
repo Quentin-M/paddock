@@ -1120,7 +1120,7 @@ func TestOmpCostProgramRendering(t *testing.T) {
 	eq(t, len(get(cfg, "skills", "manualSkills").([]any)), 9, "manualSkills")
 	eq(t, len(get(cfg, "task", "agentCompactionThresholdOverrides").(map[string]any)), 11, "compaction overrides")
 	roles := get(cfg, "modelRoles").(map[string]any)
-	eq(t, roles["router"], "agentgateway/gemini-4-hydrogen", "router role")
+	eq(t, roles["router"], "agentgateway/amazon-ergo-1.0", "router role")
 	eq(t, roles["task"], "agentgateway/gemini-4-neon", "task role")
 	for _, rel := range []string{
 		"extensions/paddock-guard.ts", "extensions/paddock-route.ts", "extensions/paddock-handoff.ts",

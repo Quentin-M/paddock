@@ -73,7 +73,7 @@ func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 	default:
 		cctx, cancel := context.WithTimeout(context.Background(), swarmClassifierTimeout)
 		c, err := route.ClassifyTrack(cctx, route.Gateway{URL: m.OpenAIURL(), Key: m.KeyValue(ctx.Sys), HTTP: http.DefaultClient},
-			classifierModel(ctx, r.Classifier), r.Order, brief)
+			classifierModel(r.Classifier), r.Order, brief)
 		cancel()
 		decision["classifier"] = c
 		if err != nil {
@@ -124,13 +124,10 @@ func swarmRole(role string) string {
 	return "fast"
 }
 
-// classifierModel resolves routing.classifier ("@role" or a model id) to the id the gateway
-// serves, without omp's provider prefix or thinking suffix.
-func classifierModel(ctx *agents.Ctx, ref string) string {
-	if role, ok := strings.CutPrefix(ref, "@"); ok {
-		ref = ctx.Models.RoleModel("omp", role)
-	}
-	id, _, _ := strings.Cut(ref, ":")
+// classifierModel is routing.classifier as the id the gateway serves, without omp's provider
+// prefix or thinking suffix.
+func classifierModel(ref string) string {
+	id, _, _ := strings.Cut(ref[strings.LastIndex(ref, "/")+1:], ":")
 	return id
 }
 
