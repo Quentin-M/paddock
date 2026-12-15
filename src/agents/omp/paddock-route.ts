@@ -6,19 +6,21 @@
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import {
   ROUTE_COMMANDS,
   ROUTE_HOOKS,
   bindCommands,
   bindHooks,
+  commandRunner,
   createRouteShared,
   createRouteState,
 } from "./paddock-reload.ts";
 const TEXT_CAP = 4000;
 const CLASSIFIER_TIMEOUT_MS = 30000;
-const TEST_RUN =
-  /\b(go\s+test|pytest|jest|vitest|bun\s+test|cargo\s+(test|nextest)|(npm|pnpm|yarn)\s+(run\s+)?test|mvn\s+(\S+\s+)*(test|verify)|gradlew?\s+(\S+\s+)*(test|check)|make\s+(test|check)|rspec|phpunit|ctest|tox)\b/;
 const RETRY_NAME = /^(.+)~(\d+)$/;
+const REWORK_TURNS = 5;
+const SELECTOR = /(?::(?:raw|[-+\d,]+))+$/;
 
 export const CLASSIFIER_PROMPT = [
   "You sort subagent assignments into tiers along two axes: openness of the solution and blast radius, not by how big the work is.",
@@ -53,6 +55,8 @@ export const shared = createRouteShared();
 
 const REVIEWERS = { reviewer: true, verifier: true, "security-reviewer": true };
 const EDIT_TOOLS = { edit: true, write: true, ast_edit: true };
+const DISCOVERY_TOOLS = { read: true, grep: true, glob: true, find: true };
+const SEARCH_TOOLS = { grep: true, glob: true, find: true };
 const FIRST_LINE_VERDICT = /^[\s*_#>`]*(?:[Vv]erdict:\s*[*_`]*)?(PASS|CHANGES_NEEDED)\b/;
 const VERDICT_LINE = /^[\s*_#>`]*[Vv]erdict:\s*[*_`]*(PASS|CHANGES_NEEDED)\b/m;
 
@@ -136,6 +140,41 @@ function failureSignals(failure, exitCode, aborted) {
   return { exit_code: failure ? exitCode || 1 : 0, aborted: aborted || failure === "yield aborted" };
 }
 
+/** The absolute paths an editing call (edit, write, ast_edit, or a bash/eval run that changed files) wrote. */
+function changedPaths(event, cwd) {
+  if (event.isError) return [];
+  const d = event.details ?? {};
+  const raw = [];
+  if (event.toolName === "edit") {
+    raw.push(d.path, d.move);
+    for (const f of d.perFileResults ?? []) if (!f?.isError) raw.push(f?.path, f?.move);
+  } else if (event.toolName === "write" && !d.touchesNoFiles) {
+    raw.push(d.resolvedPath ?? event.input?.path);
+  } else if (event.toolName === "ast_edit" && d.applied) {
+    for (const f of d.fileReplacements ?? []) raw.push(f?.path);
+  }
+  for (const c of Array.isArray(d.changes) ? d.changes : []) {
+    if (c?.tool === "edit" || c?.tool === "write") raw.push(c.inner?.path ?? c.inner?.resolvedPath ?? c.args?.path);
+  }
+  const base = d.cwd ?? cwd;
+  return raw.filter(p => typeof p === "string" && p !== "" && !p.includes("://")).map(p => resolve(base, p));
+}
+
+/** The worktree paths a read or search call names, without line selectors; the cwd itself names nothing. */
+function namedPaths(spec, cwd) {
+  return String(spec ?? "")
+    .split(";")
+    .map(p => p.trim())
+    .filter(p => p !== "" && !p.startsWith("!") && !p.includes("://"))
+    .map(p => resolve(cwd, p.replace(SELECTOR, "")))
+    .filter(p => p !== cwd);
+}
+
+function checkOf(event, command) {
+  const exit = event.details?.exitCode ?? (event.isError ? 1 : 0);
+  return { ran: true, passed: exit === 0, command: command.slice(0, 200) };
+}
+
 const sanitized = name =>
   String(name ?? "")
     .trim()
@@ -198,6 +237,69 @@ export function create(pi, config, state = createRouteState(shared)) {
 
   const bySlot = (callId, index) => proc.records.findLast(r => r.callId === callId && r.index === index);
   const byAgent = id => (id ? proc.records.findLast(r => r.agentId === id) : undefined);
+
+  /** A routed child that returned cleanly is graded by what its parent does next: within REWORK_TURNS parent
+   * turns, touching the files it changed, a failing first check, or redoing its discovery fails it. */
+  function openWindow(record) {
+    if (!record.window && !record.graded) record.window = { turns: 0, checked: false };
+  }
+
+  function closeWindow(record, signals) {
+    record.window = null;
+    record.graded = true;
+    outcome(record.decision, signals);
+  }
+
+  const windowsOf = ctx => proc.records.filter(r => r.window && r.parent === (ctx.agent.id ?? ""));
+
+  function tick(ctx) {
+    for (const r of windowsOf(ctx)) {
+      if (++r.window.turns > REWORK_TURNS) closeWindow(r, r.paths.size > 0 ? { rework: "pass" } : { rediscovery: "pass" });
+    }
+  }
+
+  function watchParent(ctx, event) {
+    const open = windowsOf(ctx);
+    if (open.length === 0) return;
+    const cwd = ctx.cwd ?? process.cwd();
+    const changed = changedPaths(event, cwd);
+    const command = event.toolName === "bash" ? String(event.input?.command ?? "") : "";
+    const check = command !== "" && commandRunner(command) !== null;
+    const searched = Object.hasOwn(SEARCH_TOOLS, event.toolName) ? namedPaths(event.input?.path, cwd) : [];
+    for (const r of open) {
+      if (r.paths.size > 0) {
+        const touched = changed.find(p => r.paths.has(p));
+        if (touched) closeWindow(r, { rework: "fail", reworked: touched });
+        else if (check && !r.window.checked) {
+          r.window.checked = true;
+          outcome(r.decision, { tests: checkOf(event, command) });
+        }
+        continue;
+      }
+      const again = searched.find(p => r.seen.has(p)) ?? (command !== "" && r.commands.has(command) ? command : undefined);
+      if (again) closeWindow(r, { rediscovery: "fail", rediscovered: again });
+    }
+  }
+
+  function watchChild(ctx, event) {
+    const record = claim(ctx);
+    if (!record) return;
+    const cwd = ctx.cwd ?? process.cwd();
+    const changed = changedPaths(event, cwd);
+    if (changed.length > 0 || (Object.hasOwn(EDIT_TOOLS, event.toolName) && !event.isError)) {
+      record.edited = true;
+      state.tests = null;
+    }
+    for (const p of changed) record.paths.add(p);
+    if (event.toolName === "bash") {
+      const command = String(event.input?.command ?? "");
+      if (command !== "") record.commands.add(command);
+      if (record.edited && commandRunner(command) !== null) state.tests = checkOf(event, command);
+    }
+    if (Object.hasOwn(DISCOVERY_TOOLS, event.toolName)) {
+      for (const p of namedPaths(event.input?.path, cwd)) record.seen.add(p);
+    }
+  }
 
   /** The record of the routed child this session runs. omp allocates the child's id after the spawn hook, so
    * the id can differ from the spawn key: the id, the child's name and its first prompt identify it. */
@@ -291,8 +393,10 @@ export function create(pi, config, state = createRouteState(shared)) {
         duration_ms: job.durationMs ?? 0,
         ...(job.model ? { model: job.model } : {}),
       });
-      const line = reason ? retryLine(record, reason) : "";
-      if (line) lines.push(line);
+      if (reason) {
+        const line = retryLine(record, reason);
+        if (line) lines.push(line);
+      } else openWindow(record);
     }
     return lines;
   }
@@ -436,6 +540,11 @@ export function create(pi, config, state = createRouteState(shared)) {
         task: normalized(item?.task),
         agentId: "",
         edited: false,
+        paths: new Set(),
+        seen: new Set(),
+        commands: new Set(),
+        window: null,
+        graded: false,
       });
       if (item?.retryOf && failed.has(item.retryOf.decision)) {
         outcome(item.retryOf.decision, { rejected_by: id });
@@ -491,16 +600,10 @@ export function create(pi, config, state = createRouteState(shared)) {
     tool_result: (event, ctx) => {
       try {
         if (ctx.agent.kind === "sub") {
-          if (event.toolName === "bash" && TEST_RUN.test(String(event.input?.command ?? ""))) {
-            const exit = event.details?.exitCode ?? (event.isError ? 1 : 0);
-            state.tests = { ran: true, passed: exit === 0, command: cap(String(event.input.command)).slice(0, 200) };
-          }
           if (event.toolName === "yield" && event.details?.status) state.yieldStatus = event.details.status;
-          if (Object.hasOwn(EDIT_TOOLS, event.toolName) && !event.isError) {
-            const record = claim(ctx);
-            if (record) record.edited = true;
-          }
+          watchChild(ctx, event);
         }
+        watchParent(ctx, event);
         if (event.toolName !== "task") {
           const lines = settle(ctx, settledJobs(event.details));
           return lines.length > 0 ? { additionalContext: lines.join("\n") } : undefined;
@@ -537,8 +640,10 @@ export function create(pi, config, state = createRouteState(shared)) {
           duration_ms: result.durationMs ?? 0,
           model: result.resolvedModel ?? record.model,
         });
-        const line = reason ? retryLine(record, reason) : "";
-        if (line) lines.push(line);
+        if (reason) {
+          const line = retryLine(record, reason);
+          if (line) lines.push(line);
+        } else openWindow(record);
       }
       if (lines.length > 0) return { additionalContext: lines.join("\n") };
     } catch {}
@@ -546,6 +651,12 @@ export function create(pi, config, state = createRouteState(shared)) {
 
     message_end: (event, ctx) => {
       const message = event.message;
+      if (message?.role === "assistant") {
+        try {
+          tick(ctx);
+        } catch {}
+        return;
+      }
       if (message?.role !== "custom" || message.customType !== "async-result") return;
       try {
         const text = typeof message.content === "string" ? message.content : textOf(message);

@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { GUARD_HOOKS, bindHooks, createGuardState } from "./paddock-reload.ts";
+import { GUARD_HOOKS, bindHooks, commandRunner, createGuardState } from "./paddock-reload.ts";
 
 const REFETCH_WINDOW_TURNS = 10;
 const REDUCE_MIN_BYTES = 4096;
@@ -185,103 +185,6 @@ const PROFILES = {
     evidence: /(?!)/,
   },
 };
-
-const CD_LIKE = new Set(["cd", "pushd", "popd", "export", "set", "unset"]);
-const WRAPPERS = new Set(["make", "just", "tox", "nox"]);
-const PASS_THROUGH = new Set(["time", "env", "nice", "nohup", "exec", "command"]);
-
-function shellSegments(command) {
-  const segments = [];
-  let words = [];
-  let word = "";
-  let started = false;
-  const endWord = () => {
-    if (started) words.push(word);
-    word = "";
-    started = false;
-  };
-  const endSegment = () => {
-    endWord();
-    if (words.length > 0) segments.push(words);
-    words = [];
-  };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (c === "'" || c === '"') {
-      let j = i + 1;
-      for (; j < command.length && command[j] !== c; j++) {
-        if (c === '"' && command[j] === "\\") j++;
-        word += command[j] ?? "";
-      }
-      if (j >= command.length) return null;
-      started = true;
-      i = j;
-    } else if (c === "\\") {
-      word += command[++i] ?? "";
-      started = true;
-    } else if (c === " " || c === "\t") {
-      endWord();
-    } else if (c === "|" || c === ";" || c === "\n" || (c === "&" && command[i - 1] !== ">" && command[i - 1] !== "<" && command[i + 1] !== ">")) {
-      endSegment();
-    } else {
-      word += c;
-      started = true;
-    }
-  }
-  endSegment();
-  return segments;
-}
-
-function programOf(words) {
-  let i = 0;
-  for (; i < words.length; i++) {
-    if (/^[A-Za-z_]\w*=/.test(words[i]) || PASS_THROUGH.has(words[i])) continue;
-    if (words[i] === "timeout") {
-      while (words[i + 1]?.startsWith("-")) i++;
-      i++;
-      continue;
-    }
-    break;
-  }
-  return words.slice(i);
-}
-
-function runnerOfSegment(words) {
-  const [first, ...args] = words;
-  if (first === undefined) return null;
-  const program = first.split("/").pop();
-  const subcommand = args.find((a) => !a.startsWith("-") && !a.startsWith("+"));
-  if (program === "go") return args[0] === "test" ? "go" : false;
-  if (program === "gotestsum") return "go";
-  if (program === "pytest" || program === "py.test") return "pytest";
-  if (/^python[\d.]*$/.test(program)) return args[args.indexOf("-m") + 1] === "pytest" && args.includes("-m") ? "pytest" : false;
-  if (["jest", "vitest", "mocha"].includes(program)) return "js";
-  if (["npx", "bunx", "pnpx"].includes(program)) return ["jest", "vitest", "mocha"].includes(subcommand) ? "js" : false;
-  if (["npm", "pnpm", "yarn", "bun"].includes(program)) {
-    const script = subcommand === "run" || subcommand === "exec" ? args.filter((a) => !a.startsWith("-"))[1] : subcommand;
-    return script === "test" || ["jest", "vitest", "mocha"].includes(script) ? "js" : false;
-  }
-  if (program === "mvn" || program === "mvnw") return "mvn";
-  if (program === "gradle" || program === "gradlew") return "gradle";
-  if (program === "cargo") return ["test", "build", "nextest"].includes(subcommand) ? "cargo" : false;
-  if (WRAPPERS.has(program)) return "wrapper";
-  return false;
-}
-
-/** The runner a command invokes, or null unless every segment of it is a runner (or a harmless `cd`), so `git diff build.gradle` never counts. */
-function commandRunner(command) {
-  const segments = shellSegments(command);
-  if (!segments) return null;
-  let runner = null;
-  for (const words of segments) {
-    const run = programOf(words);
-    if (run.length === 0 || CD_LIKE.has(run[0])) continue;
-    const found = runnerOfSegment(run);
-    if (!found) return null;
-    runner ??= found;
-  }
-  return runner;
-}
 
 function runnerOf(command, text) {
   const runner = commandRunner(command);

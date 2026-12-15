@@ -72,6 +72,7 @@ function mount() {
 function ctxOf(kind = "main", id = "", branch: any[] = []) {
   return {
     agent: { kind, id, name: kind === "main" ? "main" : "task" },
+    cwd: "/repo",
     models: { resolve: (spec: string) => (spec === "@router" ? { provider: "gw", id: "hydrogen" } : undefined) },
     modelRegistry: { resolver: () => "key" },
     sessionManager: { getSessionId: () => "s1", getBranch: () => branch },
@@ -347,6 +348,7 @@ describe("child outcomes", () => {
     const child = ctxOf("sub", "0-Fix");
     handlers.agent_start({}, child);
     handlers.tool_result({ toolName: "bash", input: { command: "ls" }, details: {}, isError: false }, child);
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/route/pick.go" }, isError: false }, child);
     handlers.tool_result({ toolName: "bash", input: { command: "cd src && go test ./route/..." }, details: { exitCode: 1 }, isError: false }, child);
     handlers.tool_result({ toolName: "bash", input: { command: "go test ./route/..." }, details: {}, isError: false }, child);
     handlers.tool_result({ toolName: "yield", input: {}, details: { status: "success" } }, child);
@@ -368,6 +370,7 @@ describe("child outcomes", () => {
   test("failed tests, an aborted run and a non-terminal settle", async () => {
     await routed();
     const child = ctxOf("sub", "0-Fix");
+    handlers.tool_result({ toolName: "write", input: { path: "t.py" }, details: { resolvedPath: "/repo/t.py" }, isError: false }, child);
     handlers.tool_result({ toolName: "bash", input: { command: "pytest" }, details: { exitCode: 2 } }, child);
     handlers.agent_end({ messages: [assistant()], willContinue: true }, child);
     expect(outcomes()).toEqual([]);
@@ -380,6 +383,17 @@ describe("child outcomes", () => {
     handlers.agent_end({ messages: [assistant()] }, ctxOf("sub", "0-Other"));
     handlers.agent_end({ messages: [assistant()] }, ctxOf("main", "Main"));
     expect(outcomes()).toEqual([]);
+  });
+
+  test("a check run before the child's last edit says nothing about the work it handed back", async () => {
+    await routed();
+    const child = ctxOf("sub", "0-Fix");
+    handlers.tool_result({ toolName: "bash", input: { command: "go test ./..." }, details: { exitCode: 0 } }, child);
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, child);
+    handlers.tool_result({ toolName: "bash", input: { command: "go test ./..." }, details: { exitCode: 1 } }, child);
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, child);
+    handlers.agent_end({ messages: [assistant()] }, child);
+    expect(outcomes()[0].signals.tests).toBeUndefined();
   });
 });
 
@@ -947,5 +961,82 @@ describe("fixed arms", () => {
     await handlers.before_subagent_spawn(spawn("y4", 0, { agent: "reviewer", spawnKey: "Rev~2" }), ctxOf());
     expect(decisions().at(-1).action.tier).toBe("fixed:reviewer");
     expect(decisions().at(-1).links.retry_of).toBeUndefined();
+  });
+});
+
+describe("the parent grades a child that returned cleanly", () => {
+  const turn = () => handlers.message_end({ message: { role: "assistant", content: [] } }, ctxOf());
+  const turns = (k: number) => Array.from({ length: k }, turn);
+  const grades = (id: string) => outcomes().filter(o => o.decision === id).slice(1).map(o => o.signals);
+
+  async function returned(childEvents: any[], exitCode = 0) {
+    handlers.tool_call({ toolName: "task", toolCallId: "g1", input: flat({ name: "Fix" }) });
+    await handlers.before_subagent_spawn(spawn("g1", 0, { spawnKey: "Fix" }), ctxOf());
+    const child = ctxOf("sub", "Fix");
+    for (const e of childEvents) handlers.tool_result({ isError: false, ...e }, child);
+    handlers.tool_result({ toolName: "task", toolCallId: "g1", details: { results: [{ id: "Fix", index: 0, exitCode }] } }, ctxOf());
+    return decisions()[0].id;
+  }
+
+  const editA = { toolName: "edit", input: {}, details: { path: "/repo/a.go" } };
+
+  test("the parent edits a file the child changed: rework fails, once", async () => {
+    const id = await returned([editA]);
+    turn();
+    handlers.tool_result({ toolName: "edit", input: {}, details: { perFileResults: [{ path: "b.go" }, { path: "a.go" }] }, isError: false }, ctxOf());
+    turns(10);
+    expect(grades(id)).toEqual([{ rework: "fail", reworked: "/repo/a.go" }]);
+  });
+
+  test("the parent moves on: rework passes once the window of 5 turns closes", async () => {
+    const id = await returned([editA]);
+    turns(5);
+    handlers.tool_result({ toolName: "write", input: { path: "b.go" }, details: {}, isError: false }, ctxOf());
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: true }, ctxOf());
+    expect(grades(id)).toEqual([]);
+    turns(3);
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, ctxOf());
+    expect(grades(id)).toEqual([{ rework: "pass" }]);
+  });
+
+  test("the parent's first check after the child fails it; later checks write nothing", async () => {
+    const id = await returned([editA]);
+    handlers.tool_result({ toolName: "bash", input: { command: "git diff a.go" }, details: { exitCode: 0 }, isError: false }, ctxOf());
+    handlers.tool_result({ toolName: "bash", input: { command: "cd src && go test ./..." }, details: { exitCode: 1 }, isError: false }, ctxOf());
+    handlers.tool_result({ toolName: "bash", input: { command: "go test ./..." }, details: { exitCode: 0 }, isError: false }, ctxOf());
+    turns(6);
+    expect(grades(id)).toEqual([{ tests: { ran: true, passed: false, command: "cd src && go test ./..." } }, { rework: "pass" }]);
+  });
+
+  test("a read-only child whose paths the parent searches again fails rediscovery", async () => {
+    const id = await returned([
+      { toolName: "read", input: { path: "src/x.go:10-20" } },
+      { toolName: "grep", input: { pattern: "Verdict", path: "src/cost" } },
+    ]);
+    handlers.tool_result({ toolName: "read", input: { path: "src/x.go" }, details: {}, isError: false }, ctxOf());
+    handlers.tool_result({ toolName: "grep", input: { pattern: "Other" }, details: {}, isError: false }, ctxOf());
+    expect(grades(id)).toEqual([]);
+    handlers.tool_result({ toolName: "grep", input: { pattern: "Verdict", path: "src/cost;!**/*_test.go" }, details: {}, isError: false }, ctxOf());
+    turns(6);
+    expect(grades(id)).toEqual([{ rediscovery: "fail", rediscovered: "/repo/src/cost" }]);
+  });
+
+  test("a read-only child the parent does not redo passes; one whose command the parent reruns fails", async () => {
+    const id = await returned([{ toolName: "bash", input: { command: "kubectl get pods" }, details: { exitCode: 0 } }]);
+    turns(6);
+    expect(grades(id)).toEqual([{ rediscovery: "pass" }]);
+
+    entries = [];
+    await load();
+    const again = await returned([{ toolName: "bash", input: { command: "kubectl get pods" }, details: { exitCode: 0 } }]);
+    handlers.tool_result({ toolName: "bash", input: { command: "kubectl get pods" }, details: { exitCode: 0 }, isError: false }, ctxOf());
+    expect(grades(again)).toEqual([{ rediscovery: "fail", rediscovered: "kubectl get pods" }]);
+  });
+
+  test("a crashed child opens no window: its exit code alone grades it", async () => {
+    const id = await returned([editA], 1);
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, ctxOf());
+    turns(6);
+    expect(grades(id)).toEqual([]);
   });
 });
