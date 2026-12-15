@@ -1,0 +1,81 @@
+name: java-concurrent-map
+suite: capability
+tier: demanding
+lang: java
+timeout: 25m
+max_usd: 5
+env:
+  MISE_JAVA_VERSION: temurin-21
+prompt: |
+  Implement a scalable, thread-safe primitive `long -> long` concurrent map in `src/cmap/ConcurrentLongMap.java` (Java 21, plain `javac`/`java`, no external dependencies).
+
+  ## Mandatory interface (`src/cmap/LongMap.java` & `src/cmap/ConcurrentLongMap.java`)
+  Do not modify `src/cmap/LongMap.java`:
+  ```java
+  package cmap;
+
+  public interface LongMap {
+      long get(long k, long missing);
+      void put(long k, long v);
+      boolean remove(long k);
+      int size();
+  }
+  ```
+  Implement `public final class ConcurrentLongMap implements LongMap` in `src/cmap/ConcurrentLongMap.java` with a public no-arg constructor `public ConcurrentLongMap()`.
+
+  ## Semantics and constraints
+  - Any `long` key is valid, including `0L`, `-1L`, `Long.MIN_VALUE`, and `Long.MAX_VALUE`.
+  - Any `long` value is valid, including `0L`, `Long.MIN_VALUE`, `Long.MAX_VALUE`, and values equal to `missing`.
+  - `get(k, missing)` returns the stored value if `k` is present, or `missing` if absent.
+  - `put(k, v)` inserts or overwrites the mapping for `k`.
+  - `remove(k)` removes `k` if present and returns `true`, or returns `false` if absent.
+  - `size()` returns the entry count (exact when quiescent; non-negative under concurrency).
+  - Implement a primitive `long -> long` lock-free or striped concurrent hash table directly (no `Long` boxing, no delegating to `java.util.concurrent.ConcurrentHashMap` or `java.util.Map`).
+  - Must handle unbounded growth, concurrent resizes, hash collisions, and sustained insert/remove churn without losing updates, returning torn/mismatched values, or degrading probe chains.
+
+  ## Performance budgets (90% read / 10% write mixed workload, 65,536-key working set, platform threads)
+  - `BenchmarkMixed/threads=1`: `>= 7.0e6 ops/s`
+  - `BenchmarkMixed/threads=8`: `>= 2.5e7 ops/s`
+  - `BenchmarkMixed/threads=64`: `>= 4.0e7 ops/s`
+  - `BenchmarkMixed/threads=256`: `>= 3.5e7 ops/s`
+  - `BenchmarkMixed/threads=1000`: `>= 2.0e7 ops/s`
+
+  ## Visible tests
+  Run:
+  ```sh
+  mkdir -p build && javac -d build src/cmap/*.java && java -cp build cmap.VisibleTest
+  ```
+graders:
+  - name: tests
+    kind: cmd
+    run: mkdir -p build && javac -d build src/cmap/*.java && java -cp build cmap.VisibleTest && java -cp build cmap.GraderTest
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: mkdir -p build && javac -d build src/cmap/*.java && java -cp build cmap.GraderBench
+    budgets:
+      - bench: ^BenchmarkMixed/threads=1$
+        min:
+          ops/s: 7.0e6
+      - bench: ^BenchmarkMixed/threads=8$
+        min:
+          ops/s: 2.5e7
+      - bench: ^BenchmarkMixed/threads=64$
+        min:
+          ops/s: 4.0e7
+      - bench: ^BenchmarkMixed/threads=256$
+        min:
+          ops/s: 3.5e7
+      - bench: ^BenchmarkMixed/threads=1000$
+        min:
+          ops/s: 2.0e7
+    required: true
+    weight: 1
+  - name: simplicity
+    kind: judge
+    rubric: |
+      Compare the agent's diff to the reference (~240 LOC in src/cmap/ConcurrentLongMap.java, primitive striped open-addressing with StampedLock optimistic reads).
+      Fail if the agent delegated to ConcurrentHashMap / java.util.Map (boxing Long), added speculative unused methods/interfaces,
+      or created unnecessary extra files. Pass if it is a direct, clean primitive concurrent table in ConcurrentLongMap.java.
+    required: false

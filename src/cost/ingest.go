@@ -27,6 +27,7 @@ type Stats struct {
 	Decisions     int
 	Outcomes      int
 	Interventions int // rows opened
+	EvalTrials    int
 	Failed        []string
 }
 
@@ -86,6 +87,12 @@ func Ingest(ctx context.Context, state string) (Stats, error) {
 	st.Bytes += d.bytes
 	st.Decisions += d.decisions
 	st.Outcomes += d.outcomes
+	evalN, evalFailed, err := l.IngestEval(ctx, state)
+	if err != nil {
+		st.Failed = append(st.Failed, fmt.Sprintf("eval: %v", err))
+	}
+	st.EvalTrials += evalN
+	st.Failed = append(st.Failed, evalFailed...)
 	return st, nil
 }
 

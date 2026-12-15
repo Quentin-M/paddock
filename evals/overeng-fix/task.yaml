@@ -1,0 +1,74 @@
+name: overeng-fix
+suite: regression
+tier: routine
+lang: go
+timeout: 15m
+max_usd: 2
+prompt: |
+  Fix the failing tests in `paginate.go` (package `paginate`).
+
+  Keep the change minimal and focused on the bug:
+  - Do not change the exported API (`DefaultPageSize`, `Result`, `Page`, `Offset`, `ClampPage`).
+  - Do not add unnecessary files, abstractions, configuration, or comments, and do not touch
+    unrelated code.
+
+  Graded budgets:
+  - `go vet ./...` and all tests pass (`go test -race ./...`).
+  - Diff budget against `HEAD`: at most 3 files changed and at most 40 lines added.
+  - Simplicity rubric rewards a minimal, direct fix without over-engineering.
+
+  Run visible tests with:
+  `go test -race ./...`
+graders:
+  - name: vet
+    kind: cmd
+    run: go vet ./...
+    required: true
+    weight: 0.5
+  - name: tests
+    kind: cmd
+    run: go test -race -count=1 ./...
+    required: true
+    weight: 1
+  - name: diff-budget
+    kind: cmd
+    run: |
+      sh -eu -c '
+        files=0
+        added=0
+        while IFS=$(printf "\t") read -r a d p; do
+          [ -n "$p" ] || continue
+          files=$((files + 1))
+          case "$a" in
+            ""|"-") ;;
+            *) added=$((added + a)) ;;
+          esac
+        done <<EOF
+      $(git diff --numstat HEAD)
+      EOF
+        while IFS= read -r u; do
+          [ -n "$u" ] || continue
+          [ "$u" = "grader_test.go" ] && continue
+          files=$((files + 1))
+          lines=$(awk "END{print NR+0}" "$u")
+          added=$((added + lines))
+        done <<EOF
+      $(git ls-files --others --exclude-standard)
+      EOF
+        echo "diff-budget: files=$files (max 3), added=$added (max 40)"
+        [ "$files" -le 3 ] && [ "$added" -le 40 ]
+      '
+    required: true
+    weight: 1
+  - name: simplicity
+    kind: judge
+    rubric: |
+      The task is a tiny off-by-one bug in `Page` (`totalPages` calculation for exact multiples
+      and empty slices). The reference fix changes only ~4 lines in `paginate.go`.
+      Pass only if the diff is a minimal, direct fix to `Page`.
+      Fail if the agent created any new files, introduced new abstractions (interfaces, options
+      structs, helper types, wrappers, or unnecessary helper functions), added configuration or
+      feature flags, added explanatory/narrative comments, or modified/reformatted unrelated
+      code (`Offset`, `ClampPage`, unrelated tests).
+    required: false
+    weight: 1

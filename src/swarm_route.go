@@ -103,7 +103,11 @@ func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 		fmt.Fprintln(os.Stderr, "paddock swarm: ledger:", err)
 		stats = nil
 	}
-	pick := route.Choose(arms, stats, route.Rand(req.Room+"/"+req.Agent+"/"+id))
+	var priors map[string]route.Prior
+	if r.EvalPrior && !route.IsFixed(tier) {
+		priors = loadEvalPriors(ctx.State, tier)
+	}
+	pick := route.ChooseIn(tier, arms, stats, priors, route.Rand(req.Room+"/"+req.Agent+"/"+id))
 	req.Model, req.Decision = pick.Model, id
 	decision["variant"] = pick.Model
 	decision["action"] = map[string]any{"model": pick.Model, "tier": tier, "policy": pick.Policy, "stats": pick.Stats, "basis": basis}

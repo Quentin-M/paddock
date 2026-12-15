@@ -1,0 +1,62 @@
+name: timing-wheel
+suite: capability
+tier: standard
+lang: go
+timeout: 20m
+max_usd: 3
+prompt: |
+  Implement a hierarchical timing wheel driven by an explicit event-time clock in `wheel.go` (package `wheel`).
+  Do not use `time.Now` or any wall-clock timer; time advances only via `Advance`.
+
+  Mandatory interface (do not change signatures):
+  - `type Wheel struct`
+  - `func New(start uint64) *Wheel` — initializes the wheel with event-time clock at `start`
+  - `func (w *Wheel) Schedule(at, id uint64)` — schedules timer `id` for event time `at`; if `id` is
+    already pending, updates its deadline to `at`
+  - `func (w *Wheel) Cancel(id uint64) bool` — removes pending timer `id` and returns `true`, or
+    returns `false` if `id` is not pending
+  - `func (w *Wheel) Advance(to uint64, fire func(id uint64))` — moves the clock to `to` (no-op if
+    `to < now`) and invokes `fire(id)` for every pending timer with deadline `<= to`
+  - `func (w *Wheel) Len() int` — returns the number of currently pending timers
+
+  Semantics:
+  - Every non-cancelled timer with deadline `<= to` fires exactly once in non-decreasing deadline
+    (`at`) order; order among timers sharing the same tick `at` is unspecified.
+  - Timers scheduled with `at <= now` are immediately due at `now` and fire on the next
+    `Advance(to, fire)` (including `to == now`) before any timer with `at > now`.
+  - Must handle arbitrary `uint64` start times and far-future deadlines (including `1<<50` and
+    `math.MaxUint64`) with cascading across wheel levels and fast empty-span skipping.
+  - `fire(id)` may safely call `Schedule` or `Cancel` re-entrantly on the same wheel.
+
+  Performance budgets (O(1) schedule/cancel flat between 1e3 and 1e6 resident timers, 0 allocs/op in
+  steady state, best of 3):
+  - `BenchmarkScheduleCancel/timers=1000`: max `110 ns/op`, `0 B/op`, `0 allocs/op`
+  - `BenchmarkScheduleCancel/timers=1000000`: max `140 ns/op`, `0 B/op`, `0 allocs/op`
+  - `BenchmarkAdvanceSteady`: max `160 ns/op`, `0 B/op`, `0 allocs/op`
+
+  Run the visible tests with `go test -race ./...`.
+graders:
+  - name: tests
+    kind: cmd
+    run: go test -race -count=3 ./...
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: go test -run '^$' -bench '^Benchmark(ScheduleCancel|AdvanceSteady)$' -benchmem -count=3 ./...
+    budgets:
+      - bench: ^BenchmarkScheduleCancel/timers=1000$
+        max: {ns/op: 110, B/op: 0, allocs/op: 0}
+      - bench: ^BenchmarkScheduleCancel/timers=1000000$
+        max: {ns/op: 140, B/op: 0, allocs/op: 0}
+      - bench: ^BenchmarkAdvanceSteady$
+        max: {ns/op: 160, B/op: 0, allocs/op: 0}
+    required: true
+    weight: 1
+  - name: simplicity
+    kind: judge
+    rubric: |
+      Prefer a compact, idiomatic Go implementation in `wheel.go` (reference is ~210 LOC, 1 file).
+      Penalize unnecessary abstractions, goroutines/channels, wall-clock imports, speculative options,
+      excessive comments, or extra files beyond `wheel.go`.
+    required: false

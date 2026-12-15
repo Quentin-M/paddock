@@ -1,0 +1,95 @@
+name: mpmc-ring
+suite: capability
+tier: demanding
+lang: go
+timeout: 20m
+max_usd: 3
+prompt: |
+  Implement a lock-free, bounded multi-producer multi-consumer (MPMC) ring buffer of `uint64`
+  (Vyukov-style sequence-numbered slots) in `ring.go` (package `mpmc`).
+
+  Mandatory interface (keep existing exported names and signatures in `ring.go`):
+  - `type Ring struct { ... }`
+  - `func New(capacity int) *Ring`
+    Allocates a ring with power-of-two `capacity >= 2`. Panics if `capacity < 2` or `capacity`
+    is not a power of two.
+  - `func (r *Ring) Push(v uint64) bool`
+    Appends `v` and returns `true`, or returns `false` if the ring is full. Safe for concurrent
+    calls from any number of producer goroutines.
+  - `func (r *Ring) Pop() (uint64, bool)`
+    Removes and returns a value and `true`, or `(0, false)` if empty. Safe for concurrent calls
+    from any number of consumer goroutines.
+  - `func (r *Ring) Cap() int`
+    Returns the ring capacity.
+  - `func (r *Ring) Len() int`
+    Returns an approximate count of items currently in the ring.
+
+  Requirements and graded budgets:
+  - Lock-free bounded MPMC (per-slot sequence numbers, CAS on head/tail, cache-line padding to
+    avoid false sharing on head, tail, and slots). No mutexes or channels.
+  - Must pass `go vet ./...` and `-race` stress tests across N producers x M consumers checking
+    exact multiset preservation (no loss, duplication, or corruption), per-producer FIFO order,
+    and real-time linearizability invariants (causal ordering, real-time FIFO, no spurious empty when no Push is concurrently in flight).
+  - Push/Pop operations must allocate `0 B/op`, `0 allocs/op`, and single-goroutine Push+Pop
+    must run in `<= 30 ns/op`.
+  - Whole-structure mixed Push/Pop throughput scaling budgets (each `0 B/op`, `0 allocs/op`):
+    - `threads=1`: `>= 8e7 ops/s`
+    - `threads=8`: `>= 3.5e6 ops/s`
+    - `threads=64`: `>= 3e6 ops/s`
+    - `threads=256`: `>= 3e6 ops/s`
+    - `threads=1000`: `>= 3e6 ops/s`
+
+  Run visible tests with:
+  `go test -race ./...`
+graders:
+  - name: vet
+    kind: cmd
+    run: go vet ./...
+    required: true
+    weight: 0.5
+  - name: tests
+    kind: cmd
+    run: go test -race -count=3 ./...
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: go test -run '^$' -bench '^BenchmarkGrader' -benchtime=500ms -benchmem -count=3 ./...
+    budgets:
+      - bench: ^BenchmarkGraderAlloc$
+        max:
+          ns/op: 30
+          B/op: 0
+          allocs/op: 0
+      - bench: ^BenchmarkGraderScaling/threads=1$
+        min:
+          ops/s: 80000000
+        max:
+          B/op: 0
+          allocs/op: 0
+      - bench: ^BenchmarkGraderScaling/threads=8$
+        min:
+          ops/s: 3500000
+        max:
+          B/op: 0
+          allocs/op: 0
+      - bench: ^BenchmarkGraderScaling/threads=64$
+        min:
+          ops/s: 3000000
+        max:
+          B/op: 0
+          allocs/op: 0
+      - bench: ^BenchmarkGraderScaling/threads=256$
+        min:
+          ops/s: 3000000
+        max:
+          B/op: 0
+          allocs/op: 0
+      - bench: ^BenchmarkGraderScaling/threads=1000$
+        min:
+          ops/s: 3000000
+        max:
+          B/op: 0
+          allocs/op: 0
+    required: true
+    weight: 1

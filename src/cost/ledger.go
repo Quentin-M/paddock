@@ -96,11 +96,43 @@ CREATE TABLE IF NOT EXISTS cursor(
   rev INTEGER NOT NULL,       -- its archive revision; a rewrite starts over
   off INTEGER NOT NULL        -- archive bytes already read, always at a line start
 );
+CREATE TABLE IF NOT EXISTS eval_trial(
+  id TEXT PRIMARY KEY,
+  v INTEGER NOT NULL,
+  run TEXT NOT NULL,
+  task TEXT NOT NULL,
+  task_version TEXT NOT NULL,
+  suite TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  lang TEXT NOT NULL,
+  model TEXT NOT NULL,
+  trial INTEGER NOT NULL,
+  started INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT NOT NULL,
+  pass INTEGER NOT NULL,
+  score REAL NOT NULL,
+  graders TEXT NOT NULL,
+  usd REAL NOT NULL,
+  requests INTEGER NOT NULL,
+  input INTEGER NOT NULL,
+  output INTEGER NOT NULL,
+  cache_read INTEGER NOT NULL,
+  decode_tps REAL,
+  files_changed INTEGER NOT NULL,
+  loc_added INTEGER NOT NULL,
+  loc_removed INTEGER NOT NULL,
+  transcript TEXT NOT NULL,
+  raw TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS eval_trial_run ON eval_trial(run);
+CREATE INDEX IF NOT EXISTS eval_trial_task ON eval_trial(task, task_version);
 `
 
 // ledgerVersion is bumped when the tables change or ingest stores something new. The ledger is
 // derived from the archive and config.json, so an older one is dropped and ingested again.
-const ledgerVersion = 5
+const ledgerVersion = 6
 
 // Ledger is ledger.db under the state dir.
 type Ledger struct {
@@ -127,7 +159,7 @@ func Open(state string) (*Ledger, error) {
 	}
 	if have < ledgerVersion {
 		if _, err := db.Exec(`DROP TABLE IF EXISTS intervention; DROP TABLE IF EXISTS decision; DROP TABLE IF EXISTS outcome;
-			DROP TABLE IF EXISTS request; DROP TABLE IF EXISTS cursor`); err != nil {
+			DROP TABLE IF EXISTS request; DROP TABLE IF EXISTS cursor; DROP TABLE IF EXISTS eval_trial`); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("ledger migrate: %w", err)
 		}

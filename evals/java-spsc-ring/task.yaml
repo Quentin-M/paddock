@@ -1,0 +1,64 @@
+name: java-spsc-ring
+suite: regression
+tier: standard
+lang: java
+timeout: 20m
+max_usd: 3
+env:
+  MISE_JAVA_VERSION: temurin-21
+prompt: |
+  Implement a wait-free, cache-line-padded single-producer single-consumer bounded ring buffer of primitive `long`s in `src/spsc/LongSpscRing.java` (Java 21, plain `javac`/`java`, no external dependencies).
+
+  ## Mandatory interface (`src/spsc/LongSpscRing.java`)
+  ```java
+  package spsc;
+
+  public final class LongSpscRing {
+      public LongSpscRing(int capacity);
+      public int capacity();
+      public boolean offer(long value);
+      public long poll(long emptyValue);
+      public int size();
+      public boolean isEmpty();
+  }
+  ```
+
+  ## Semantics and constraints
+  - `capacity` must be a power of two `>= 2`; throw `IllegalArgumentException` otherwise.
+  - `capacity()` returns the ring's capacity.
+  - `offer(long value)` is called by the single producer thread only. Returns `true` if `value` was enqueued, or `false` if the ring is full. Must accept any `long` value (`0L`, `-1L`, `Long.MIN_VALUE`, `Long.MAX_VALUE`).
+  - `poll(long emptyValue)` is called by the single consumer thread only. Removes and returns the oldest value in FIFO order, or returns `emptyValue` if the ring is empty.
+  - `size()` returns the approximate element count in `[0, capacity]` (exact when quiescent).
+  - `isEmpty()` returns `true` when the ring has no elements (exact when quiescent).
+  - Pad producer state, consumer state, and shared cold fields to avoid false sharing (128-byte cache lines on Apple Silicon), using lock-free acquire/release memory ordering (`VarHandle`) and zero allocations on `offer`/`poll`.
+
+  ## Performance budget
+  - `BenchmarkTransfer` (50,000,000 ordered `long` transfers between 1 producer and 1 consumer thread on a capacity-8192 ring): `>= 1.8e7 ops/s`.
+
+  ## Visible tests
+  Run:
+  ```sh
+  mkdir -p build && javac -d build src/spsc/*.java && java -cp build spsc.VisibleTest
+  ```
+graders:
+  - name: tests
+    kind: cmd
+    run: mkdir -p build && javac -d build src/spsc/*.java && java -cp build spsc.VisibleTest && java -cp build spsc.GraderTest
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: mkdir -p build && javac -d build src/spsc/*.java && java -cp build spsc.GraderBench
+    budgets:
+      - bench: ^BenchmarkTransfer$
+        min:
+          ops/s: 1.8e7
+    required: true
+    weight: 1
+  - name: simplicity
+    kind: judge
+    rubric: |
+      Compare the agent's diff to the reference (~130 LOC in src/spsc/LongSpscRing.java using inheritance padding and VarHandle acquire/release).
+      Fail if the agent used locks/synchronized/BlockingQueue, boxed Long, added unrequested APIs or extra files, or left verbose comments.
+      Pass if it is a clean, padded, lock-free primitive SPSC ring in LongSpscRing.java.
+    required: false

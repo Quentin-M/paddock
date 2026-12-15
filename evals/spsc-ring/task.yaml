@@ -1,0 +1,63 @@
+name: spsc-ring
+suite: regression
+tier: standard
+lang: go
+timeout: 20m
+max_usd: 3
+prompt: |
+  Implement a lock-free, bounded single-producer single-consumer (SPSC) ring buffer of `uint64`
+  in `ring.go` (package `spsc`).
+
+  Mandatory interface (keep existing exported names and signatures in `ring.go`):
+  - `type Ring struct { ... }`
+  - `func New(capacity int) *Ring`
+    Allocates a ring with power-of-two `capacity >= 2`. Panics if `capacity < 2` or `capacity`
+    is not a power of two.
+  - `func (r *Ring) Push(v uint64) bool`
+    Appends `v` and returns `true`, or returns `false` if the ring is full. Safe for a single
+    producer goroutine calling `Push` concurrently with a single consumer goroutine calling `Pop`.
+  - `func (r *Ring) Pop() (uint64, bool)`
+    Removes and returns the oldest value and `true`, or `(0, false)` if empty. Safe for a single
+    consumer goroutine calling `Pop` concurrently with a single producer goroutine calling `Push`.
+  - `func (r *Ring) Cap() int`
+    Returns the ring capacity.
+  - `func (r *Ring) Len() int`
+    Returns an approximate count of items currently in the ring.
+
+  Requirements and graded budgets:
+  - Lock-free (atomics only, no mutexes/channels), power-of-two bitmask indexing, and cache-line
+    padding separating producer and consumer state to avoid false sharing.
+  - Must pass `go vet ./...` and `-race` stress testing (1,000,000 items ordered across small
+    and medium capacities with no loss, duplication, or reordering).
+  - Single-goroutine Push+Pop pair: `<= 12 ns/op`, `0 B/op`, `0 allocs/op`.
+  - Concurrent 1-producer 1-consumer transfer: `<= 50 ns/op`, `0 B/op`, `0 allocs/op`.
+
+  Run visible tests with:
+  `go test -race ./...`
+graders:
+  - name: vet
+    kind: cmd
+    run: go vet ./...
+    required: true
+    weight: 0.5
+  - name: tests
+    kind: cmd
+    run: go test -race -count=3 ./...
+    required: true
+    weight: 1
+  - name: perf
+    kind: bench
+    run: go test -run '^$' -bench '^BenchmarkGrader' -benchmem -count=3 ./...
+    budgets:
+      - bench: ^BenchmarkGraderPushPop$
+        max:
+          ns/op: 12
+          B/op: 0
+          allocs/op: 0
+      - bench: ^BenchmarkGraderConcurrent$
+        max:
+          ns/op: 50
+          B/op: 0
+          allocs/op: 0
+    required: true
+    weight: 1
