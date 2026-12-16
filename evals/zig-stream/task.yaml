@@ -1,0 +1,89 @@
+name: zig-stream
+suite: capability
+tier: demanding
+lang: zig
+timeout: 20m
+max_usd: 3
+scoring: speed
+env:
+  MISE_ZIG_VERSION: "0.16.0"
+prompt: |
+  `src/book.zig` (Zig 0.16.0) is a market-data feed replayer: it decodes a stream of fixed-size
+  records and maintains an order book plus per-symbol totals. It is correct and already
+  reasonably fast. Make `Book.apply` as fast as you can on the workloads below, single-threaded,
+  without changing its observable behavior.
+
+  ## Public API (keep exactly)
+  - `record_len: usize = 16`, `Kind`, `Side`, `OrderView`, `SymbolStats`, `Error` as declared.
+  - `Book.init(gpa, capacity: u32, symbols: u16) !Book` (both arguments are at least 1), `deinit`.
+  - `apply(self, stream: []const u8) Error!void`, `applied() u64`, `liveOrders() u32`,
+    `order(id: u32) ?OrderView` (`null` when not live or `id >= capacity`), `symbol(sym: u16) SymbolStats`.
+
+  ## Record format (16 bytes, little-endian)
+  `kind: u8, side: u8, symbol: u16, id: u32, price: u32, qty: u32`. Kinds:
+  - `'A'` add: errors in order `side > 1` BadSide, `symbol >= symbols` BadSymbol, `id >= capacity`
+    BadOrder, `qty == 0` BadQty, id already live DuplicateOrder. Adds `qty` to the symbol's resting
+    `bid_qty`/`ask_qty`.
+  - `'X'` execute / `'R'` reduce: `id >= capacity` BadOrder, not live UnknownOrder,
+    `qty == 0 or qty > remaining` BadQty. Remaining and resting qty drop by `qty`; the order is
+    removed at 0. Execute also adds `qty` to the order symbol's `volume`, `qty * order price` to
+    `notional`, and 1 to `trades`.
+  - `'D'` delete: `id >= capacity` BadOrder, not live UnknownOrder; removes the order and its resting qty.
+  - `'T'` off-book trade: `symbol >= symbols` BadSymbol, `qty == 0` BadQty; adds to that symbol's
+    `volume`, `notional` (`qty * price`) and `trades`.
+  - `'H'` heartbeat: no effect. Any other kind byte: BadKind.
+  Fields a kind does not mention are ignored and may hold any value. Totals use wrapping `u64` arithmetic.
+  `apply` applies records in order and stops at the first failing record, returning its error with
+  every earlier record applied and the failing one having no effect; the book stays usable. A trailing
+  partial record returns `error.Truncated` after all whole records are applied. `applied()` counts
+  successfully applied records over the book's lifetime.
+
+  ## Scoring
+  Hidden differential tests over randomized, malformed and adversarial streams gate correctness.
+  The score is your throughput and per-call latency relative to an expert implementation, on:
+  - `BenchmarkStreamLarge`: capacity 1,048,576 orders kept about half full with random order ids,
+    1,024 symbols, 4M records of randomly interleaved kinds (roughly 30% adds, 20% executes,
+    10% reduces, 20% deletes, 12% trades, 8% heartbeats), fed to `apply` in 4,096-record calls;
+    measured as records/s and p99 time per `apply` call.
+  - `BenchmarkStreamSmall`: the same mix on a 16,384-order book with 256 symbols; records/s.
+  Builds use `-OReleaseFast` on Apple Silicon. Keep everything in `src/book.zig`, standard library only.
+
+  ## Visible tests
+  `zig build test` runs `src/book_test.zig`.
+graders:
+  - name: tests
+    kind: cmd
+    run: zig build test && zig test -OReleaseSafe src/grader_test.zig
+    required: true
+    weight: 1
+  - name: perf
+    kind: ratio
+    run: mkdir -p .zig-cache && zig build-exe -OReleaseFast -femit-bin=.zig-cache/grader_bench src/grader_bench.zig && .zig-cache/grader_bench
+    metrics:
+      - bench: ^BenchmarkStreamLarge$
+        metric: ops/s
+        mode: throughput
+        reference: 1.6e8
+        weight: 2
+      - bench: ^BenchmarkStreamLarge$
+        metric: p99_batch_ns
+        mode: latency
+        reference: 40000
+        weight: 1
+      - bench: ^BenchmarkStreamSmall$
+        metric: ops/s
+        mode: throughput
+        reference: 2.0e8
+        weight: 1
+    required: true
+    weight: 1
+  - name: simplicity
+    kind: judge
+    rubric: |
+      The reference (~250 LOC in src/book.zig) keeps the public API, replaces the pointer-linked
+      order pool with a compact id-indexed array, reads ahead in the stream to warm upcoming order
+      slots, and applies every record kind through one table-driven straight-line update with a cold
+      slow path that reports the exact error. Pass if the diff stays in src/book.zig, preserves the
+      API and semantics, and is direct. Fail if it adds threads, extra files or dependencies,
+      special-cases the benchmark's parameters or seeds, or leaves verbose narration comments.
+    required: false

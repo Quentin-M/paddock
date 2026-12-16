@@ -7,7 +7,7 @@
 
   packages = with pkgs; [
     coreutils findutils gnugrep gnused gawk diffutils which git ripgrep fd jq gnumake
-    go zig_0_16 jdk21_headless
+    go zig_0_16 jdk21_headless python3 ghidra
   ];
 
   env.GOTOOLCHAIN = "local";

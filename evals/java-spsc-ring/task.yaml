@@ -1,6 +1,7 @@
 name: java-spsc-ring
 suite: regression
 tier: standard
+scoring: quality
 lang: java
 timeout: 20m
 max_usd: 3

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -57,27 +58,91 @@ func Grade(ctx context.Context, task *Task, worktreeDir string, baseEnv sys.Env,
 	for k, v := range task.Env {
 		extra[k] = v
 	}
+	cacheErr := error(nil)
 	if task.Lang == "zig" && extra["ZIG_LOCAL_CACHE_DIR"] == "" {
 		extra["ZIG_LOCAL_CACHE_DIR"] = filepath.Join(worktreeDir, ".zig-cache")
 	}
 	cache := ""
 	if jail != nil {
 		cache = worktreeDir + "-cache"
-		if err := os.MkdirAll(cache, 0o700); err == nil {
+		if err := os.MkdirAll(cache, 0o700); err != nil {
+			cache = ""
+			cacheErr = fmt.Errorf("grader cache: %w", err)
+		} else {
 			defer os.RemoveAll(cache)
+			jailedTools(extra, cache)
 		}
-		jailedTools(extra, cache)
+	}
+	if task.GraderCache != nil && cacheErr == nil {
+		src, err := taskGraderCache(task, baseEnv)
+		if err == nil {
+			var st os.FileInfo
+			st, err = os.Stat(src)
+			if err == nil && !st.IsDir() {
+				err = fmt.Errorf("%s is not a directory", src)
+			}
+		}
+		if err == nil {
+			if cache != "" {
+				dst := filepath.Join(cache, "grader-cache")
+				err = copyGraderCache(src, dst, task.GraderCache.Include)
+				if err == nil {
+					extra[task.GraderCache.Env] = dst
+				}
+			} else {
+				extra[task.GraderCache.Env] = src
+			}
+		}
+		if err != nil {
+			cacheErr = fmt.Errorf("grader cache: %w", err)
+		}
 	}
 	sh := Shell{Dir: worktreeDir, Cache: cache, Env: buildTaskEnv(baseEnv, extra), Pass: sortedNames(extra), Jail: jail}
+	var refSh *Shell
+	var refCleanup func()
+	defer func() {
+		if refCleanup != nil {
+			refCleanup()
+		}
+	}()
+	ensureRef := func() (*Shell, error) {
+		if refSh != nil {
+			return refSh, nil
+		}
+		r, cleanup, err := referenceShell(task, baseEnv, jail)
+		if err != nil {
+			return nil, err
+		}
+		refSh, refCleanup = r, cleanup
+		return refSh, nil
+	}
 	out := make([]GraderResult, 0, len(task.Graders))
 	for _, g := range task.Graders {
+		if cacheErr != nil && g.Kind != "judge" {
+			out = append(out, GraderResult{Name: g.Name, Kind: g.Kind, Detail: cacheErr.Error()})
+			continue
+		}
 		switch g.Kind {
 		case "cmd":
 			out = append(out, GradeCmd(ctx, g, sh))
 		case "bench":
-			out = append(out, GradeBench(ctx, g, sh))
+			if task.Scoring == "quality" || task.Scoring == "speed" {
+				r, err := ensureRef()
+				if err != nil {
+					out = append(out, GraderResult{Name: g.Name, Kind: g.Kind, Score: -4, Detail: err.Error()})
+				} else {
+					out = append(out, GradeBenchAgainst(ctx, g, sh, *r))
+				}
+			} else {
+				out = append(out, GradeBench(ctx, g, sh))
+			}
 		case "ratio":
-			out = append(out, GradeRatio(ctx, g, sh))
+			r, err := ensureRef()
+			if err != nil {
+				out = append(out, GraderResult{Name: g.Name, Kind: g.Kind, Score: -4, Detail: err.Error()})
+			} else {
+				out = append(out, GradeRatioAgainst(ctx, g, sh, *r))
+			}
 		case "judge":
 			if skipJudge {
 				continue
@@ -172,10 +237,12 @@ func GradeRatio(ctx context.Context, g Grader, sh Shell) GraderResult {
 	for _, m := range g.Metrics {
 		var best float64
 		found := false
+		matched := map[string]bool{}
 		for name, ss := range byName {
 			if !m.re.MatchString(name) {
 				continue
 			}
+			matched[name] = true
 			for _, s := range ss {
 				v, has := s.Metrics[m.Metric]
 				if !has || v <= 0 {
@@ -185,6 +252,16 @@ func GradeRatio(ctx context.Context, g Grader, sh Shell) GraderResult {
 					best, found = v, true
 				}
 			}
+		}
+		if len(matched) > 1 {
+			ok = false
+			names := make([]string, 0, len(matched))
+			for name := range matched {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			fmt.Fprintf(&summary, "AMBIGUOUS %s matched %s\n", m.Bench, strings.Join(names, ", "))
+			continue
 		}
 		if !found {
 			ok = false
@@ -210,6 +287,305 @@ func GradeRatio(ctx context.Context, g Grader, sh Shell) GraderResult {
 	res.Score = score
 	res.Pass = ok
 	combined := out
+	if summary.Len() > 0 {
+		if combined != "" && !strings.HasSuffix(combined, "\n") {
+			combined += "\n"
+		}
+		combined += summary.String()
+	}
+	res.Detail = tailBytes(combined, MaxDetailBytes)
+	return res
+}
+
+// referenceShell builds a clean worktree from fixture + reference + graders so benchmark graders
+// can measure the reference build in the same run as the candidate.
+func referenceShell(task *Task, baseEnv sys.Env, jail Jail) (*Shell, func(), error) {
+	wt, err := NewWorktree(task.FixtureDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { wt.Close() }
+	fail := func(err error) (*Shell, func(), error) {
+		cleanup()
+		return nil, nil, err
+	}
+	if err := wt.Overlay(task.ReferenceDir); err != nil {
+		return fail(err)
+	}
+	if err := installReferenceCache(task, wt.Dir, baseEnv); err != nil {
+		return fail(err)
+	}
+	if err := restoreFixtureTests(wt.Dir, task.FixtureDir, task.Lang); err != nil {
+		return fail(err)
+	}
+	if err := wt.Overlay(task.GradersDir); err != nil {
+		return fail(err)
+	}
+	extra := make(map[string]string, len(task.Env)+3)
+	for k, v := range task.Env {
+		extra[k] = v
+	}
+	if task.Lang == "zig" && extra["ZIG_LOCAL_CACHE_DIR"] == "" {
+		extra["ZIG_LOCAL_CACHE_DIR"] = filepath.Join(wt.Dir, ".zig-cache")
+	}
+	cache := ""
+	if jail != nil {
+		cache = wt.Dir + "-cache"
+		if err := os.MkdirAll(cache, 0o700); err != nil {
+			return fail(fmt.Errorf("reference cache: %w", err))
+		}
+		jailedTools(extra, cache)
+		prev := cleanup
+		cleanup = func() {
+			os.RemoveAll(cache)
+			prev()
+		}
+	}
+	return &Shell{Dir: wt.Dir, Cache: cache, Env: buildTaskEnv(baseEnv, extra), Pass: sortedNames(extra), Jail: jail}, cleanup, nil
+}
+
+type ratioReading struct {
+	value float64
+	note  string
+	ok    bool
+}
+
+func readRatioMetrics(g Grader, samples []BenchSample) ([]ratioReading, bool) {
+	byName := map[string][]BenchSample{}
+	for _, s := range samples {
+		byName[s.Name] = append(byName[s.Name], s)
+	}
+	out := make([]ratioReading, len(g.Metrics))
+	ok := true
+	for i, m := range g.Metrics {
+		re := m.re
+		if re == nil {
+			var err error
+			re, err = regexp.Compile(m.Bench)
+			if err != nil {
+				out[i] = ratioReading{note: fmt.Sprintf("AMBIGUOUS %s invalid regexp", m.Bench)}
+				ok = false
+				continue
+			}
+		}
+		var names []string
+		for name := range byName {
+			if re.MatchString(name) {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		if len(names) > 1 {
+			out[i] = ratioReading{note: fmt.Sprintf("AMBIGUOUS %s matched %s", m.Bench, strings.Join(names, ", "))}
+			ok = false
+			continue
+		}
+		if len(names) == 0 {
+			out[i] = ratioReading{note: fmt.Sprintf("MISSING %s %s", m.Bench, m.Metric)}
+			ok = false
+			continue
+		}
+		wantMin := m.Mode == "latency"
+		v, found := bestMetric(byName[names[0]], m.Metric, wantMin)
+		if !found || v <= 0 {
+			out[i] = ratioReading{note: fmt.Sprintf("MISSING %s %s", m.Bench, m.Metric)}
+			ok = false
+			continue
+		}
+		out[i] = ratioReading{value: v, note: fmt.Sprintf("%s %s=%g", names[0], m.Metric, v), ok: true}
+	}
+	return out, ok
+}
+
+// GradeRatioAgainst scores ratio metrics against a reference measured in the same run.
+func GradeRatioAgainst(ctx context.Context, g Grader, candidate, reference Shell) GraderResult {
+	benchMu.Lock()
+	defer benchMu.Unlock()
+
+	started := time.Now()
+	candOut, candErr := runShell(ctx, candidate, g.Run, GraderTimeout)
+	refOut, refErr := runShell(ctx, reference, g.Run, GraderTimeout)
+	res := GraderResult{Name: g.Name, Kind: g.Kind, DurationMS: time.Since(started).Milliseconds()}
+	if candErr != nil || refErr != nil {
+		res.Score = -4
+		var b strings.Builder
+		if candErr != nil {
+			fmt.Fprintf(&b, "candidate: %v\n%s", candErr, candOut)
+		}
+		if refErr != nil {
+			fmt.Fprintf(&b, "reference: %v\n%s", refErr, refOut)
+		}
+		res.Detail = tailBytes(b.String(), MaxDetailBytes)
+		return res
+	}
+	candVals, candOK := readRatioMetrics(g, ParseBenchOutput(candOut))
+	refVals, refOK := readRatioMetrics(g, ParseBenchOutput(refOut))
+	if !candOK || !refOK {
+		res.Score = -4
+		var b strings.Builder
+		for _, r := range refVals {
+			fmt.Fprintf(&b, "ref %s\n", r.note)
+		}
+		for _, r := range candVals {
+			fmt.Fprintf(&b, "cand %s\n", r.note)
+		}
+		res.Detail = tailBytes(b.String(), MaxDetailBytes)
+		return res
+	}
+	var summary strings.Builder
+	var wSum, sSum float64
+	ok := true
+	for i, m := range g.Metrics {
+		ref := refVals[i].value
+		cand := candVals[i].value
+		if ref <= 0 || cand <= 0 {
+			ok = false
+			fmt.Fprintf(&summary, "INVALID %s ref=%g cand=%g\n", m.Bench, ref, cand)
+			continue
+		}
+		r := math.Log2(cand / ref)
+		if m.Mode == "latency" {
+			r = -r
+		}
+		w := m.Weight
+		if w <= 0 {
+			w = 1
+		}
+		wSum += w
+		sSum += w * r
+		fmt.Fprintf(&summary, "%s ref=%g cand=%g log2=%+.3f\n", m.Bench, ref, cand, r)
+	}
+	if !ok || wSum == 0 {
+		res.Score = -4
+		res.Detail = tailBytes(summary.String(), MaxDetailBytes)
+		return res
+	}
+	res.Pass = true
+	res.Score = math.Max(-4, sSum/wSum)
+	combined := candOut
+	if summary.Len() > 0 {
+		if combined != "" && !strings.HasSuffix(combined, "\n") {
+			combined += "\n"
+		}
+		combined += summary.String()
+	}
+	res.Detail = tailBytes(combined, MaxDetailBytes)
+	return res
+}
+
+// GradeBenchAgainst checks budgets' measured metrics against a reference build run in the same
+// run, scoring the weighted mean log2(reference/candidate) with latency sign flipped.
+func GradeBenchAgainst(ctx context.Context, g Grader, candidate, reference Shell) GraderResult {
+	benchMu.Lock()
+	defer benchMu.Unlock()
+
+	started := time.Now()
+	candOut, candErr := runShell(ctx, candidate, g.Run, GraderTimeout)
+	refOut, refErr := runShell(ctx, reference, g.Run, GraderTimeout)
+	res := GraderResult{Name: g.Name, Kind: g.Kind, DurationMS: time.Since(started).Milliseconds()}
+	if candErr != nil || refErr != nil {
+		res.Score = -4
+		var b strings.Builder
+		if candErr != nil {
+			fmt.Fprintf(&b, "candidate: %v\n%s", candErr, candOut)
+		}
+		if refErr != nil {
+			fmt.Fprintf(&b, "reference: %v\n%s", refErr, refOut)
+		}
+		res.Detail = tailBytes(b.String(), MaxDetailBytes)
+		return res
+	}
+	candSamples := ParseBenchOutput(candOut)
+	refSamples := ParseBenchOutput(refOut)
+	byName := func(samples []BenchSample) map[string][]BenchSample {
+		out := map[string][]BenchSample{}
+		for _, s := range samples {
+			out[s.Name] = append(out[s.Name], s)
+		}
+		return out
+	}
+	candByName, refByName := byName(candSamples), byName(refSamples)
+	var summary strings.Builder
+	var wSum, sSum float64
+	ok := true
+	for _, b := range g.Budgets {
+		re := b.re
+		if re == nil {
+			var err error
+			re, err = regexp.Compile(b.Bench)
+			if err != nil {
+				ok = false
+				fmt.Fprintf(&summary, "INVALID %s regexp %v\n", b.Bench, err)
+				continue
+			}
+		}
+		var names []string
+		for name := range candByName {
+			if re.MatchString(name) {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		if len(names) == 0 {
+			ok = false
+			fmt.Fprintf(&summary, "MISSING %s benchmark\n", b.Bench)
+			continue
+		}
+		for _, bound := range []struct {
+			limits map[string]float64
+			upper  bool
+		}{{b.Max, true}, {b.Min, false}} {
+			for _, unit := range sortedKeys(bound.limits) {
+				for _, name := range names {
+					cand, candFound := bestMetric(candByName[name], unit, bound.upper)
+					ref, refFound := bestMetric(refByName[name], unit, bound.upper)
+					if !candFound || !refFound {
+						ok = false
+						fmt.Fprintf(&summary, "MISSING %s %s\n", name, unit)
+						continue
+					}
+					if ref == 0 && cand == 0 {
+						fmt.Fprintf(&summary, "%s %s cand=0 ref=0 log2=+0.000\n", name, unit)
+						continue
+					}
+					var r float64
+					if bound.upper {
+						if ref <= 0 {
+							r = -4
+						} else if cand <= 0 {
+							r = 4
+						} else {
+							r = -math.Log2(cand / ref)
+						}
+					} else {
+						if ref <= 0 || cand <= 0 {
+							ok = false
+							fmt.Fprintf(&summary, "INVALID %s %s cand=%g ref=%g\n", name, unit, cand, ref)
+							continue
+						}
+						r = math.Log2(cand / ref)
+					}
+					wSum++
+					sSum += r
+					fmt.Fprintf(&summary, "%s %s cand=%g ref=%g log2=%+.3f\n", name, unit, cand, ref, r)
+				}
+			}
+		}
+	}
+	if !ok || wSum == 0 {
+		if wSum == 0 && ok {
+			// All metrics were zero-vs-zero; treat as equality with the reference.
+			res.Pass = true
+			res.Score = 0
+		} else {
+			res.Score = -4
+		}
+		res.Detail = tailBytes(summary.String(), MaxDetailBytes)
+		return res
+	}
+	res.Pass = true
+	res.Score = math.Max(-4, sSum/wSum)
+	combined := candOut
 	if summary.Len() > 0 {
 		if combined != "" && !strings.HasSuffix(combined, "\n") {
 			combined += "\n"
@@ -438,6 +814,72 @@ func jailedTools(extra map[string]string, cache string) {
 	extra["GOCACHE"] = filepath.Join(cache, "go-build")
 	extra["GOMODCACHE"] = filepath.Join(cache, "go-mod")
 	extra["GIT_CONFIG_GLOBAL"] = "/dev/null"
+}
+
+func copyGraderCache(src, dst string, include []string) error {
+	if len(include) == 0 {
+		return copyTree(src, dst)
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	for _, rel := range include {
+		if err := checkRelPath(rel); err != nil {
+			return fmt.Errorf("include %q: %w", rel, err)
+		}
+		in := filepath.Join(src, filepath.FromSlash(rel))
+		out := filepath.Join(dst, filepath.FromSlash(rel))
+		st, err := os.Lstat(in)
+		if err != nil {
+			return fmt.Errorf("include %q: %w", rel, err)
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("include %q: symlinks are not copied", rel)
+		}
+		if st.IsDir() {
+			if err := copyTree(in, out); err != nil {
+				return fmt.Errorf("include %q: %w", rel, err)
+			}
+			continue
+		}
+		if !st.Mode().IsRegular() {
+			return fmt.Errorf("include %q: not a regular file or directory", rel)
+		}
+		if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
+			return err
+		}
+		data, err := os.ReadFile(in)
+		if err != nil {
+			return fmt.Errorf("include %q: %w", rel, err)
+		}
+		if err := os.WriteFile(out, data, st.Mode().Perm()); err != nil {
+			return fmt.Errorf("include %q: %w", rel, err)
+		}
+	}
+	return nil
+}
+
+func taskGraderCache(task *Task, base sys.Env) (string, error) {
+	if task == nil || task.GraderCache == nil {
+		return "", errors.New("task has no grader cache")
+	}
+	if base != nil {
+		if v := base.Get(task.GraderCache.Env); v != "" {
+			return v, nil
+		}
+	}
+	if task.GraderCache.Default != "" {
+		v := os.Expand(task.GraderCache.Default, func(k string) string {
+			if base == nil {
+				return os.Getenv(k)
+			}
+			return base.Get(k)
+		})
+		if v != "" {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("%s is not set", task.GraderCache.Env)
 }
 
 func buildTaskEnv(base sys.Env, extra map[string]string) []string {

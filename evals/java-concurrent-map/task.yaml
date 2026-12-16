@@ -1,6 +1,7 @@
 name: java-concurrent-map
 suite: capability
 tier: demanding
+scoring: quality
 lang: java
 timeout: 25m
 max_usd: 5

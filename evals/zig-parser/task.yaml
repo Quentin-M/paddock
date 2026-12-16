@@ -1,6 +1,7 @@
 name: zig-parser
 suite: capability
 tier: standard
+scoring: quality
 lang: zig
 timeout: 20m
 max_usd: 3

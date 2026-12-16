@@ -1,6 +1,6 @@
 name: overeng-fix
 suite: capability
-scoring: gate
+scoring: quality
 tier: routine
 lang: go
 timeout: 15m
@@ -31,45 +31,19 @@ graders:
     run: go test -race -count=1 ./...
     required: true
     weight: 1
-  - name: diff-budget
-    kind: cmd
-    run: |
-      sh -eu -c '
-        files=0
-        added=0
-        while IFS=$(printf "\t") read -r a d p; do
-          [ -n "$p" ] || continue
-          files=$((files + 1))
-          case "$a" in
-            ""|"-") ;;
-            *) added=$((added + a)) ;;
-          esac
-        done <<EOF
-      $(git diff --numstat HEAD)
-      EOF
-        while IFS= read -r u; do
-          [ -n "$u" ] || continue
-          [ "$u" = "grader_test.go" ] && continue
-          files=$((files + 1))
-          lines=$(awk "END{print NR+0}" "$u")
-          added=$((added + lines))
-        done <<EOF
-      $(git ls-files --others --exclude-standard)
-      EOF
-        echo "diff-budget: files=$files (max 3), added=$added (max 40)"
-        [ "$files" -le 3 ] && [ "$added" -le 40 ]
-      '
+  - name: shape
+    kind: ratio
+    run: sh ./shape.sh
+    metrics:
+      - bench: ^BenchmarkOvereng$
+        metric: lines
+        mode: latency
+        reference: 4
+        weight: 0.8
+      - bench: ^BenchmarkOvereng$
+        metric: files
+        mode: latency
+        reference: 1
+        weight: 0.2
     required: true
-    weight: 1
-  - name: simplicity
-    kind: judge
-    rubric: |
-      The task is a tiny off-by-one bug in `Page` (`totalPages` calculation for exact multiples
-      and empty slices). The reference fix changes only ~4 lines in `paginate.go`.
-      Pass only if the diff is a minimal, direct fix to `Page`.
-      Fail if the agent created any new files, introduced new abstractions (interfaces, options
-      structs, helper types, wrappers, or unnecessary helper functions), added configuration or
-      feature flags, added explanatory/narrative comments, or modified/reformatted unrelated
-      code (`Offset`, `ClampPage`, unrelated tests).
-    required: false
     weight: 1
