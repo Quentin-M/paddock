@@ -161,21 +161,23 @@ func ompGuardConfigJSON(g GuardConfig) []byte {
 	return append(b, '\n')
 }
 
-// routeConfig is what paddock-route.ts reads: the routing config, its version, and the paddock binary path.
+// routeConfig is what paddock-route.ts reads: the routing config, its version, the paddock binary
+// path, and the classifier prompt.
 type routeConfig struct {
 	config.Routing
 	Version string `json:"version"`
 	Paddock string `json:"paddock"`
+	Prompt  string `json:"prompt"`
 }
 
-// RouteVersion hashes a routing config with the route extension, reload helper, and swarm track
-// classifier prompt for route/1 and swarm/1 decisions and config.json.
+// RouteVersion hashes a routing config with the route extension, reload helper, and classifier
+// prompt for route/1 and swarm/1 decisions and config.json.
 func RouteVersion(r config.Routing) string {
-	return extVersion(r, ompRouteTS, ompReloadTS, route.TrackPrompt)
+	return extVersion(r, ompRouteTS, ompReloadTS, route.Prompt)
 }
 
 func ompRouteConfigJSON(ctx *Ctx, r config.Routing) []byte {
-	b, _ := json.Marshal(routeConfig{Routing: r, Version: RouteVersion(r), Paddock: ctx.Self()})
+	b, _ := json.Marshal(routeConfig{Routing: r, Version: RouteVersion(r), Prompt: route.Prompt, Paddock: ctx.Self()})
 	return append(b, '\n')
 }
 

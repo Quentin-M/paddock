@@ -18,11 +18,11 @@ const swarmClassifierTimeout = 30 * time.Second
 
 // routeSwarmSeat picks a spawn's harness and model. An explicit --model wins. Otherwise, with a
 // gateway and a routing block, the spawn goes through the same router as omp's task spawns: a
-// verifier draws from the fixed reviewer arms, a deep worker from the top tier, any other worker
-// from the tier the classifier gives its brief; route.Choose draws the arm from the ledger's
-// outcomes of earlier swarm picks, and the decision is journaled for the ledger. A routed spawn
-// with no harness named runs omp, whose own task spawns the router then picks too. Any failure
-// falls back to the role's model from models.yaml, journaled as fail-open.
+// verifier is placed as a review, a deep worker in the top tier, any other worker where
+// route.Place puts the classifier's facts about its brief; route.ChooseIn draws the arm from the
+// ledger's outcomes of earlier swarm picks, and the decision is journaled for the ledger. A routed
+// spawn with no harness named runs omp, whose own task spawns the router then picks too. Any
+// failure falls back to the role's model from models.yaml, journaled as fail-open.
 func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) {
 	m := ctx.Models
 	ompRouting, routed := m.Routing("omp")
@@ -63,31 +63,25 @@ func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 	}
 
 	r, _ := m.Routing(req.Harness)
-	var arms []string
-	var tier, basis string
+	var p route.Placement
 	switch {
-	case strings.HasPrefix(req.Role, "verifier") && len(r.Fixed["reviewer"]) > 0:
-		arms, tier, basis = r.Fixed["reviewer"], swarm.ReviewerTier, "fixed arms for reviewer"
-	case req.Role == "deep" && slices.Contains(r.Order, "demanding"):
-		tier, basis = "demanding", "deep role"
+	case strings.HasPrefix(req.Role, "verifier"):
+		p = route.Place(route.Facts{Review: true, Confidence: 1}, r.Floor, r.Tiers, r.Fixed["reviewer"], nil)
+	case req.Role == "deep" && slices.Contains(r.Order, route.Demanding):
+		p = route.Placement{Tier: route.Demanding, Arms: r.Tiers[route.Demanding], Basis: "deep role"}
 	default:
 		cctx, cancel := context.WithTimeout(context.Background(), swarmClassifierTimeout)
 		c, err := route.ClassifyTrack(cctx, route.Gateway{URL: m.OpenAIURL(), Key: m.KeyValue(ctx.Sys), HTTP: http.DefaultClient},
-			classifierModel(r.Classifier), r.Order, brief)
+			classifierModel(r.Classifier), req.Role, brief)
 		cancel()
 		decision["classifier"] = c
 		if err != nil {
 			failOpen(err.Error())
 			return
 		}
-		tier, basis = c.Tier, fmt.Sprintf("classified %s at %g", c.Tier, c.Conf)
-		if c.Conf < r.Floor && slices.Contains(r.Order, "standard") {
-			tier = "standard"
-		}
+		p = route.Place(*c.Facts, r.Floor, r.Tiers, r.Fixed["reviewer"], nil)
 	}
-	if arms == nil {
-		arms = r.Tiers[tier]
-	}
+	tier, arms, basis := p.Tier, p.Arms, p.Basis
 	if req.Harness == "claude" {
 		// Claude Code speaks only Anthropic's API.
 		arms = slices.DeleteFunc(slices.Clone(arms), func(a string) bool { return m.Attrs(a)["api"] != "anthropic" })

@@ -30,7 +30,7 @@ func TestRoutePickSingleArmPrintsContractJSON(t *testing.T) {
 		return map[string]route.Stat{"gw/neon": {N: 5, Verified: 3, Passed: 2}}, nil
 	}
 	code, out, err := pickWith(t, `{"intervention":"route/1","tier":"standard","arms":["gw/neon"],"seed":"s"}`, stats)
-	want := `{"model":"gw/neon","policy":"single","stats":{"gw/neon":{"n":5,"verified":3,"passed":2}}}` + "\n"
+	want := `{"model":"gw/neon","tier":"standard","policy":"single","stats":{"gw/neon":{"n":5,"verified":3,"passed":2}}}` + "\n"
 	if code != 0 || err != nil || out != want {
 		t.Fatalf("code %d err %v out %q, want %q", code, err, out, want)
 	}
@@ -59,6 +59,24 @@ func TestRoutePickRejectsEmptyArmsAndBadJSON(t *testing.T) {
 	}
 }
 
+func TestRoutePickPlacesFactsAndNamesTheTier(t *testing.T) {
+	stats := func(_ context.Context, _, tier string) (map[string]route.Stat, error) {
+		if tier != "fixed:reviewer" {
+			t.Errorf("stats asked for tier %q", tier)
+		}
+		return nil, nil
+	}
+	in := `{"intervention":"route/1","facts":{"review":true,"confidence":1},"floor":0.7,` +
+		`"tiers":{"routine":["gw/amazon-ergo-1.0"]},"reviewers":["gw/gemini-4-neon","gw/gpt-6.1-sol"],` +
+		`"authors":["gw/claude-opus-5-5"],"seed":"s"}`
+	code, out, err := pickWith(t, in, stats)
+	want := `{"model":"gw/gemini-4-neon","tier":"fixed:reviewer","basis":"review of gw/claude-opus-5-5: gw/gemini-4-neon","policy":"single",` +
+		`"stats":{"gw/gemini-4-neon":{"n":0,"verified":0,"passed":0}}}` + "\n"
+	if code != 0 || err != nil || out != want {
+		t.Fatalf("code %d err %v out %q, want %q", code, err, out, want)
+	}
+}
+
 func TestRoutePickPrintsSubagentDecodeSpeedPerArm(t *testing.T) {
 	stats := func(context.Context, string, string) (map[string]route.Stat, error) {
 		return map[string]route.Stat{"a": {N: 2, Verified: 1, Passed: 1}}, nil
@@ -66,7 +84,7 @@ func TestRoutePickPrintsSubagentDecodeSpeedPerArm(t *testing.T) {
 	speeds := func(context.Context) (map[string]float64, error) { return map[string]float64{"a": 142.5}, nil }
 	var out bytes.Buffer
 	code, err := routePick(strings.NewReader(`{"intervention":"route/1","tier":"routine","arms":["a"],"seed":"s"}`), &out, stats, speeds, nil)
-	want := `{"model":"a","policy":"single","stats":{"a":{"n":2,"verified":1,"passed":1,"decode_tps_p50":142.5}}}` + "\n"
+	want := `{"model":"a","tier":"routine","policy":"single","stats":{"a":{"n":2,"verified":1,"passed":1,"decode_tps_p50":142.5}}}` + "\n"
 	if code != 0 || err != nil || out.String() != want {
 		t.Fatalf("code %d err %v out %q, want %q", code, err, out.String(), want)
 	}

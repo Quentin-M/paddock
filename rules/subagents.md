@@ -19,6 +19,9 @@ DONE     concrete check that proves it (command, test, or question answered)
 
 - **Roles.** Scouts (`scout`, `explore`) for read-only discovery and summaries; general subagents
   for scoped code changes; the lead owns architecture, final review, and everything Q reads.
+- **Hand off bulk reading.** Log, metric and data parsing, multi-file discovery, long command
+  readouts and summaries go to a subagent that returns the answer: it runs on the cheap tier, and
+  the raw output never enters the main context.
 - **Parallelize cleanly.** Fan out independent slices in one batch with disjoint file or worktree
   ownership (`/principle-separate-before-serializing-shared-state`). Sequence only true
   dependencies; give shared edits a single integration owner.

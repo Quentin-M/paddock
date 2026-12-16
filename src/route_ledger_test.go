@@ -46,7 +46,7 @@ func TestRoutePickReadsStatsFromAReadOnlyLedger(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
 
 	code, out, err := pickWith(t, `{"intervention":"route/1","tier":"routine","arms":["gw/a"],"seed":"s"}`, ledgerStats(state))
-	want := `{"model":"gw/a","policy":"single","stats":{"gw/a":{"n":2,"verified":1,"passed":1}}}` + "\n"
+	want := `{"model":"gw/a","tier":"routine","policy":"single","stats":{"gw/a":{"n":2,"verified":1,"passed":1}}}` + "\n"
 	if code != 0 || err != nil || out != want {
 		t.Fatalf("code %d err %v out %q, want %q", code, err, out, want)
 	}

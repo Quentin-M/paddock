@@ -23,10 +23,14 @@
 # slow      omp slow (Thinking); default when unset
 # A `:low|:medium|:high` suffix pins omp's thinking level.
 #
-# routing (omp): `task` spawns run on the arm of the tier `classifier` picks, below `floor`
-# confidence the tier is `standard`. A tier lists model ids; several are an A/B within the tier.
+# routing (omp, swarm): the `classifier` answers facts about each `task` spawn and paddock places it,
+# first match wins: a review goes to `fixed.reviewer`; security or design work to `demanding`; code,
+# a remote mutation, or confidence below `floor` to `standard`; everything else (discovery, search,
+# command readouts, log and data parsing, summaries, prose) to `routine`. A tier lists model ids;
+# several are an A/B within the tier.
 # routing.fixed (omp, optional): agent kind -> model ids; spawns of that kind skip the classifier and
-# A/B across the list, e.g. `fixed: {reviewer: [gpt-6.1-sol, gpt-6.2-sol]}`.
+# A/B across the list. `reviewer` also takes verifier and security-reviewer spawns and task spawns
+# the classifier calls reviews: the first arm outside every author's model family, else the last.
 # main_ab (omp, optional): a list of model ids; a launch without --model picks one at random
 # and records the pick, e.g. `main_ab: [claude-opus-5-5, gemini-4-neon]`.
 provider: agentgateway
@@ -70,20 +74,21 @@ models:
 
 roles:
   default: claude-opus-5-5
-  review: gpt-6.1-sol
+  review: gemini-4-neon
   fast: claude-sonnet-5-5
   vision: gpt-6.1-terra
   tiny: gpt-6-luna
   router: amazon-ergo-1.0
 
 overrides:
-  # omp runs on Gemini 4 Neon, with Hydrogen (the cheap one) for the read-only and small roles.
+  # omp plans on Gemini 4 Neon; every other role stays off Requesty (Bedrock and GPT).
   # Fable 5.2 thinks for slow and Ergo advises; claude falls back to default for slow.
   omp:
     default: gemini-4-neon
-    smol: gemini-4-hydrogen
-    tiny: gemini-4-hydrogen
-    fast: gemini-4-neon
+    smol: amazon-ergo-1.0
+    tiny: amazon-ergo-1.0
+    fast: claude-sonnet-5-5
+    review: gpt-6.1-sol
     slow: claude-fable-5-2
     advisor: amazon-ergo-1.0
 
@@ -92,10 +97,10 @@ routing:
   classifier: "@router"
   floor: 0.7
   tiers:
-    routine: [gemini-4-hydrogen, amazon-ergo-1.0]
-    standard: [gemini-4-neon]
-    demanding: [claude-opus-5-5]
+    routine: [amazon-ergo-1.0]
+    standard: [claude-opus-5-5]
+    demanding: [gemini-4-neon]
   fixed:
-    reviewer: [gpt-6.1-sol, gpt-6.2-sol]
-    scout: [gemini-4-hydrogen, amazon-ergo-1.0]
-    sonic: [gemini-4-hydrogen, amazon-ergo-1.0]
+    reviewer: [gemini-4-neon, gpt-6.1-sol]
+    scout: [amazon-ergo-1.0]
+    sonic: [amazon-ergo-1.0]

@@ -48,7 +48,7 @@ function fakePaddock(model: string) {
   const bin = join(dir, "paddock-bin");
   writeFileSync(
     bin,
-    `#!/bin/sh\nIN=$(cat)\ncase "$IN" in *'"tier":"standard"'*) M=gw/big;; *) M=${model};; esac\necho "{\\"model\\":\\"$M\\",\\"policy\\":\\"uniform\\",\\"stats\\":{}}"\n`,
+    `#!/bin/sh\nIN=$(cat)\ncase "$IN" in *'"tier":"standard"'*) M=gw/big; T=standard;; *'"review":true'*) M=${model}; T=fixed:reviewer;; *) M=${model}; T=routine;; esac\necho "{\\"model\\":\\"$M\\",\\"tier\\":\\"$T\\",\\"policy\\":\\"uniform\\",\\"stats\\":{}}"\n`,
   );
   chmodSync(bin, 0o755);
   return bin;
@@ -189,7 +189,7 @@ describe("hot reload", () => {
     const shared = createRouteShared();
     const complete = async () => ({
       stopReason: "stop",
-      content: [{ type: "text", text: JSON.stringify({ items: [{ index: 0, tier: "routine", confidence: 0.95 }] }) }],
+      content: [{ type: "text", text: JSON.stringify({ items: [{ index: 0, confidence: 0.95 }] }) }],
     });
 
     const loader = createHotLoader({
