@@ -70,6 +70,8 @@ type armOut struct {
 
 type pickOut struct {
 	Model  string            `json:"model"`
+	Tier   string            `json:"tier"`
+	Basis  string            `json:"basis,omitempty"`
 	Policy string            `json:"policy"`
 	Stats  map[string]armOut `json:"stats"`
 }
@@ -143,8 +145,13 @@ func routePick(in io.Reader, out io.Writer, stats armStats, speeds decodeSpeeds,
 	if err := json.NewDecoder(in).Decode(&req); err != nil {
 		return 2, fmt.Errorf("route pick: read request: %w", err)
 	}
+	var basis string
+	if req.Facts != nil {
+		p := route.Place(*req.Facts, req.Floor, req.Tiers, req.Reviewers, req.Authors)
+		req.Tier, req.Arms, basis = p.Tier, p.Arms, p.Basis
+	}
 	if len(req.Arms) == 0 {
-		return 2, errors.New("route pick: no arms")
+		return 2, fmt.Errorf("route pick: tier %q has no arms", req.Tier)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -164,7 +171,7 @@ func routePick(in io.Reader, out io.Writer, stats armStats, speeds decodeSpeeds,
 			fmt.Fprintln(os.Stderr, "paddock route pick: ledger:", err)
 		}
 	}
-	res := pickOut{Model: pick.Model, Policy: pick.Policy, Stats: make(map[string]armOut, len(pick.Stats))}
+	res := pickOut{Model: pick.Model, Tier: req.Tier, Basis: basis, Policy: pick.Policy, Stats: make(map[string]armOut, len(pick.Stats))}
 	for model, s := range pick.Stats {
 		a := armOut{Stat: s}
 		if v, ok := tps[model]; ok {

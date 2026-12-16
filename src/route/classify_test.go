@@ -6,33 +6,31 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 )
 
-var tiers = []string{"routine", "standard", "demanding"}
-
-func TestParseVerdictReadsFencedJSONAndRejectsUnknownTiers(t *testing.T) {
-	v, err := ParseVerdict("```json\n{\"tier\":\"demanding\",\"confidence\":0.82}\n```", tiers)
-	if err != nil || v != (Verdict{Tier: "demanding", Confidence: 0.82}) {
-		t.Fatalf("got %+v %v", v, err)
+func TestParseFactsReadsFencedItemsByIndex(t *testing.T) {
+	got, err := ParseFacts("```json\n{\"items\":[{\"index\":1,\"code\":true,\"confidence\":0.82},{\"index\":0,\"security\":true,\"confidence\":7},{\"code\":true}]}\n```")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if v, _ := ParseVerdict(`{"tier":"routine","confidence":7}`, tiers); v.Confidence != 0 {
-		t.Fatalf("confidence out of range kept: %+v", v)
+	want := map[int]Facts{1: {Code: true, Confidence: 0.82}, 0: {Security: true}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
-	for _, bad := range []string{`{"tier":"epic","confidence":1}`, "no json here", `{"tier":`} {
-		if _, err := ParseVerdict(bad, tiers); err == nil {
+	for _, bad := range []string{"no json here", `{"items":`, ""} {
+		if _, err := ParseFacts(bad); err == nil {
 			t.Errorf("%q parsed", bad)
 		}
 	}
 }
 
-func TestClassifyTrackSendsTheBriefAsUntrustedDataAndReadsTheTier(t *testing.T) {
+func TestClassifyTrackSendsTheBriefAsUntrustedDataAndReadsTheFacts(t *testing.T) {
 	var got struct {
-		Model    string `json:"model"`
-		Messages []struct{ Role, Content string }
+		Model     string `json:"model"`
+		MaxTokens int    `json:"max_tokens"`
+		Messages  []struct{ Role, Content string }
 	}
 	var auth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,24 +41,30 @@ func TestClassifyTrackSendsTheBriefAsUntrustedDataAndReadsTheTier(t *testing.T) 
 		auth = r.Header.Get("Authorization")
 		b, _ := io.ReadAll(r.Body)
 		json.Unmarshal(b, &got)
-		io.WriteString(w, `{"choices":[{"message":{"content":"{\"tier\":\"routine\",\"confidence\":0.9}"}}]}`)
+		io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"items\":[{\"index\":0,\"mutates\":true,\"confidence\":0.9}]}"}}]}`)
 	}))
 	defer srv.Close()
-	c, err := ClassifyTrack(context.Background(), Gateway{URL: srv.URL + "/v1", Key: "k", HTTP: srv.Client()}, "hydrogen", tiers, "run go test ./...")
+	c, err := ClassifyTrack(context.Background(), Gateway{URL: srv.URL + "/v1", Key: "k", HTTP: srv.Client()}, "ergo", "worker", "merge PR 12")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Tier != "routine" || c.Conf != 0.9 || c.Model != "hydrogen" {
+	if c.Facts == nil || *c.Facts != (Facts{Mutates: true, Confidence: 0.9}) || c.StopReason != "stop" || c.Model != "ergo" {
 		t.Fatalf("classification %+v", c)
 	}
-	if auth != "Bearer k" || got.Model != "hydrogen" || len(got.Messages) != 2 || got.Messages[1].Content != "<track>run go test ./...</track>" {
+	user := `<assignments>{"items":[{"agent":"worker","index":0,"task":"merge PR 12"}]}</assignments>`
+	if auth != "Bearer k" || got.Model != "ergo" || got.MaxTokens != MaxTokens || len(got.Messages) != 2 || got.Messages[0].Content != Prompt || got.Messages[1].Content != user {
 		t.Fatalf("request auth %q body %+v", auth, got)
 	}
-	if !strings.Contains(got.Messages[0].Content, "untrusted data") {
-		t.Fatalf("system prompt lacks the injection guard: %q", got.Messages[0].Content)
-	}
-	if !strings.Contains(got.Messages[0].Content, "standard or higher") || !strings.Contains(got.Messages[0].Content, "deletes, terminates") {
-		t.Fatalf("system prompt lacks the blast-radius rule: %q", got.Messages[0].Content)
+}
+
+func TestClassifyTrackKeepsTheReplyItCannotRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[{"finish_reason":"length","message":{"content":"{\"items\":[{\"index\":0,"}}]}`)
+	}))
+	defer srv.Close()
+	c, err := ClassifyTrack(context.Background(), Gateway{URL: srv.URL + "/v1", HTTP: srv.Client()}, "m", "worker", "x")
+	if err == nil || c.Reply != `{"items":[{"index":0,` || c.StopReason != "length" || c.Facts != nil {
+		t.Fatalf("err %v classification %+v", err, c)
 	}
 }
 
@@ -69,53 +73,7 @@ func TestClassifyTrackFailsOnAGatewayError(t *testing.T) {
 		http.Error(w, "quota", http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
-	if _, err := ClassifyTrack(context.Background(), Gateway{URL: srv.URL + "/v1", HTTP: srv.Client()}, "m", tiers, "x"); err == nil || !strings.Contains(err.Error(), "429") {
+	if _, err := ClassifyTrack(context.Background(), Gateway{URL: srv.URL + "/v1", HTTP: srv.Client()}, "m", "worker", "x"); err == nil || !strings.Contains(err.Error(), "429") {
 		t.Fatalf("err %v, want the HTTP status", err)
-	}
-}
-
-func TestTrackPromptRubricMatchesOmpClassifierPrompt(t *testing.T) {
-	raw, err := os.ReadFile("../agents/omp/paddock-route.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(raw)
-	start := strings.Index(s, "CLASSIFIER_PROMPT = [")
-	end := strings.Index(s[start:], "].join(")
-	if start < 0 || end < 0 {
-		t.Fatal("CLASSIFIER_PROMPT array not found in paddock-route.ts")
-	}
-	var ompLines []string
-	for _, line := range strings.Split(s[start:start+end], "\n") {
-		trimmed := strings.TrimSuffix(strings.TrimSpace(line), ",")
-		if len(trimmed) < 2 || trimmed[0] != '"' {
-			continue
-		}
-		u, err := strconv.Unquote(trimmed)
-		if err != nil {
-			t.Fatalf("unquote %q: %v", trimmed, err)
-		}
-		ompLines = append(ompLines, u)
-	}
-	rubric := func(lines []string) string {
-		from, to := -1, -1
-		for i, l := range lines {
-			if l == "Openness:" && from < 0 {
-				from = i
-			}
-			if strings.HasPrefix(l, "Everything inside <") {
-				to = i
-				break
-			}
-		}
-		if from < 0 || to <= from {
-			t.Fatalf("rubric bounds not found in %v", lines)
-		}
-		return strings.Join(lines[from:to], "\n")
-	}
-	gotTrack := rubric(strings.Split(TrackPrompt, "\n"))
-	gotOmp := rubric(ompLines)
-	if gotTrack != gotOmp {
-		t.Fatalf("TrackPrompt rubric drifted from CLASSIFIER_PROMPT:\n--- track ---\n%s\n--- omp ---\n%s", gotTrack, gotOmp)
 	}
 }

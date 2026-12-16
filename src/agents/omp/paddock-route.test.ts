@@ -15,6 +15,7 @@ const ROUTING = {
   classifier_timeout_ms: 80,
   order: ["routine", "standard", "demanding"],
   fixed: { reviewer: ["gw/sol1", "gw/sol2"] },
+  prompt: "Answer the facts of each assignment.",
   tiers: {
     routine: ["gw/hydrogen", "gw/ergo"],
     standard: ["gw/neon"],
@@ -35,12 +36,32 @@ let completions: any[];
 let verdict: (items: any[]) => any;
 let n = 0;
 
+/** Stands in for `paddock route pick`: a given tier stays, facts are placed as route.Place does. */
 function fakePaddock(model: (tier: string) => string = tier => (tier.startsWith("fixed:") ? ROUTING.fixed[tier.slice(6)][0] : ROUTING.tiers[tier][0])) {
   const bin = join(dir, "paddock");
-  writeFileSync(
-    bin,
-    `#!/bin/sh\necho "$@" >> "${dir}/argv"\nIN=$(cat)\necho "$IN" > "${dir}/stdin"\nTIER=$(echo "$IN" | sed -n 's/.*"tier":"\\([a-z:]*\\)".*/\\1/p')\ncase $TIER in\nfixed:reviewer) M=${model("fixed:reviewer")};;\nroutine) M=${model("routine")};;\nstandard) M=${model("standard")};;\ndemanding) M=${model("demanding")};;\nesac\necho "{\\"model\\":\\"$M\\",\\"policy\\":\\"uniform\\",\\"stats\\":{}}"\n`,
-  );
+  const script = [
+    "#!/bin/sh",
+    `echo "$@" >> "${dir}/argv"`,
+    "IN=$(cat)",
+    `echo "$IN" > "${dir}/stdin"`,
+    `TIER=$(echo "$IN" | sed -n 's/.*"tier":"\\([a-z:]*\\)".*/\\1/p')`,
+    "BASIS=",
+    'if [ -z "$TIER" ]; then',
+    `  BASIS=',"basis":"placed"'`,
+    '  case "$IN" in',
+    `  *'"review":true'*) TIER=fixed:reviewer;;`,
+    `  *'"security":true'*|*'"design":true'*) TIER=demanding;;`,
+    `  *'"code":true'*|*'"mutates":true'*) TIER=standard;;`,
+    `  *) CONF=$(echo "$IN" | sed -n 's/.*"confidence":\\([0-9.]*\\).*/\\1/p')`,
+    '     if awk "BEGIN{exit !($CONF < 0.7)}"; then TIER=standard; else TIER=routine; fi;;',
+    "  esac",
+    "fi",
+    "case $TIER in",
+    ...["fixed:reviewer", "routine", "standard", "demanding"].map(t => `${t}) M=${model(t)};;`),
+    "esac",
+    'echo "{\\"model\\":\\"$M\\",\\"tier\\":\\"$TIER\\"$BASIS,\\"policy\\":\\"uniform\\",\\"stats\\":{}}"',
+  ];
+  writeFileSync(bin, script.join("\n") + "\n");
   chmodSync(bin, 0o755);
   return bin;
 }
@@ -95,8 +116,9 @@ const spawn = (callId: string, index = 0, extra: any = {}) => ({
 });
 const decisions = () => entries.filter(e => e.type === "paddock.decision").map(e => e.data);
 const outcomes = () => entries.filter(e => e.type === "paddock.outcome").map(e => e.data);
+const FACTS_OF: Record<string, object> = { routine: {}, standard: { code: true }, demanding: { design: true }, review: { review: true } };
 const ok = (...tiers: [string, number][]) => (items: any[]) => ({
-  items: items.map((it, i) => ({ index: it.index, tier: tiers[i][0], confidence: tiers[i][1] })),
+  items: items.map((it, i) => ({ index: it.index, ...FACTS_OF[tiers[i][0]], confidence: tiers[i][1] })),
 });
 
 beforeEach(async () => {
@@ -113,12 +135,15 @@ describe("spawn routing", () => {
   test("flat shape: classifies, picks in the tier, returns model and note, logs the decision", async () => {
     handlers.tool_call({ toolName: "task", toolCallId: "c1", input: flat({ name: "Fix" }) });
     const r = await handlers.before_subagent_spawn(spawn("c1"), ctxOf());
-    expect(r).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier by uniform pick (classified routine at 0.9)." });
+    expect(r).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier by uniform pick (placed)." });
     expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8"))).toEqual({
       intervention: "route/1",
-      tier: "routine",
-      arms: ["gw/hydrogen", "gw/ergo"],
       seed: "Agent0",
+      facts: { confidence: 0.9, review: false, security: false, design: false, code: false, mutates: false },
+      floor: 0.7,
+      tiers: ROUTING.tiers,
+      reviewers: ["gw/sol1", "gw/sol2"],
+      authors: [],
     });
     expect(readFileSync(join(dir, "argv"), "utf8").trim()).toBe("route pick");
     const [d] = decisions();
@@ -130,13 +155,13 @@ describe("spawn routing", () => {
       variant: "gw/hydrogen",
       agent: { kind: "main", id: "", name: "main" },
       input: { task: "do it", solutionSpace: "any", context: "", name: "Fix", agent: "task" },
-      action: { model: "gw/hydrogen", tier: "routine", policy: "uniform", stats: {} },
-      classifier: { model: "gw/hydrogen", tier: "routine", confidence: 0.9 },
+      action: { model: "gw/hydrogen", tier: "routine", policy: "uniform", stats: {}, basis: "placed" },
+      classifier: { model: "gw/hydrogen", stop_reason: "stop", facts: { confidence: 0.9, code: false } },
       links: { tool_call_id: "c1", parent_tool_call_id: "c1", item_index: 0, spawn_key: "Agent0" },
     });
     expect(d.id).toMatch(/^[0-9a-f]{16}$/);
-    expect(d.classifier.prompt).toContain("untrusted data");
-    expect(d.classifier.reply).toBe('{"items":[{"index":0,"tier":"routine","confidence":0.9}]}');
+    expect(d.classifier.prompt.startsWith(`${ROUTING.prompt}\n\n<assignments>`)).toBe(true);
+    expect(d.classifier.reply).toBe('{"items":[{"index":0,"confidence":0.9}]}');
     expect(d.classifier.latency_ms).toBeGreaterThanOrEqual(0);
   });
 
@@ -163,12 +188,12 @@ describe("spawn routing", () => {
     ]);
   });
 
-  test("confidence below the floor means standard", async () => {
-    verdict = ok(["demanding", 0.69]);
+  test("all-false facts below the floor run standard", async () => {
+    verdict = ok(["routine", 0.69]);
     handlers.tool_call({ toolName: "task", toolCallId: "c3", input: flat() });
     const r = await handlers.before_subagent_spawn(spawn("c3"), ctxOf());
     expect(r.model).toBe("gw/neon");
-    expect(decisions()[0].classifier).toMatchObject({ tier: "demanding", confidence: 0.69 });
+    expect(decisions()[0].classifier.facts).toMatchObject({ code: false, confidence: 0.69 });
     expect(decisions()[0].action.tier).toBe("standard");
   });
 
@@ -192,12 +217,10 @@ describe("spawn routing", () => {
     expect(decisions()[0].action.tier).toBe("routine");
   });
 
-  test("classifier system prompt includes the blast-radius rule and safe-work bias", async () => {
+  test("the classifier runs on the prompt route.json carries", async () => {
     handlers.tool_call({ toolName: "task", toolCallId: "c7", input: flat() });
     await handlers.before_subagent_spawn(spawn("c7"), ctxOf());
-    const system = completions[0].systemPrompt.join("\n");
-    expect(system).toMatch(/deletes.*terminates.*standard or higher/i);
-    expect(system).toMatch(/read-only or locally reversible.*routine/i);
+    expect(completions[0].systemPrompt).toEqual([ROUTING.prompt]);
   });
 });
 
@@ -227,9 +250,10 @@ describe("fail open", () => {
     expect(await handlers.before_subagent_spawn(spawn("f4"), ctxOf())).toBeUndefined();
     expect(reason().map(a => a.reason)).toEqual([
       "boom",
-      expect.stringContaining("JSON"),
-      "classifier reply has no verdict for this item",
+      'classifier reply unreadable (stop stop): JSON Parse error: Unexpected identifier "not"',
+      "classifier reply has no facts for this item",
     ]);
+    expect(decisions()[1].classifier).toMatchObject({ reply: "not json", stop_reason: "stop", facts: null });
   });
 
   test("classifier reply with an error stop reason", async () => {
@@ -846,11 +870,12 @@ describe("fixed arms", () => {
     ctx.agent.name = "reviewer";
     return ctx;
   };
-  async function reviewerSpawn(call: string, name: string, task: string, extra: any = {}) {
-    handlers.tool_call({ toolName: "task", toolCallId: call, input: batch(item({ agent: "reviewer", name, task, ...extra })) });
-    const r = await handlers.before_subagent_spawn(spawn(call, 0, { agent: "reviewer", spawnKey: name }), ctxOf());
+  async function reviewerSpawn(call: string, name: string, task: string, parent = ctxOf()) {
+    handlers.tool_call({ toolName: "task", toolCallId: call, input: batch(item({ agent: "reviewer", name, task })) });
+    const r = await handlers.before_subagent_spawn(spawn(call, 0, { agent: "reviewer", spawnKey: name }), parent);
     return { r, decision: decisions().at(-1) };
   }
+  const sentAuthors = () => JSON.parse(readFileSync(join(dir, "stdin"), "utf8")).authors;
   async function taskSpawn(call: string, name: string, task: string) {
     verdict = ok(["routine", 0.9]);
     handlers.tool_call({ toolName: "task", toolCallId: call, input: flat({ name, task }) });
@@ -865,24 +890,42 @@ describe("fixed arms", () => {
     details: { op: "wait", jobs: [{ id, type: "task", status, agentUrlId: id, durationMs: 3, resultText: `<task-result id="${id}" agent="reviewer" status="${status}">\n<output>\n${output}\n</output>\n</task-result>` }] },
   });
 
-  test("a fixed agent skips the classifier and picks among its arms", async () => {
+  test("a reviewer skips the classifier and is placed as a review", async () => {
     const { r, decision } = await reviewerSpawn("x1", "Rev", "review the diff");
-    expect(r).toEqual({ model: "gw/sol1", note: "Routed to gw/sol1 by uniform pick (fixed arms for reviewer)." });
+    expect(r).toEqual({ model: "gw/sol1", note: "Routed to gw/sol1 by uniform pick (placed)." });
     expect(completions).toEqual([]);
     expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8"))).toEqual({
       intervention: "route/1",
-      tier: "fixed:reviewer",
-      arms: ["gw/sol1", "gw/sol2"],
       seed: "Rev",
+      facts: { review: true, security: false, design: false, code: false, mutates: false, confidence: 1 },
+      floor: 0.7,
+      tiers: ROUTING.tiers,
+      reviewers: ["gw/sol1", "gw/sol2"],
+      authors: [],
     });
     expect(decision).toMatchObject({
       kind: "route",
       variant: "gw/sol1",
-      action: { model: "gw/sol1", tier: "fixed:reviewer", policy: "uniform", stats: {}, basis: "fixed arms for reviewer" },
+      action: { model: "gw/sol1", tier: "fixed:reviewer", policy: "uniform", stats: {}, basis: "placed" },
       input: { task: "review the diff", agent: "reviewer", name: "Rev" },
       links: { spawn_key: "Rev" },
     });
     expect(decision.classifier).toBeUndefined();
+  });
+
+  test("a review names its authors: the matched worker, plus the parent when it edited the same files", async () => {
+    await taskSpawn("a1", "Fix", "patch the lexer");
+    mount().tool_result({ toolName: "edit", input: {}, details: { path: "/repo/lexer.go" }, isError: false }, ctxOf("sub", "Fix", userPrompt("patch the lexer")));
+    await reviewerSpawn("a2", "Rev", "review what Fix did");
+    expect(sentAuthors()).toEqual(["gw/hydrogen"]);
+    await reviewerSpawn("a3", "Rev2", "review the prefix handling");
+    expect(sentAuthors()).toEqual([]);
+    const main = { ...ctxOf(), model: { provider: "gw", id: "neon" } };
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/lexer.go" }, isError: false }, main);
+    await reviewerSpawn("a4", "Rev3", "review lexer.go", main);
+    expect(sentAuthors()).toEqual(["gw/hydrogen", "gw/neon"]);
+    await reviewerSpawn("a5", "Rev4", "review lexer.go", ctxOf());
+    expect(sentAuthors()).toEqual([]);
   });
 
   test("explicit models, other agents and eval spawns are left alone; task agents still classify", async () => {

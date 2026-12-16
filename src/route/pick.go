@@ -1,4 +1,4 @@
-// Package route picks the model a subagent spawn runs on, within the tier the classifier chose.
+// Package route places a subagent spawn in a tier and picks the model it runs on within that tier.
 package route
 
 import (
@@ -21,13 +21,19 @@ const MinVerified = 30
 // ExploreShare is the share of Thompson picks drawn uniformly instead.
 const ExploreShare = 0.1
 
-// Request is the stdin of `paddock route pick`.
+// Request is the stdin of `paddock route pick`. With Facts, Place chooses the tier and arms from
+// Floor, Tiers, Reviewers and Authors; otherwise Tier and Arms are taken as given.
 type Request struct {
-	Intervention string   `json:"intervention"`
-	Tier         string   `json:"tier"`
-	Arms         []string `json:"arms"`
-	Seed         string   `json:"seed"`
-	EvalPrior    *bool    `json:"eval_prior,omitempty"`
+	Intervention string              `json:"intervention"`
+	Tier         string              `json:"tier,omitempty"`
+	Arms         []string            `json:"arms,omitempty"`
+	Facts        *Facts              `json:"facts,omitempty"`
+	Floor        float64             `json:"floor,omitempty"`
+	Tiers        map[string][]string `json:"tiers,omitempty"`
+	Reviewers    []string            `json:"reviewers,omitempty"`
+	Authors      []string            `json:"authors,omitempty"`
+	Seed         string              `json:"seed"`
+	EvalPrior    *bool               `json:"eval_prior,omitempty"`
 }
 
 // Stat is what the ledger knows about one arm.

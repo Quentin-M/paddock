@@ -88,7 +88,7 @@ func journal(t *testing.T, state string) []map[string]any {
 }
 
 func TestSwarmSpawnRoutesByTheClassifiedTier(t *testing.T) {
-	ctx, s, _ := routedCtx(t, `{"tier":"standard","confidence":0.9}`, http.StatusOK)
+	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":0.9}]}`, http.StatusOK)
 	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "worker", Track: "schema"}
 	routeSwarmSeat(ctx, s, &req)
 	if req.Harness != "omp" || !slices.Contains([]string{"gw/neon", "gw/sonnet"}, req.Model) || req.Decision == "" {
@@ -106,7 +106,7 @@ func TestSwarmSpawnRoutesByTheClassifiedTier(t *testing.T) {
 }
 
 func TestSwarmSpawnBelowTheFloorRunsStandard(t *testing.T) {
-	ctx, s, _ := routedCtx(t, `{"tier":"routine","confidence":0.4}`, http.StatusOK)
+	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"confidence":0.4}]}`, http.StatusOK)
 	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "worker"}
 	routeSwarmSeat(ctx, s, &req)
 	if a := journal(t, ctx.State)[0]["action"].(map[string]any); a["tier"] != "standard" {
@@ -121,13 +121,13 @@ func TestSwarmVerifierDrawsTheReviewerArmsWithoutTheClassifier(t *testing.T) {
 	if req.Model != "gw/sol" || *calls != 0 {
 		t.Fatalf("verifier %+v after %d classifier calls", req, *calls)
 	}
-	if a := journal(t, ctx.State)[0]["action"].(map[string]any); a["tier"] != swarm.ReviewerTier {
+	if a := journal(t, ctx.State)[0]["action"].(map[string]any); a["tier"] != route.ReviewerTier {
 		t.Fatalf("tier %v", a["tier"])
 	}
 }
 
 func TestSwarmClaudeSpawnDrawsOnlyAnthropicArms(t *testing.T) {
-	ctx, s, _ := routedCtx(t, `{"tier":"standard","confidence":1}`, http.StatusOK)
+	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":1}]}`, http.StatusOK)
 	for i := range 20 {
 		req := swarm.SpawnRequest{Room: "r", Agent: "a" + string(rune('a'+i)), Role: "worker", Harness: "claude"}
 		routeSwarmSeat(ctx, s, &req)
@@ -165,7 +165,7 @@ func TestSwarmExplicitModelSkipsTheRouter(t *testing.T) {
 }
 
 func TestSwarmRouteUsesEvalPriorWhenEnabled(t *testing.T) {
-	ctx, s, _ := routedCtx(t, `{"tier":"standard","confidence":0.95}`, http.StatusOK)
+	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":0.95}]}`, http.StatusOK)
 	if err := cost.WriteEvalPrior(ctx.State, cost.EvalPriorFile{
 		Version:   1,
 		MaxWeight: cost.EvalPriorMaxWeight,

@@ -25,9 +25,6 @@ const (
 	OutcomeType  = "paddock.outcome"
 	// Intervention names the routing of swarm members in the ledger, apart from task spawns.
 	Intervention = "swarm/1"
-	// ReviewerTier is the ledger tier of a verifier's pick: graded by what became of the work it
-	// judged.
-	ReviewerTier = "fixed:reviewer"
 )
 
 const journalSchema = `CREATE TABLE IF NOT EXISTS journal (

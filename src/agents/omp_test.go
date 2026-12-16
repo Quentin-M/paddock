@@ -467,17 +467,17 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 func TestExtVersionChangesWhenOnlyImplSourceChanges(t *testing.T) {
 	r := config.Routing{Intervention: "route/1", Agents: []string{"task"}, Order: []string{"routine"}, Tiers: map[string][]string{"routine": {"gw/small"}}}
 	base := RouteVersion(r)
-	if want := extVersion(r, ompRouteTS, ompReloadTS, route.TrackPrompt); base != want {
+	if want := extVersion(r, ompRouteTS, ompReloadTS, route.Prompt); base != want {
 		t.Fatalf("RouteVersion = %q, want %q", base, want)
 	}
-	if base == extVersion(r, ompRouteTS+"\n// tweak\n", ompReloadTS, route.TrackPrompt) {
+	if base == extVersion(r, ompRouteTS+"\n// tweak\n", ompReloadTS, route.Prompt) {
 		t.Fatal("route version stayed identical after paddock-route.ts changed")
 	}
-	if base == extVersion(r, ompRouteTS, ompReloadTS+"\n// tweak\n", route.TrackPrompt) {
+	if base == extVersion(r, ompRouteTS, ompReloadTS+"\n// tweak\n", route.Prompt) {
 		t.Fatal("route version stayed identical after paddock-reload.ts changed")
 	}
-	if base == extVersion(r, ompRouteTS, ompReloadTS, route.TrackPrompt+"\n") {
-		t.Fatal("route version stayed identical after route.TrackPrompt changed")
+	if base == extVersion(r, ompRouteTS, ompReloadTS, route.Prompt+"\n") {
+		t.Fatal("route version stayed identical after route.Prompt changed")
 	}
 	gBase := ompGuardConfigFor(ompGuardTS, ompReloadTS)
 	gImpl := ompGuardConfigFor(ompGuardTS+"\n// tweak\n", ompReloadTS)
