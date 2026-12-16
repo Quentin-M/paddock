@@ -27,7 +27,8 @@ type Placement struct {
 
 // Place maps facts to a tier, first match wins: review goes to the reviewer outside every author's
 // family; security or design to demanding; code, a mutation, or confidence below floor to
-// standard; everything else to routine. A tier with no arms steps up the ladder, then down.
+// standard; everything else to routine. A tier with no arms steps up the ladder, never down, so
+// sensitive work never lands on a cheaper tier; with no arms above it the spawn fails open.
 func Place(f Facts, floor float64, tiers map[string][]string, reviewers, authors []string) Placement {
 	if f.Review && len(reviewers) > 0 {
 		m := Reviewer(reviewers, authors)
@@ -48,8 +49,7 @@ func Place(f Facts, floor float64, tiers map[string][]string, reviewers, authors
 	case f.Confidence < floor:
 		tier, why = Standard, fmt.Sprintf("confidence %g below %g", f.Confidence, floor)
 	}
-	at := slices.Index(ladder, tier)
-	for _, t := range append(slices.Clone(ladder[at:]), reversed(ladder[:at])...) {
+	for _, t := range ladder[slices.Index(ladder, tier):] {
 		if len(tiers[t]) > 0 {
 			return Placement{Tier: t, Arms: tiers[t], Basis: why}
 		}
@@ -86,10 +86,4 @@ func reviewBasis(authors []string, m string) string {
 		return "review, authors unknown: " + m
 	}
 	return fmt.Sprintf("review of %s: %s", strings.Join(authors, ", "), m)
-}
-
-func reversed(s []string) []string {
-	out := slices.Clone(s)
-	slices.Reverse(out)
-	return out
 }
