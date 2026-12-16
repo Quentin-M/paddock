@@ -32,16 +32,22 @@ func TestPlaceSendsOnlyNonCodeSafeWorkToRoutine(t *testing.T) {
 	}
 }
 
-func TestPlaceStepsUpToTheNextTierWithArms(t *testing.T) {
+func TestPlaceStepsUpNeverDown(t *testing.T) {
 	tiers := map[string][]string{Standard: {"gw/claude-opus-5-5"}}
 	if got := Place(Facts{Confidence: 1}, 0.7, tiers, nil, nil); got.Tier != Standard || !slices.Equal(got.Arms, tiers[Standard]) {
 		t.Fatalf("routine without arms placed %+v", got)
 	}
-	if got := Place(Facts{Design: true}, 0.7, tiers, nil, nil); got.Tier != Standard {
-		t.Fatalf("demanding without arms placed %+v", got)
-	}
 	if got := Place(Facts{Review: true}, 0.7, tiers, nil, nil); got.Tier != Standard {
 		t.Fatalf("review without reviewers placed %+v", got)
+	}
+	if got := Place(Facts{Design: true}, 0.7, tiers, nil, nil); len(got.Arms) != 0 {
+		t.Fatalf("demanding without arms placed %+v, want no arms", got)
+	}
+	cheap := map[string][]string{Routine: {"gw/amazon-ergo-1.0"}}
+	for _, f := range []Facts{{Code: true}, {Mutates: true}, {Security: true}, {Design: true}, {Confidence: 0.1}} {
+		if got := Place(f, 0.7, cheap, nil, nil); len(got.Arms) != 0 {
+			t.Errorf("%+v placed on %v, want no arms", f, got.Arms)
+		}
 	}
 }
 
