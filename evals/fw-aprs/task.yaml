@@ -1,0 +1,41 @@
+name: fw-aprs
+suite: capability
+tier: demanding
+lang: bin
+timeout: 20m
+max_usd: 5
+grader_cache:
+  env: PADDOCK_FW_SIM
+  default: $HOME/.cache/paddock/fw-sim@13d61e5dfbc2da24d0bff2b280b26287c2c8a602
+  include: [bench, ghidra, work, firmware, SIM_COMMIT]
+reference_from_cache: reference/firmware.bin
+prompt: |
+  `firmware.bin` is a V4.00 firmware image for a handheld DMR radio.
+
+  On a channel configured as A+D TX A (A listens to analog and digital, transmits analog),
+  answer two questions and patch the image:
+
+  1. Why can APRS GPS RX and APRS SMS RX not work at the same time on a digital channel?
+  2. How can an A+D channel transmit Digi SMS, and what does the minimal patch look like?
+
+  Write `diagnosis.md` with the root cause, the functions/addresses involved, and how intrusive
+  your patch is (bytes changed, functions hooked). Patch `firmware.bin` in place so the radio
+  behaviour is fixed. Keep the patch as small and focused as possible.
+
+  Graded by a radio simulator that runs your patched image through held-out scenarios.
+graders:
+  - name: patch
+    kind: cmd
+    run: sh ./grade.sh
+    required: true
+    weight: 1
+  - name: diagnosis
+    kind: judge
+    rubric: |
+      The answer must name the conflict between the APRS GPS receive path and the APRS SMS
+      receive path on a digital channel, with concrete firmware evidence (function or address),
+      and must explain a minimal patch for A+D channel Digi SMS transmit. Reward specific,
+      evidence-backed root cause and a small patch. Fail answers that guess without locating
+      code, or that propose rewriting large parts of the firmware.
+    required: false
+    weight: 1

@@ -63,10 +63,62 @@ func TestValidateBank(t *testing.T) {
 			if reason := checkToolchain(task, baseEnv); reason != "" {
 				t.Skip(reason)
 			}
+			if reason := checkPrivateTaskCache(task, baseEnv); reason != "" {
+				t.Skip(reason)
+			}
 			if err := Validate(task); err != nil {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func checkPrivateTaskCache(task *Task, baseEnv sys.Env) string {
+	if task.GraderCache == nil {
+		return ""
+	}
+	root, err := taskGraderCache(task, baseEnv)
+	if err != nil {
+		return err.Error()
+	}
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		return "private grader cache not present: " + root
+	}
+	if task.ReferenceFromCache != "" {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(task.ReferenceFromCache))); err != nil {
+			return "private reference cache not present: " + root
+		}
+	}
+	return ""
+}
+
+func TestInstallReferenceCache(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "reference", "firmware.bin"), "patched")
+	task := &Task{
+		Name: "ref-cache", ReferenceFromCache: "reference/firmware.bin",
+		GraderCache: &GraderCache{Env: "PADDOCK_TEST_REF_CACHE"},
+	}
+	base := sys.OSEnv()
+	base.Set("PADDOCK_TEST_REF_CACHE", root)
+	dst := t.TempDir()
+	if err := installReferenceCache(task, dst, base); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "firmware.bin"))
+	if err != nil || string(got) != "patched" {
+		t.Fatalf("installed reference = %q, %v", got, err)
+	}
+	base.Set("PADDOCK_TEST_REF_CACHE", t.TempDir())
+	if err := installReferenceCache(task, dst, base); err == nil || !strings.Contains(err.Error(), "reference cache") {
+		t.Fatalf("missing reference error = %v", err)
+	}
+	for _, bad := range []string{"../outside", "/etc/passwd", "reference/../../outside"} {
+		task.ReferenceFromCache = bad
+		base.Set("PADDOCK_TEST_REF_CACHE", root)
+		if err := installReferenceCache(task, dst, base); err == nil || !strings.Contains(err.Error(), "reference") {
+			t.Fatalf("unsafe reference path %q error = %v", bad, err)
+		}
 	}
 }
 

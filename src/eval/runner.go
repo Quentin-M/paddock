@@ -167,9 +167,10 @@ func Run(ctx context.Context, cfg RunConfig) ([]Result, error) {
 	}
 
 	jobs := make([]trialJob, 0, len(cfg.Tasks)*len(cfg.Models)*cfg.Trials)
-	for _, t := range cfg.Tasks {
-		for _, m := range cfg.Models {
-			for k := 1; k <= cfg.Trials; k++ {
+	for k := 1; k <= cfg.Trials; k++ {
+		for ti, t := range cfg.Tasks {
+			for off := range cfg.Models {
+				m := cfg.Models[(ti+off)%len(cfg.Models)]
 				jobs = append(jobs, trialJob{task: t, model: m, trial: k})
 			}
 		}
@@ -249,6 +250,7 @@ func runTrial(ctx context.Context, cfg RunConfig, job trialJob, refDiff DiffStat
 	fail := func(err error) (Result, error) {
 		res.Status = StatusError
 		res.Error = err.Error()
+		res.Score = -4
 		res.DurationMS = time.Since(started).Milliseconds()
 		return res, WriteResult(filepath.Join(trialDir, "result.json"), res)
 	}
@@ -315,7 +317,10 @@ func runTrial(ctx context.Context, cfg RunConfig, job trialJob, refDiff DiffStat
 	}
 
 	if res.Status == StatusDone {
-		if err := wt.Overlay(t.GradersDir); err != nil {
+		if err := restoreFixtureTests(wt.Dir, t.FixtureDir, t.Lang); err != nil {
+			res.Status = StatusError
+			res.Error = err.Error()
+		} else if err := wt.Overlay(t.GradersDir); err != nil {
 			res.Status = StatusError
 			res.Error = err.Error()
 		} else {
@@ -324,6 +329,9 @@ func runTrial(ctx context.Context, cfg RunConfig, job trialJob, refDiff DiffStat
 		}
 	}
 
+	if res.Status != StatusDone {
+		res.Score = -4
+	}
 	res.DurationMS = time.Since(started).Milliseconds()
 	if err := WriteResult(filepath.Join(trialDir, "result.json"), res); err != nil {
 		return res, err

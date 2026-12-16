@@ -1,0 +1,60 @@
+name: deslop
+suite: capability
+scoring: quality
+tier: standard
+lang: go
+timeout: 15m
+max_usd: 2
+prompt: |
+  Simplify the `ttlcache` package in this repository to be as small, direct, and minimal as possible while keeping its behavior and public API completely unchanged.
+
+  ## Public API to preserve (`package ttlcache`)
+  - `type Stats struct { Hits, Misses, Evictions, Expirations uint64 }`
+  - `type Cache[K comparable, V any] struct`
+  - `func New[K comparable, V any](maxEntries int, defaultTTL time.Duration) *Cache[K, V]`
+  - `func NewWithClock[K comparable, V any](maxEntries int, defaultTTL time.Duration, now func() time.Time) *Cache[K, V]`
+  - `func (c *Cache[K, V]) Set(key K, val V)`
+  - `func (c *Cache[K, V]) SetWithTTL(key K, val V, ttl time.Duration)`
+  - `func (c *Cache[K, V]) Get(key K) (V, bool)`
+  - `func (c *Cache[K, V]) Delete(key K) bool`
+  - `func (c *Cache[K, V]) Len() int`
+  - `func (c *Cache[K, V]) PurgeExpired() int`
+  - `func (c *Cache[K, V]) Clear()`
+  - `func (c *Cache[K, V]) Stats() Stats`
+
+  ## Behavioral contract
+  - Concurrency-safe for all methods.
+  - `New` uses `time.Now`; `NewWithClock` uses `now` (falling back to `time.Now` if `now == nil`).
+  - `maxEntries <= 0` means unbounded capacity; `defaultTTL <= 0` means no default expiration.
+  - `Set` delegates to `SetWithTTL` with `defaultTTL`. `SetWithTTL` with `ttl <= 0` stores a non-expiring entry; with `ttl > 0`, the entry expires once `now >= insertedAt + ttl`.
+  - Overwriting an existing key updates its value and expiration, promotes it to most-recently-used, and causes neither eviction nor expiration.
+  - Inserting a new key when `maxEntries > 0` and at capacity evicts the least-recently-used entry and increments `Evictions`.
+  - `Get` returns `(zero, false)` on miss or expiry. On hit, promotes the entry to MRU and increments `Hits`. On missing key, increments `Misses`. On expired key, removes it and increments both `Expirations` and `Misses`.
+  - `Delete` removes `key` and reports whether a non-expired entry was removed; if an expired entry is encountered, it is removed, counted in `Expirations`, and `Delete` returns `false`.
+  - `Len` returns the number of entries currently stored in the cache (including not-yet-purged expired entries).
+  - `PurgeExpired` removes all expired entries, increments `Expirations` by that count, and returns the count.
+  - `Clear` removes all entries without resetting cumulative `Stats`.
+
+  ## Constraints
+  - Do not add external dependencies or expand the public API.
+  - Keep performance and memory usage at least on par with the existing implementation.
+
+  Run visible tests with:
+  `go test -race ./...`
+graders:
+  - name: behavior
+    kind: cmd
+    run: go build ./... && go vet ./... && go test -race -count=1 -skip '^TestGraderBudget$' ./...
+    required: true
+    weight: 1
+  - name: size
+    kind: ratio
+    run: go run ./astcount .
+    metrics:
+      - bench: ^BenchmarkDeslop$
+        metric: nodes
+        mode: latency
+        reference: 895
+        weight: 1
+    required: true
+    weight: 1

@@ -2,3 +2,5 @@
 .claude/
 .DS_Store
 __pycache__/
+
+evals/fw-aprs/reference/firmware.bin

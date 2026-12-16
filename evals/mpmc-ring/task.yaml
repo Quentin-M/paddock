@@ -1,6 +1,7 @@
 name: mpmc-ring
 suite: capability
 tier: demanding
+scoring: quality
 lang: go
 timeout: 20m
 max_usd: 3

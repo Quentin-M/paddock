@@ -284,3 +284,73 @@ func copyTree(src, dst string) error {
 		return out.Close()
 	})
 }
+
+// restoreFixtureTests removes candidate test files and restores the fixture's visible tests before hidden graders are overlaid.
+func restoreFixtureTests(dir, fixtureDir, lang string) error {
+	var isTest func(string) bool
+	switch lang {
+	case "go":
+		isTest = func(name string) bool { return strings.HasSuffix(name, "_test.go") }
+	case "zig":
+		isTest = func(name string) bool { return strings.HasSuffix(name, "_test.zig") }
+	case "java":
+		isTest = func(name string) bool {
+			return strings.HasSuffix(name, "Test.java") || strings.HasSuffix(name, "Tests.java") || strings.HasSuffix(name, "Bench.java")
+		}
+	default:
+		return nil
+	}
+	copyTest := func(srcRoot, dstRoot string) error {
+		return filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() || !isTest(d.Name()) {
+				return nil
+			}
+			rel, err := filepath.Rel(srcRoot, path)
+			if err != nil {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			dst := filepath.Join(dstRoot, rel)
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(dst, data, 0o644)
+		})
+	}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && isTest(d.Name()) {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if fixtureDir == "" {
+		return nil
+	}
+	return copyTest(fixtureDir, dir)
+}

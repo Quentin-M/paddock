@@ -2,6 +2,7 @@ package cost
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"math"
 	"os"
@@ -281,5 +282,23 @@ func TestEvalPriorComputesBoundedBetaPseudoCounts(t *testing.T) {
 	must(t, pf.WriteText(&buf))
 	if !strings.Contains(buf.String(), "standard") || !strings.Contains(buf.String(), "8.00") {
 		t.Fatalf("prior text = %s", buf.String())
+	}
+}
+
+func TestEvalReportMeanScoreIncludesFloorTrials(t *testing.T) {
+	f := newFixture(t)
+	ts := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
+	m := "agentgateway/gemini-4-neon"
+	writeEvalResult(t, f.state, evalTrialFixture("run-floor", "timing-wheel", "aaaaaaaaaaaa", "capability", "standard", "go", m, 1, ts+1, 10000, "done", true, 1.0, 0.1, 90.0))
+	writeEvalResult(t, f.state, evalTrialFixture("run-floor", "timing-wheel", "aaaaaaaaaaaa", "capability", "standard", "go", m, 2, ts+2, 10000, "timeout", false, -4, 0.1, 0.0))
+	writeEvalResult(t, f.state, evalTrialFixture("run-floor", "timing-wheel", "aaaaaaaaaaaa", "capability", "standard", "go", m, 3, ts+3, 10000, "capped", false, -4, 0.1, 0.0))
+	f.ingest()
+	rep, err := f.ledger().EvalReport(context.Background(), EvalFilter{})
+	must(t, err)
+	if len(rep.Models) != 1 || rep.Models[0].MeanScore == nil {
+		t.Fatalf("report = %+v", rep)
+	}
+	if got := *rep.Models[0].MeanScore; math.Abs(got-(-7.0/3.0)) > 1e-9 {
+		t.Fatalf("mean score = %v, want %v (floor trials included)", got, -7.0/3.0)
 	}
 }

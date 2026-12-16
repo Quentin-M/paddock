@@ -69,23 +69,20 @@ func ComputeOutcome(status string, graders []Grader, results []GraderResult) (pa
 	return ComputeTaskOutcome("", status, graders, results)
 }
 
-// ComputeTaskOutcome applies the task scoring mode: default weighted grader score, gate
-// (1 if every required grader passes, else 0), or speed (error -4, otherwise the ratio
-// grader's log2-vs-reference score).
+// ComputeTaskOutcome applies the task scoring mode: default weighted grader score, or a ratio
+// score for speed and quality tasks (error -4, otherwise the ratio grader's log2-vs-reference
+// score when every required correctness grader passes). Pass reports correctness validity.
 func ComputeTaskOutcome(scoring, status string, graders []Grader, results []GraderResult) (pass bool, score float64) {
-	if scoring == "speed" || scoring == "gate" {
+	if scoring == "speed" || scoring == "quality" {
 		if status != StatusDone {
-			if scoring == "speed" {
-				return false, -4
-			}
-			return false, 0
+			return false, -4
 		}
 		byName := make(map[string]GraderResult, len(results))
 		for _, r := range results {
 			byName[r.Name] = r
 		}
 		gate := true
-		var ratio *GraderResult
+		var perf *GraderResult
 		for _, g := range graders {
 			if !g.Required {
 				continue
@@ -94,24 +91,18 @@ func ComputeTaskOutcome(scoring, status string, graders []Grader, results []Grad
 			if !ok || r.Unknown || !r.Pass {
 				gate = false
 			}
-			if g.Kind == "ratio" {
+			if g.Kind == "ratio" || g.Kind == "bench" {
 				cp := r
-				ratio = &cp
+				perf = &cp
 			}
 		}
-		if scoring == "gate" {
-			if gate {
-				return true, 1
-			}
-			return false, 0
-		}
-		if !gate || ratio == nil {
+		if !gate || perf == nil {
 			return false, -4
 		}
-		return true, math.Max(-4, ratio.Score)
+		return true, math.Max(-4, perf.Score)
 	}
 	if status != StatusDone {
-		return false, 0
+		return false, -4
 	}
 	byName := make(map[string]GraderResult, len(results))
 	for _, r := range results {

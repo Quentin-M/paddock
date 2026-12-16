@@ -24,22 +24,31 @@ import (
 
 // Task is one evaluation task loaded from evals/<name>/task.yaml.
 type Task struct {
-	Name    string            `yaml:"name"`
-	Suite   string            `yaml:"suite"`
-	Tier    string            `yaml:"tier"`
-	Lang    string            `yaml:"lang"`
-	Timeout time.Duration     `yaml:"timeout"`
-	MaxUSD  float64           `yaml:"max_usd"`
-	Env     map[string]string `yaml:"env"`
-	Prompt  string            `yaml:"prompt"`
-	Scoring string            `yaml:"scoring"`
-	Graders []Grader          `yaml:"graders"`
+	Name               string            `yaml:"name"`
+	Suite              string            `yaml:"suite"`
+	Tier               string            `yaml:"tier"`
+	Lang               string            `yaml:"lang"`
+	Timeout            time.Duration     `yaml:"timeout"`
+	MaxUSD             float64           `yaml:"max_usd"`
+	Env                map[string]string `yaml:"env"`
+	GraderCache        *GraderCache      `yaml:"grader_cache"`
+	ReferenceFromCache string            `yaml:"reference_from_cache"`
+	Prompt             string            `yaml:"prompt"`
+	Scoring            string            `yaml:"scoring"`
+	Graders            []Grader          `yaml:"graders"`
 
 	Dir          string `yaml:"-"`
 	FixtureDir   string `yaml:"-"`
 	ReferenceDir string `yaml:"-"`
 	GradersDir   string `yaml:"-"`
 	Version      string `yaml:"-"`
+}
+
+// GraderCache is a host directory copied into the grader cache only after the trial ends.
+type GraderCache struct {
+	Env     string   `yaml:"env"`
+	Default string   `yaml:"default"`
+	Include []string `yaml:"include"`
 }
 
 // Grader is one outcome check declared in task.yaml.
@@ -118,8 +127,8 @@ func LoadTask(dir string) (*Task, error) {
 	if t.Tier != "routine" && t.Tier != "standard" && t.Tier != "demanding" {
 		return nil, fmt.Errorf("eval task %s: tier %q must be routine, standard or demanding", t.Name, t.Tier)
 	}
-	if t.Lang != "go" && t.Lang != "zig" && t.Lang != "java" {
-		return nil, fmt.Errorf("eval task %s: lang %q must be go, zig or java", t.Name, t.Lang)
+	if t.Lang != "go" && t.Lang != "zig" && t.Lang != "java" && t.Lang != "bin" {
+		return nil, fmt.Errorf("eval task %s: lang %q must be go, zig, java or bin", t.Name, t.Lang)
 	}
 	if t.Timeout <= 0 {
 		return nil, fmt.Errorf("eval task %s: timeout must be positive", t.Name)
@@ -134,10 +143,11 @@ func LoadTask(dir string) (*Task, error) {
 		return nil, fmt.Errorf("eval task %s: at least one grader is required", t.Name)
 	}
 
-	if t.Scoring != "" && t.Scoring != "speed" && t.Scoring != "gate" {
-		return nil, fmt.Errorf("eval task %s: scoring %q: want speed or gate", t.Name, t.Scoring)
+	if t.Scoring != "" && t.Scoring != "speed" && t.Scoring != "quality" {
+		return nil, fmt.Errorf("eval task %s: scoring %q: want speed or quality", t.Name, t.Scoring)
 	}
 	ratioGraders := 0
+	benchGraders := 0
 	seen := map[string]bool{}
 	for i := range t.Graders {
 		g := &t.Graders[i]
@@ -160,6 +170,7 @@ func LoadTask(dir string) (*Task, error) {
 				return nil, fmt.Errorf("eval task %s: grader %q: cmd forbids budgets, metrics and rubric", t.Name, g.Name)
 			}
 		case "bench":
+			benchGraders++
 			if strings.TrimSpace(g.Run) == "" {
 				return nil, fmt.Errorf("eval task %s: grader %q: bench requires run", t.Name, g.Name)
 			}
@@ -225,11 +236,29 @@ func LoadTask(dir string) (*Task, error) {
 			return nil, fmt.Errorf("eval task %s: grader %q: unknown kind %q", t.Name, g.Name, g.Kind)
 		}
 	}
-	if t.Scoring == "speed" && ratioGraders != 1 {
-		return nil, fmt.Errorf("eval task %s: scoring speed requires exactly one ratio grader", t.Name)
+	if (t.Scoring == "speed" || t.Scoring == "quality") && ratioGraders+benchGraders != 1 {
+		return nil, fmt.Errorf("eval task %s: scoring %s requires exactly one ratio or bench grader", t.Name, t.Scoring)
 	}
-	if t.Scoring != "speed" && ratioGraders > 0 {
-		return nil, fmt.Errorf("eval task %s: ratio grader requires scoring: speed", t.Name)
+	if t.Scoring != "speed" && t.Scoring != "quality" && ratioGraders > 0 {
+		return nil, fmt.Errorf("eval task %s: ratio grader requires scoring: speed or quality", t.Name)
+	}
+	if t.GraderCache != nil {
+		if strings.TrimSpace(t.GraderCache.Env) == "" {
+			return nil, fmt.Errorf("eval task %s: grader_cache.env is required", t.Name)
+		}
+		for _, inc := range t.GraderCache.Include {
+			if err := checkRelPath(inc); err != nil {
+				return nil, fmt.Errorf("eval task %s: grader_cache.include %q: %w", t.Name, inc, err)
+			}
+		}
+	}
+	if t.ReferenceFromCache != "" {
+		if t.GraderCache == nil {
+			return nil, fmt.Errorf("eval task %s: reference_from_cache requires grader_cache", t.Name)
+		}
+		if err := checkRelPath(t.ReferenceFromCache); err != nil {
+			return nil, fmt.Errorf("eval task %s: reference_from_cache %q: %w", t.Name, t.ReferenceFromCache, err)
+		}
 	}
 
 	t.Dir = abs
@@ -262,6 +291,20 @@ func LoadTask(dir string) (*Task, error) {
 	}
 	t.Version = ver
 	return &t, nil
+}
+
+func checkRelPath(p string) error {
+	if p == "" {
+		return errors.New("empty path")
+	}
+	if strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
+		return errors.New("must be a slash-free relative path")
+	}
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(p)))
+	if clean != p || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return errors.New("must be a clean relative path without ..")
+	}
+	return nil
 }
 
 // TaskVersion returns the 12-hex-character sha256 prefix over task.yaml, fixture/, reference/

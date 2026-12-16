@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/Quentin-M/paddock/route"
+	"github.com/Quentin-M/paddock/sys"
 )
 
 func TestGradeCmdAndDetailTail(t *testing.T) {
@@ -158,5 +160,64 @@ func TestGradeJudge(t *testing.T) {
 	})
 	if !pass || score != 1 {
 		t.Fatalf("ComputeOutcome with unknown judge: pass=%v score=%v, want true, 1", pass, score)
+	}
+}
+
+func TestGradeGraderCacheJailInjection(t *testing.T) {
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, "secret.txt"), "secret-value")
+	writeFile(t, filepath.Join(src, "reference", "answer.txt"), "do-not-copy")
+	worktree := t.TempDir()
+	task := &Task{
+		Name: "cache", Lang: "go",
+		GraderCache: &GraderCache{Env: "PADDOCK_TEST_CACHE", Include: []string{"secret.txt"}},
+		Graders: []Grader{{
+			Name: "cache", Kind: "cmd", Required: true,
+			Run: `test "$PADDOCK_TEST_CACHE" != "` + src + `" && test "$(cat "$PADDOCK_TEST_CACHE/secret.txt")" = secret-value && test ! -e "$PADDOCK_TEST_CACHE/reference/answer.txt" && printf '%s' "$PADDOCK_TEST_CACHE" > cache-path.txt`,
+		}},
+	}
+	var pass []string
+	var writable []string
+	jail := func(argv, writes, envPass []string) []string {
+		writable = append([]string(nil), writes...)
+		pass = append([]string(nil), envPass...)
+		return argv
+	}
+	base := sys.OSEnv()
+	base.Set("PADDOCK_TEST_CACHE", src)
+	res := Grade(context.Background(), task, worktree, base, jail, DiffStats{}, DiffStats{}, JudgeConfig{}, true)
+	if len(res) != 1 || !res[0].Pass {
+		t.Fatalf("grade result = %+v", res)
+	}
+	if !slices.Contains(pass, "PADDOCK_TEST_CACHE") {
+		t.Fatalf("jail pass = %v, want PADDOCK_TEST_CACHE", pass)
+	}
+	if len(writable) < 2 || writable[1] != worktree+"-cache" {
+		t.Fatalf("jail writable = %v, want worktree cache", writable)
+	}
+	got, err := os.ReadFile(filepath.Join(worktree, "cache-path.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "-cache") {
+		t.Fatalf("graded shell saw cache %q, want injected copy", got)
+	}
+}
+
+func TestGradeGraderCacheMissingFails(t *testing.T) {
+	worktree := t.TempDir()
+	task := &Task{
+		Name: "cache-missing", Lang: "go",
+		GraderCache: &GraderCache{Env: "PADDOCK_TEST_MISSING_CACHE"},
+		Graders:     []Grader{{Name: "cmd", Kind: "cmd", Required: true, Run: "touch ran"}},
+	}
+	base := sys.OSEnv()
+	base.Set("PADDOCK_TEST_MISSING_CACHE", filepath.Join(t.TempDir(), "absent"))
+	res := Grade(context.Background(), task, worktree, base, nil, DiffStats{}, DiffStats{}, JudgeConfig{}, true)
+	if len(res) != 1 || res[0].Pass || !strings.Contains(res[0].Detail, "grader cache") {
+		t.Fatalf("grade result = %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "ran")); !os.IsNotExist(err) {
+		t.Fatalf("grader command ran despite missing cache: %v", err)
 	}
 }

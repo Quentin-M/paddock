@@ -1,6 +1,7 @@
 name: timing-wheel
 suite: capability
 tier: standard
+scoring: quality
 lang: go
 timeout: 20m
 max_usd: 3

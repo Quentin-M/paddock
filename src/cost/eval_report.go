@@ -124,7 +124,8 @@ func (l *Ledger) EvalReport(ctx context.Context, f EvalFilter) (EvalReport, erro
 	}
 
 	type tc struct {
-		n, c int
+		n, c     int
+		scoreSum float64
 	}
 	type modelAcc struct {
 		row       EvalModelRow
@@ -246,10 +247,10 @@ func (l *Ledger) EvalReport(ctx context.Context, f EvalFilter) (EvalReport, erro
 		rep.Models = append(rep.Models, r)
 	}
 	slices.SortFunc(rep.Models, func(a, b EvalModelRow) int {
-		if c := cmpOptFloatDesc(a.PassAt1, b.PassAt1); c != 0 {
+		if c := cmpOptFloatDesc(a.MeanScore, b.MeanScore); c != 0 {
 			return c
 		}
-		if c := cmpOptFloatDesc(a.MeanScore, b.MeanScore); c != 0 {
+		if c := cmpOptFloatDesc(a.PassAt1, b.PassAt1); c != 0 {
 			return c
 		}
 		if a.CostUSD != b.CostUSD {
@@ -407,7 +408,7 @@ func (r EvalReport) WriteJSON(w io.Writer) error {
 // WriteText prints the per-model and per-task tables as aligned text.
 func (r EvalReport) WriteText(w io.Writer) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "MODEL\tTRIALS\tPASS@1\t90% INTERVAL\tK\tPASS@K\tPASS^K\tSCORE\t$\t$/PASS\tP50-DUR\tDECODE-TPS\tSTATUS")
+	fmt.Fprintln(tw, "MODEL\tTRIALS\tPASS@1\t90% INTERVAL\tK\tPASS@K\tPASS^K\tLEGACY-SCORE\t$\t$/PASS\tP50-DUR\tDECODE-TPS\tSTATUS")
 	for _, m := range r.Models {
 		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%d\t%s\t%s\t%s\t%.2f\t%s\t%s\t%s\t%s\n",
 			m.Model, m.Trials, percent(m.PassAt1), interval(m.WilsonLow, m.WilsonHigh),

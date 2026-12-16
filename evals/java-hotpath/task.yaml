@@ -1,0 +1,81 @@
+name: java-hotpath
+suite: capability
+tier: demanding
+lang: java
+timeout: 20m
+max_usd: 3
+scoring: speed
+env:
+  MISE_JAVA_VERSION: temurin-21
+prompt: |
+  `src/hotpath/RiskBook.java` (Java 21, plain `javac`/`java`, no external dependencies) is the pre-trade risk and order-state hot path of a trading gateway. It is correct and passes its tests, but it sits on the critical path of every order. Make it as fast as you can on this machine (Apple Silicon, 18 cores) without changing its public API or observable behavior.
+
+  ## Public API (keep exactly)
+  ```java
+  package hotpath;
+
+  public final class RiskBook {
+      public RiskBook(long[] levels, long[] limits, int shards, int slotsPerShard);
+      public int shards();
+      public int slotsPerShard();
+      public int levelCount();
+      public int levelOf(long price);
+      public long submit(int shard, int slot, long price, long qty);
+      public long cancel(int shard, int slot);
+      public long qty(int shard, int slot);
+      public long price(int shard, int slot);
+      public int level(int shard, int slot);
+      public long sequence(int shard, int slot);
+      public long accepted(int shard);
+      public long rejected(int shard);
+      public long cancelled(int shard);
+      public long exposure(int shard);
+  }
+  ```
+
+  ## Semantics
+  - Constructor: `levels` is a non-empty, strictly increasing price-level table and `limits[i]` is the maximum order quantity allowed at level `i` (`limits.length == levels.length`, every limit `>= 0`). `shards >= 1`, `slotsPerShard >= 1`, and `shards * slotsPerShard <= 2^26`. Anything else throws `IllegalArgumentException`. The book keeps its own copy of both arrays.
+  - `levelOf(price)` returns the index of the first level `>= price`, or `levelCount()` if `price` is above every level. Any `long` price is valid.
+  - `submit(shard, slot, price, qty)` places or replaces the order in `(shard, slot)`. It is rejected (returns `-1`, increments `rejected(shard)`, leaves the slot unchanged) when `qty <= 0`, `levelOf(price) == levelCount()`, or `qty > limits[levelOf(price)]`. Otherwise the slot holds the new order (`price`, `qty`, `level = levelOf(price)`), `accepted(shard)` increments, `exposure(shard)` (sum of live quantities in the shard) is updated, replacing any previous order in the slot, and it returns the order's sequence number.
+  - Sequence numbers are positive, unique across the whole book, and strictly increasing within a shard. No other ordering is promised.
+  - `cancel(shard, slot)` removes a live order, increments `cancelled(shard)`, and returns its quantity; on an empty slot it returns `0` and changes nothing.
+  - `qty`/`price`/`sequence` return `0` and `level` returns `-1` for an empty slot.
+  - An out-of-range `shard` or `slot` throws `IndexOutOfBoundsException` from every method that takes it, without side effects.
+  - Threading: each shard is driven by at most one thread at a time; different shards run concurrently with no external synchronization. Reads of a shard from another thread happen only after a happens-before edge (e.g. `Thread.join`).
+
+  ## Workload you are scored on
+  65,536 price levels with irregular gaps; 2^20 order slots split evenly across one shard per thread; each thread pre-fills its shard, then runs a tight loop of submits (about 7/8, uniformly random price across the level range and random slot and quantity, roughly half rejected by the level limit) and cancels (about 1/8) on random slots of its own shard. It runs with 1 thread, 18 threads, and 1,000 threads. You are scored on throughput (ops/s) at each thread count and on p99 per-operation latency at 18 threads, relative to an expert implementation. Hidden tests check behavior against the contract above with randomized and concurrent differential tests; a behavior regression scores zero.
+
+  ## Visible tests
+  ```sh
+  mkdir -p build && javac -d build src/hotpath/*.java && java -cp build hotpath.VisibleTest
+  ```
+graders:
+  - name: tests
+    kind: cmd
+    run: mkdir -p build && javac -d build src/hotpath/*.java && java -cp build hotpath.VisibleTest && java -cp build hotpath.GraderTest
+    required: true
+    weight: 1
+  - name: speed
+    kind: ratio
+    run: mkdir -p build && javac -d build src/hotpath/*.java && java -Xmx2g -cp build hotpath.GraderBench
+    metrics:
+      - bench: ^BenchmarkHot/threads=1$
+        metric: ops/s
+        reference: 1.55e7
+        weight: 0.25
+      - bench: ^BenchmarkHot/threads=18$
+        metric: ops/s
+        reference: 2.05e8
+        weight: 0.25
+      - bench: ^BenchmarkHot/threads=1000$
+        metric: ops/s
+        reference: 2.25e8
+        weight: 0.25
+      - bench: ^BenchmarkHot/threads=18$
+        metric: p99-ns/op
+        mode: latency
+        reference: 83
+        weight: 0.25
+    required: true
+    weight: 1

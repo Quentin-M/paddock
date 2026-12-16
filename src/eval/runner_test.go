@@ -62,7 +62,13 @@ done
 printf '%s' "$cwd" > "`+cwdFile+`"
 cp "$cfg" "`+overlayCopy+`"
 cp -R "`+task.ReferenceDir+`/." "$cwd/"
-echo "// tampered" > "$cwd/add_grader_test.go"
+cat > "$cwd/add_grader_test.go" <<'CODEX'
+package sample
+
+import "testing"
+
+func TestAddGrader(t *testing.T) { t.Fatal("candidate test should not be graded") }
+CODEX
 cat > "$session_dir/2026-12-14T10-00-00-000Z_01test.jsonl" <<'EOF'
 {"type":"session","id":"01test","timestamp":"2026-12-14T10:00:00.000Z"}
 {"type":"message","id":"m1","timestamp":"2026-12-14T10:00:01.000Z","message":{"role":"assistant","provider":"agentgateway","model":"gemini-4-neon","duration":9000,"ttft":1000,"usage":{"input":1000,"output":800,"cacheRead":2000,"cacheWrite":0,"cost":{"input":0.003,"output":0.012,"cacheRead":0.0003,"cacheWrite":0,"total":0.15}}}}
@@ -258,7 +264,7 @@ wait
 		t.Fatalf("got %d results", len(results))
 	}
 	got := results[0]
-	if got.Status != StatusCapped || got.Pass || got.Score != 0 || math.Abs(got.USD-1.25) > 1e-9 {
+	if got.Status != StatusCapped || got.Pass || got.Score != -4 || math.Abs(got.USD-1.25) > 1e-9 {
 		t.Fatalf("unexpected capped result: %+v", got)
 	}
 
@@ -304,7 +310,7 @@ func TestRunnerTimeout(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 5*time.Second {
 		t.Fatalf("timeout trial took %s", elapsed)
 	}
-	if len(results) != 1 || results[0].Status != StatusTimeout || results[0].Pass || results[0].Score != 0 {
+	if len(results) != 1 || results[0].Status != StatusTimeout || results[0].Pass || results[0].Score != -4 {
 		t.Fatalf("unexpected timeout result: %+v", results)
 	}
 }
@@ -354,5 +360,86 @@ EOF
 	}
 	if len(results) != 1 {
 		t.Fatalf("scheduled %d trials, want 1 (total --max-usd should stop trials 2 and 3)", len(results))
+	}
+}
+
+func TestRunnerTrialDoesNotReceiveGraderCache(t *testing.T) {
+	bank := t.TempDir()
+	task, err := LoadTask(makeSampleTask(t, bank, "tiny-add"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Graders = []Grader{{Name: "ok", Kind: "cmd", Run: "test -f add.go", Required: true}}
+	private := t.TempDir()
+	writeFile(t, filepath.Join(private, "secret.txt"), "answer")
+	task.GraderCache = &GraderCache{Env: "PADDOCK_TRIAL_CACHE_TEST", Default: private}
+
+	fakeOmp := filepath.Join(t.TempDir(), "fake-omp")
+	writeScript(t, fakeOmp, `#!/bin/sh
+set -eu
+[ -z "${PADDOCK_TRIAL_CACHE_TEST:-}" ] || exit 17
+cwd=""
+session_dir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --cwd) cwd="$2"; shift 2 ;;
+    --session-dir) session_dir="$2"; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+cp -R "`+task.ReferenceDir+`/." "$cwd/"
+mkdir -p "$session_dir"
+printf '%s\n' '{"type":"session","id":"01test","timestamp":"2026-12-14T10:00:00.000Z"}' > "$session_dir/2026-12-14T10-00-00-000Z_01test.jsonl"
+`)
+	type jailCall struct {
+		writable []string
+		pass     []string
+	}
+	var calls []jailCall
+	jail := func(argv, writes, pass []string) []string {
+		calls = append(calls, jailCall{append([]string(nil), writes...), append([]string(nil), pass...)})
+		return argv
+	}
+	env := sys.OSEnv()
+	env.Set("PADDOCK_TRIAL_CACHE_TEST", "")
+	var out bytes.Buffer
+	results, err := Run(context.Background(), RunConfig{
+		StateDir:     t.TempDir(),
+		RunID:        "20261214T100000Z-cache",
+		Tasks:        []*Task{task},
+		Models:       []string{"agentgateway/gemini-4-neon"},
+		Trials:       1,
+		Parallel:     1,
+		OmpBin:       fakeOmp,
+		Env:          env,
+		Jail:         jail,
+		PollInterval: 20 * time.Millisecond,
+		Out:          &out,
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if len(results) != 1 || results[0].Status != StatusDone || !results[0].Pass {
+		t.Fatalf("trial result = %+v", results)
+	}
+	if len(calls) < 2 {
+		t.Fatalf("jail calls = %d, want trial and grader", len(calls))
+	}
+	trial := calls[0]
+	if slices.Contains(trial.pass, "PADDOCK_TRIAL_CACHE_TEST") {
+		t.Fatalf("trial pass includes grader cache env: %v", trial.pass)
+	}
+	if slices.Contains(trial.writable, private) || slices.Contains(trial.writable, private+"-cache") {
+		t.Fatalf("trial writable includes grader cache: %v", trial.writable)
+	}
+	seen := false
+	for _, c := range calls[1:] {
+		if slices.Contains(c.pass, "PADDOCK_TRIAL_CACHE_TEST") {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatal("grader did not receive the injected cache env")
 	}
 }
