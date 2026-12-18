@@ -275,6 +275,25 @@ func TestWorktreeAttackRegressionsFailClosed(t *testing.T) {
 		}
 	})
 
+	t.Run("planted .devenv without input-paths.txt fails closed", func(t *testing.T) {
+		f := newWorktreeFixture(t, true)
+		must(t, os.MkdirAll(filepath.Join(f.wt, ".devenv", "bootstrap"), 0o755))
+		must(t, os.WriteFile(filepath.Join(f.wt, ".devenv", "bootstrap", "default.nix"), []byte("{ }: { }\n"), 0o644))
+
+		if _, err := f.sb.Prepare(Project{Dir: f.wt, Start: f.wt}); err == nil {
+			t.Fatal("Prepare accepted worktree with planted .devenv/bootstrap/default.nix")
+		}
+	})
+
+	t.Run("symlinked .devenv dir fails closed", func(t *testing.T) {
+		f := newWorktreeFixture(t, true)
+		must(t, os.Symlink(filepath.Join(f.main, ".devenv"), filepath.Join(f.wt, ".devenv")))
+
+		if _, err := f.sb.Prepare(Project{Dir: f.wt, Start: f.wt}); err == nil {
+			t.Fatal("Prepare accepted worktree with symlinked .devenv")
+		}
+	})
+
 	t.Run("child input-paths.txt with extra input", func(t *testing.T) {
 		f := newWorktreeFixture(t, true)
 		must(t, os.MkdirAll(filepath.Join(f.wt, ".devenv", "bootstrap"), 0o755))
