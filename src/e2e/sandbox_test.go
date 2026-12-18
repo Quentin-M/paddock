@@ -42,12 +42,20 @@ func TestSandboxOnThisMachine(t *testing.T) {
     enable = true;
     network.allow = [ "example.com" "github.com" ];
     filesystem.deny = [ "./secret" ];
+    filesystem.read = [ "~/dotlink" ];
     isolation.ssh = true;
     claude.messaging = true;
   };
 }
 `)
 	write(t, proj+"/secret", "s3cret\n")
+	// A home-manager dotfile: a link in home, through a link in the store, to the file.
+	store := filepath.Join(tmp, "store")
+	write(t, store+"/dotfile", "dotfile-ok\n")
+	write(t, store+"/other", "other\n")
+	must(t, os.Symlink(store+"/dotfile", store+"/hop"))
+	must(t, os.Symlink(store+"/hop", home+"/dotlink"))
+	must(t, os.Symlink(store+"/other", home+"/otherlink"))
 	claude := filepath.Join(tmp, "bin", "claude")
 	write(t, claude, `#!/bin/sh
 echo "argv: $*"
@@ -174,6 +182,18 @@ echo '{"peer":"sandboxed"}' > "$HOME/.claude/sessions/2.json"
 			t.Errorf("output %q: the session's TMPDIR outlives it", out)
 		}
 	})
+	t.Run("a granted symlink resolves by its own name, an ungranted one stays closed", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("Seatbelt grants by path; bwrap mounts the target")
+		}
+		out, code := inside(`readlink ~/dotlink && /bin/realpath ~/dotlink && cat ~/dotlink`)
+		if want := store + "/hop\n" + store + "/dotfile\ndotfile-ok\n"; code != 0 || !strings.Contains(out, want) {
+			t.Errorf("exit %d, output %q; want %q", code, out, want)
+		}
+		if out, code := inside(`ls -l ~/otherlink`); code == 0 || !regexp.MustCompile(denied).MatchString(out) {
+			t.Errorf("ungranted link: exit %d, output %q; want denied", code, out)
+		}
+	})
 	t.Run("nothing outlives the session", func(t *testing.T) {
 		// Inside a PID namespace $! means nothing outside: find the process by its odd duration.
 		if out, code := inside(`sleep 30711 &`); code != 0 {
@@ -210,7 +230,7 @@ echo '{"peer":"sandboxed"}' > "$HOME/.claude/sessions/2.json"
 	})
 	t.Run("agent asks for nothing, its config stays read-only, its sessions cross stores", func(t *testing.T) {
 		out, code := paddock("--claude", "hi")
-		for _, want := range []string{"--dangerously-skip-permissions hi", "settings=protected", "state=writable", `{"bare":true}`, `{"peer":"bare"}`} {
+		for _, want := range []string{"argv: --dangerously-skip-permissions ", " hi\n", "settings=protected", "state=writable", `{"bare":true}`, `{"peer":"bare"}`} {
 			if code != 0 || !strings.Contains(out, want) {
 				t.Errorf("exit %d, output %q; want %q", code, out, want)
 			}
