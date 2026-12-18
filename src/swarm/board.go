@@ -371,7 +371,7 @@ func kindStyle(kind string) string {
 		return stGreen
 	case "system", "blocked":
 		return stRed
-	case "done", "stop":
+	case "done", "stop", KindShutdown:
 		return stCyan
 	case "fyi", "ack":
 		return stFaint
@@ -838,6 +838,8 @@ func (b *board) summary(m Message) row {
 		r.add(or(m.Status, "verdict")+" ", stBold+";"+style)
 	case "done":
 		r.add("■ done ", stBold+";"+stCyan)
+	case KindShutdown:
+		r.add("■ finished ", stBold+";"+stCyan)
 	case "system", "blocked":
 		r.add(m.Kind+" ", stBold+";"+stRed)
 	}

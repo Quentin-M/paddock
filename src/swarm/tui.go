@@ -14,7 +14,7 @@ import (
 
 // Alerting messages ring the bell when the TUI runs with bell on.
 func alerting(m Message) bool {
-	return m.Kind == "question" || m.Kind == "system" || m.Kind == "blocked" || m.Kind == "done"
+	return m.Kind == "question" || m.Kind == "system" || m.Kind == "blocked" || m.Kind == "done" || m.Kind == KindShutdown
 }
 
 // screen is the full-screen terminal both views draw on: raw input as byte chunks, resizes, and

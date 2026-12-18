@@ -155,7 +155,8 @@ room, end the swarm:
 paddock swarm done "Auth refactor landed and verified."
 ```
 
-Every worker retires and exits. Remove merged worktrees.
+Every worker retires and exits. A `send --kind done` post is only a completion report: it wakes
+its recipients like any message and retires nobody. Remove merged worktrees.
 
 ## Join a room
 
@@ -176,9 +177,10 @@ A member that has not read or posted for 3 minutes shows as `gone`. Between turn
 paddock swarm wait --timeout 120
 ```
 
-Exit `0` delivered messages, `10` is a timeout, `11` is a shutdown (`done`, or `stop` for you).
-`--wake-kinds K,K` wakes only on those kinds and holds the rest for the next wake (default
-`msg,question,verdict,done,stop`). `--kind K,K` takes only those kinds and skips the rest for good.
+Exit `0` delivered messages, `10` is a timeout, `11` is a shutdown (`paddock swarm done` for the
+room, or `stop` for you). `--wake-kinds K,K` wakes only on those kinds and holds the rest for the
+next wake (default `msg,question,verdict,done,stop,shutdown`). `--kind K,K` takes only those kinds
+and skips the rest for good.
 A turn-based session runs `paddock swarm poll` at the start and end of each turn.
 
 - One reader per id: `poll` and `wait` advance its cursor.
