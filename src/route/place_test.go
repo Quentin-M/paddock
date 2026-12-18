@@ -6,8 +6,8 @@ import (
 )
 
 var (
-	threeTiers = map[string][]string{Routine: {"gw/amazon-ergo-1.0"}, Standard: {"gw/claude-opus-5-5"}, Demanding: {"gw/gemini-4-neon"}}
-	reviewers  = []string{"gw/gemini-4-neon", "gw/gpt-6.1-sol"}
+	threeTiers = map[string][]string{Routine: {"gw/amazon-ergo-1.0"}, Standard: {"gw/gemini-4-helium"}, Demanding: {"gw/gemini-4-neon"}}
+	reviewers  = []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}
 )
 
 func TestPlaceSendsOnlyNonCodeSafeWorkToRoutine(t *testing.T) {
@@ -55,17 +55,19 @@ func TestReviewerRunsOutsideEveryAuthorsFamily(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		authors []string
-		want    string
+		want    []string
 	}{
-		{"opus worker", []string{"agentgateway/claude-opus-5-5:high"}, "gw/gemini-4-neon"},
-		{"neon main", []string{"agentgateway/gemini-4-neon"}, "gw/gpt-6.1-sol"},
-		{"opus worker and neon main", []string{"gw/claude-opus-5-5", "gw/gemini-4-neon"}, "gw/gpt-6.1-sol"},
-		{"unknown", nil, "gw/gpt-6.1-sol"},
-		{"no arm outside", []string{"gw/gemini-4-neon", "gw/gpt-6.2-sol"}, "gw/gpt-6.1-sol"},
+		{"helium worker", []string{"agentgateway/gemini-4-helium"}, []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}},
+		{"neon main", []string{"agentgateway/gemini-4-neon"}, []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}},
+		{"opus worker", []string{"agentgateway/claude-opus-5-5:high"}, []string{"gw/gpt-6.1-sol"}},
+		{"gpt worker", []string{"gw/gpt-6.1-sol"}, []string{"gw/claude-opus-5-5"}},
+		{"opus worker and neon main", []string{"gw/claude-opus-5-5", "gw/gemini-4-neon"}, []string{"gw/gpt-6.1-sol"}},
+		{"unknown", nil, []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}},
+		{"no arm outside", []string{"gw/claude-opus-5-5", "gw/gpt-6.2-sol"}, []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}},
 	} {
 		p := Place(Facts{Review: true}, 0.7, threeTiers, reviewers, tc.authors)
-		if p.Tier != ReviewerTier || !slices.Equal(p.Arms, []string{tc.want}) {
-			t.Errorf("%s: placed %+v, want %s", tc.name, p, tc.want)
+		if p.Tier != ReviewerTier || !slices.Equal(p.Arms, tc.want) {
+			t.Errorf("%s: placed %+v, want %v", tc.name, p, tc.want)
 		}
 	}
 }

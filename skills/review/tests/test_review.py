@@ -51,16 +51,24 @@ class ReviewTests(unittest.TestCase):
     def test_panel_diversity_and_exclusions(self):
         old = {k: os.environ.pop(k, None) for k in ("REVIEW_MODEL", "REVIEW_AUTHOR_MODEL")}
         try:
-            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES), ["gw/gpt-6.1-sol:high", "gw/claude-opus-5-5:high"])
+            no_route = lambda: []
+            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES, no_route), ["gw/gpt-6.1-sol:high", "gw/claude-opus-5-5:high"])
             os.environ["REVIEW_AUTHOR_MODEL"] = "claude-opus-5-5[1m]"
-            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high"])
-            self.assertEqual(rv.resolve_panel("", "", True, lambda: self.ROLES), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high", "gw/claude-opus-5-5:high"])
-            self.assertEqual(rv.resolve_panel("gw/a, gw/b:low", "", False, lambda: self.ROLES), ["gw/a:high", "gw/b:low"])
+            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES, no_route), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high"])
+            self.assertEqual(rv.resolve_panel("", "", True, lambda: self.ROLES, no_route), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high", "gw/claude-opus-5-5:high"])
+            self.assertEqual(rv.resolve_panel("gw/a, gw/b:low", "", False, lambda: self.ROLES, no_route), ["gw/a:high", "gw/b:low"])
+
+            # Configured fixed.reviewer wins over advisor/slow (no Ergo or Fable on the panel).
+            real_roles = {"default": "gw/gemini-4-neon", "review": "gw/gpt-6.1-sol", "advisor": "gw/amazon-ergo-1.0", "slow": "gw/claude-fable-5-2", "fast": "gw/gemini-4-helium"}
+            fixed = lambda: ["gw/claude-opus-5-5", "gw/gpt-6.1-sol"]
+            os.environ.pop("REVIEW_AUTHOR_MODEL", None)
+            self.assertEqual(rv.resolve_panel("", "", False, lambda: real_roles, fixed), ["gw/claude-opus-5-5:high", "gw/gpt-6.1-sol:high"])
+            os.environ["REVIEW_AUTHOR_MODEL"] = "claude-opus-5-5[1m]"
+            self.assertEqual(rv.resolve_panel("", "", False, lambda: real_roles, fixed), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high"])
         finally:
             for k, v in old.items():
                 if v is not None:
                     os.environ[k] = v
-
     def test_cli_default_scope_and_positional_pr(self):
         with tempfile.TemporaryDirectory(prefix="review-cli-") as tmp:
             root = Path(tmp)
@@ -77,7 +85,8 @@ class ReviewTests(unittest.TestCase):
 
             repo = root / "repo"
             repo.mkdir()
-            env = {k: v for k, v in os.environ.items() if k not in ("REVIEW_MODEL", "REVIEW_MODELS", "REVIEW_EXCLUDE", "REVIEW_AUTHOR_MODEL")}
+            env = {k: v for k, v in os.environ.items() if k not in ("REVIEW_MODEL", "REVIEW_MODELS", "REVIEW_EXCLUDE", "REVIEW_AUTHOR_MODEL", "XDG_DATA_HOME")}
+            env["HOME"] = str(root)
             env["PATH"] = f"{fake}:{env['PATH']}"
             for cmd in (["git", "init", "-q", "-b", "main"], ["git", "config", "user.name", "t"], ["git", "config", "user.email", "t@e"], ["git", "config", "commit.gpgsign", "false"]):
                 subprocess.run(cmd, cwd=repo, check=True)

@@ -46,12 +46,12 @@ def model_family(name: str) -> str:
         (("claude", "opus", "sonnet", "fable", "anthropic"), "anthropic"),
         (("gpt", "codex", "openai"), "openai"),
         (("gemini", "google"), "google"),
+        (("amazon", "ergo", "nova"), "amazon"),
         (("deepseek",), "deepseek"),
     ):
         if any(k in s for k in keys):
             return fam
     return s
-
 
 def with_effort(m: str) -> str:
     return m if EFFORT_RE.search(m) else f"{m}:high"
@@ -82,7 +82,18 @@ def default_branch() -> str:
     return ""
 
 
-def resolve_panel(models_arg: str, exclude: str, all_families: bool, roles_loader=None) -> list[str]:
+def route_reviewers() -> list[str]:
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    base = Path(xdg) / "omp" / "agent" if xdg and (Path(xdg) / "omp").is_dir() else Path.home() / ".omp" / "agent"
+    try:
+        data = json.loads((base / "paddock" / "route.json").read_text())
+        arms = data.get("fixed", {}).get("reviewer") or []
+        return [m for m in arms if isinstance(m, str) and m.strip()]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def resolve_panel(models_arg: str, exclude: str, all_families: bool, roles_loader=None, reviewers_loader=None) -> list[str]:
     if models_arg:
         pool = [with_effort(m.strip()) for m in models_arg.split(",") if m.strip()]
     elif os.environ.get("REVIEW_MODEL"):
@@ -95,9 +106,10 @@ def resolve_panel(models_arg: str, exclude: str, all_families: bool, roles_loade
             if author:
                 excl = model_family(author)
                 print(f"excluding author family: {excl}", file=sys.stderr)
+        reviewers = reviewers_loader() if reviewers_loader is not None else route_reviewers()
+        candidates = [*reviewers, roles.get("review") or "", roles.get("default") or ""] if reviewers else [roles.get(k) or "" for k in ("review", "default", "advisor", "slow", "fast")]
         pool, seen = [], set()
-        for key in ("review", "default", "advisor", "slow", "fast"):
-            m = roles.get(key) or ""
+        for m in candidates:
             fam = model_family(m) if m else ""
             if m and fam != excl and fam not in seen:
                 seen.add(fam)
@@ -105,7 +117,6 @@ def resolve_panel(models_arg: str, exclude: str, all_families: bool, roles_loade
     if not pool:
         die("no reviewer models resolved (check modelRoles / --models / --exclude)")
     return pool
-
 
 def extract_json(text: str) -> dict | None:
     for cand in (text, *(m.group(1) for pat in (r"```(?:json)?\s*(\{.*\})\s*```", r"(\{.*\})") if (m := re.search(pat, text, re.S)))):

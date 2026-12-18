@@ -24,6 +24,7 @@ var prices = []struct {
 	{"gpt-6.1-terra", price{input: 1, output: 5, cacheRead: 0.1}},
 	{"gpt-6-luna", price{input: 0.1, output: 0.5, cacheRead: 0.01}},
 	{"gemini-4-neon", price{input: 3, output: 15, cacheRead: 0.15}},
+	{"gemini-4-helium", price{input: 1.5, output: 7.5, cacheRead: 0.075}},
 	{"gemini-4-hydrogen", price{input: 1.5, output: 7.5, cacheRead: 0.075}},
 	{"gemini-4-carbon", price{input: 4, output: 20, cacheRead: 0.2}},
 }
