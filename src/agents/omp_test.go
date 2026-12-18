@@ -207,6 +207,29 @@ func TestRealCatalogReviewIsTheOnlySolRole(t *testing.T) {
 	}
 }
 
+func TestRealWatchdogNamesAdvisorModelsByRole(t *testing.T) {
+	ctx := fixture(t, nil)
+	m, err := config.Load("../../config/models.yaml", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.Models = m
+	if err := (omp{}).Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	roles := readYAML(t, filepath.Join((omp{}).Home(ctx), "config.yml"))["modelRoles"].(map[string]any)
+	for _, a := range readYAML(t, "../../config/watchdog.yml")["advisors"].([]any) {
+		model, _ := a.(map[string]any)["model"].(string)
+		if model == "" {
+			continue
+		}
+		role, _, _ := strings.Cut(strings.TrimPrefix(model, "@"), ":")
+		if !strings.HasPrefix(model, "@") || roles[role] == nil {
+			t.Errorf("advisor %v: model %q must be @role naming a modelRoles entry; model ids live in models.yaml", a, model)
+		}
+	}
+}
+
 func TestOmpSyncKeepsUserSettings(t *testing.T) {
 	ctx := fixture(t, gateway())
 	cfgPath := filepath.Join((omp{}).Home(ctx), "config.yml")
