@@ -62,11 +62,11 @@ func TestRoutePickPlacesFactsAndNamesTheTier(t *testing.T) {
 		return nil, nil
 	}
 	in := `{"intervention":"route/1","facts":{"review":true,"confidence":1},"floor":0.7,` +
-		`"tiers":{"routine":["gw/amazon-ergo-1.0"]},"reviewers":["gw/gemini-4-neon","gw/gpt-6.1-sol"],` +
+		`"tiers":{"routine":["gw/amazon-ergo-1.0"]},"reviewers":["gw/claude-opus-5-5","gw/gpt-6.1-sol"],` +
 		`"authors":["gw/claude-opus-5-5"],"seed":"s"}`
 	code, out, err := pickWith(t, in, stats)
-	want := `{"model":"gw/gemini-4-neon","tier":"fixed:reviewer","basis":"review of gw/claude-opus-5-5: gw/gemini-4-neon","policy":"single",` +
-		`"stats":{"gw/gemini-4-neon":{"n":0,"verified":0,"passed":0}}}` + "\n"
+	want := `{"model":"gw/gpt-6.1-sol","tier":"fixed:reviewer","basis":"review of gw/claude-opus-5-5: gw/gpt-6.1-sol","policy":"single",` +
+		`"stats":{"gw/gpt-6.1-sol":{"n":0,"verified":0,"passed":0}}}` + "\n"
 	if code != 0 || err != nil || out != want {
 		t.Fatalf("code %d err %v out %q, want %q", code, err, out, want)
 	}
