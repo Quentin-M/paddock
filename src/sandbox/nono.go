@@ -62,6 +62,9 @@ func profile(l layout, p *Policy, g Grants) (profile []byte, links [][2]string, 
 	if len(a.listed) > 0 {
 		rules = append(rules, "(allow file-read-data "+lit("literal", a.listed...)+")")
 	}
+	if len(a.symlinks) > 0 {
+		rules = append(rules, "(allow file-read-metadata file-read-data "+lit("literal", a.symlinks...)+")")
+	}
 	// An agent checks a peer's socket with lstat before it replies, by the name the peer
 	// published: /tmp/cc-socks/1.sock goes through the /tmp symlink, which nono never grants.
 	var names, dirs []string

@@ -105,6 +105,16 @@ func parsePolicy(b []byte) (*Policy, error) {
 // expand resolves a policy path: `~` is home, `./` the project. An existing path is named the way
 // the kernel names it.
 func expand(p, home, project string) (string, error) {
+	p, err := spell(p, home, project)
+	if err != nil {
+		return "", err
+	}
+	p = canonical(p)
+	return p, unquotable(p)
+}
+
+// spell is p as a clean absolute path, by the names the policy wrote: symlinks kept.
+func spell(p, home, project string) (string, error) {
 	switch {
 	case p == "~":
 		p = home
@@ -116,8 +126,27 @@ func expand(p, home, project string) (string, error) {
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 		return "", fmt.Errorf("policy: %q is not a clean absolute path", p)
 	}
-	p = canonical(p)
-	return p, unquotable(p)
+	return p, nil
+}
+
+// linkNames are the symlinks a path ends in, itself first, then what each points at, each by its
+// directory's kernel name. A grant opens the final target only; lstat and realpath on the name
+// the policy wrote also read the links, as zsh's ${f:A} does on a home-manager dotfile.
+func linkNames(path string) []string {
+	var names []string
+	for range 32 { // MAXSYMLINKS
+		target, err := os.Readlink(path)
+		if err != nil {
+			break
+		}
+		path = filepath.Join(canonical(filepath.Dir(path)), filepath.Base(path))
+		names = append(names, path)
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
+	}
+	return names
 }
 
 // Covers reports whether the policy or the grants let a session read path: the project, or a
@@ -287,6 +316,7 @@ type access struct {
 	protectDirs, protectFiles                  []string // what the agents load at startup
 	guardFiles, guardDirs                      []string // the project's own: what an approval covers, git's hooks
 	links                                      [][2]string
+	symlinks                                   []string // granted paths' own symlinks, read-only
 	whole                                      map[string]bool                // hosts opened whole
 	paths                                      map[string][]map[string]string // hosts opened by method and path
 	hosts                                      []string                       // both, sorted
@@ -305,17 +335,20 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 		secrets: map[string]string{}}
 	grant := func(paths []string, dirs, files *[]string, policyPaths bool) error {
 		for _, raw := range paths {
-			path := canonical(raw)
+			name := raw
 			if policyPaths {
 				var err error
-				if path, err = expand(raw, l.home, l.project); err != nil {
+				if name, err = spell(raw, l.home, l.project); err != nil {
 					return err
 				}
-			} else if err := unquotable(path); err != nil {
+			}
+			path := canonical(name)
+			if err := unquotable(path); err != nil {
 				return err
 			}
 			switch st, err := os.Stat(path); {
 			case err != nil: // not on this machine; the approval said so
+				continue
 			case st.IsDir():
 				*dirs = append(*dirs, path)
 				for root, sub := range map[string]string{"/.local/share": "data", "/.cache": "cache", "/.local/state": "state"} {
@@ -325,6 +358,11 @@ func resolve(l layout, p *Policy, g Grants) (*access, error) {
 				}
 			default:
 				*files = append(*files, path)
+			}
+			for _, link := range linkNames(name) {
+				if unquotable(link) == nil {
+					a.symlinks = append(a.symlinks, link)
+				}
 			}
 		}
 		return nil
