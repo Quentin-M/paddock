@@ -148,6 +148,14 @@
                         "mod": "my-github"
                       }
                     }
+                    ,
+                    {
+                      "id": "swarm",
+                      "type": "block",
+                      "content": {
+                        "mod": "my-swarm"
+                      }
+                    }
                   ],
                   "active": "files"
                 }
@@ -156,7 +164,7 @@
                 "px": 368
               },
               "min": 280,
-              "max": 900,
+              "max": 1200,
               "hidden": true
             }
           ],
