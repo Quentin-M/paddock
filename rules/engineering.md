@@ -16,7 +16,7 @@ When rules conflict, the higher one wins:
 | Pure core, I/O at the edges | logic takes values, returns values/events; adapters own sockets, disks, clocks |
 | Strongest proof first | formal proof where it fits (TLA+ for protocols and state machines, Lean for algorithms and invariants), executable specs (Cucumber) for behavior, then prod replay, then e2e/integration/behavioral tests; unit tests only for edge cases and security fuzzing |
 | Enforce by machine | a rule a machine can check lives in a type, lint or CI rule, never in a comment, doc or AGENTS.md line; removing an anti-pattern ships the lint that blocks its return |
-| No comments | survivors only: license headers, tool/compiler/DI/codegen directives (`//go:generate`, `@inject`, lint pragmas), public API doc comments, external constraints from a dependency, platform or protocol we cannot change (with issue/RFC link); a surprise in our own code gets a rename, type or redesign (`/no-comments`) |
+| No comments | survivors only: license headers, tool/compiler/DI/codegen directives (`//go:generate`, `@inject`, lint pragmas), public API doc comments, external constraints from a dependency, platform or protocol we cannot change (with issue/RFC link); a surprise in our own code gets a rename, type or redesign |
 | Inject every nondeterminism | clock, rng, ids, network, storage behind small interfaces; timers and timeouts run on event time |
 | Lint determinism | ban wall clock, rng, random ids and hash-order iteration in anything reaching output or checkpoints; iterate sorted ids |
 | Real dependencies in tests | testcontainers for every db, queue, object store and coordinator; fake only third parties |

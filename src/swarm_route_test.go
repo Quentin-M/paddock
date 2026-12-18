@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/Quentin-M/paddock/agents"
 	"github.com/Quentin-M/paddock/config"
-	"github.com/Quentin-M/paddock/cost"
 	"github.com/Quentin-M/paddock/route"
 	"github.com/Quentin-M/paddock/swarm"
 	"github.com/Quentin-M/paddock/sys"
@@ -161,43 +159,5 @@ func TestSwarmExplicitModelSkipsTheRouter(t *testing.T) {
 	routeSwarmSeat(ctx, s, &req)
 	if req.Model != "opus" || req.Decision != "" || *calls != 0 || len(journal(t, ctx.State)) != 0 {
 		t.Fatalf("explicit model was routed: %+v", req)
-	}
-}
-
-func TestSwarmRouteUsesEvalPriorWhenEnabled(t *testing.T) {
-	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":0.95}]}`, http.StatusOK)
-	if err := cost.WriteEvalPrior(ctx.State, cost.EvalPriorFile{
-		Version:   1,
-		MaxWeight: cost.EvalPriorMaxWeight,
-		Tiers: map[string]map[string]cost.EvalPriorEntry{
-			"standard": {
-				"gw/neon":   {Alpha: 9.5, Beta: 0.5, Trials: 10, Passed: 10, PassRate: 0.95, Weight: 10},
-				"gw/sonnet": {Alpha: 0.5, Beta: 9.5, Trials: 10, Passed: 0, PassRate: 0.05, Weight: 10},
-			},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ctx.Models.Raw["routing"].(map[string]any)["eval_prior"] = true
-	hits := map[string]int{}
-	for i := range 200 {
-		req := swarm.SpawnRequest{Room: "r", Agent: fmt.Sprintf("a%d", i), Role: "worker", Track: "t"}
-		routeSwarmSeat(ctx, s, &req)
-		hits[req.Model]++
-	}
-	if hits["gw/neon"] < 160 {
-		t.Fatalf("swarm eval_prior on: gw/neon won %d of 200: %v", hits["gw/neon"], hits)
-	}
-	j := journal(t, ctx.State)
-	if a := j[len(j)-1]["action"].(map[string]any); a["policy"] != route.Thompson {
-		t.Fatalf("policy = %v, want thompson", a["policy"])
-	}
-
-	ctx.Models.Raw["routing"].(map[string]any)["eval_prior"] = false
-	req := swarm.SpawnRequest{Room: "r", Agent: "off", Role: "worker", Track: "t"}
-	routeSwarmSeat(ctx, s, &req)
-	j = journal(t, ctx.State)
-	if a := j[len(j)-1]["action"].(map[string]any); a["policy"] != route.Uniform {
-		t.Fatalf("eval_prior off policy = %v, want uniform", a["policy"])
 	}
 }

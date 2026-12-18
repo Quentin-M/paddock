@@ -21,7 +21,7 @@ func routeCmd(env sys.Env, argv []string) (int, error) {
 		return 2, errors.New(routeUsage)
 	}
 	state := stateDir(env)
-	return routePick(os.Stdin, os.Stdout, ledgerStats(state), ledgerSpeeds(state), evalPriors(state))
+	return routePick(os.Stdin, os.Stdout, ledgerStats(state), ledgerSpeeds(state))
 }
 
 // ledgerSpeeds reads the median decode speed of each model's subagent requests, read-only like
@@ -78,69 +78,8 @@ type pickOut struct {
 
 type armStats func(ctx context.Context, intervention, tier string) (map[string]route.Stat, error)
 
-type armPriors func(intervention, tier string, explicit *bool) map[string]route.Prior
-
-func evalPriors(state string) armPriors {
-	return func(intervention, tier string, explicit *bool) map[string]route.Prior {
-		enabled := false
-		if explicit != nil {
-			enabled = *explicit
-		} else {
-			enabled = evalPriorEnabled(state, intervention)
-		}
-		if !enabled || route.IsFixed(tier) {
-			return nil
-		}
-		return loadEvalPriors(state, tier)
-	}
-}
-
-func evalPriorEnabled(state, intervention string) bool {
-	raw, err := os.ReadFile(cost.ConfigPath(state))
-	if err != nil {
-		return false
-	}
-	var cfg struct {
-		Interventions []struct {
-			ID     string `json:"id"`
-			Config struct {
-				EvalPrior bool `json:"eval_prior"`
-			} `json:"config"`
-		} `json:"interventions"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return false
-	}
-	for _, iv := range cfg.Interventions {
-		if iv.ID == intervention {
-			return iv.Config.EvalPrior
-		}
-	}
-	return false
-}
-
-func loadEvalPriors(state, tier string) map[string]route.Prior {
-	pf, err := cost.ReadEvalPrior(state)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "paddock route: eval prior:", err)
-		return nil
-	}
-	entries := pf.Tiers[tier]
-	if len(entries) == 0 {
-		return nil
-	}
-	out := make(map[string]route.Prior, len(entries))
-	for model, e := range entries {
-		out[model] = route.Prior{Alpha: e.Alpha, Beta: e.Beta}
-	}
-	return out
-}
-
 // routePick never fails a spawn over the ledger: if its stats cannot be read, the pick is uniform.
-func routePick(in io.Reader, out io.Writer, stats armStats, speeds decodeSpeeds, priors armPriors) (int, error) {
+func routePick(in io.Reader, out io.Writer, stats armStats, speeds decodeSpeeds) (int, error) {
 	var req route.Request
 	if err := json.NewDecoder(in).Decode(&req); err != nil {
 		return 2, fmt.Errorf("route pick: read request: %w", err)
@@ -160,11 +99,7 @@ func routePick(in io.Reader, out io.Writer, stats armStats, speeds decodeSpeeds,
 		fmt.Fprintln(os.Stderr, "paddock route pick: ledger:", err)
 		got = nil
 	}
-	var p map[string]route.Prior
-	if priors != nil {
-		p = priors(req.Intervention, req.Tier, req.EvalPrior)
-	}
-	pick := route.ChooseIn(req.Tier, req.Arms, got, p, route.Rand(req.Seed))
+	pick := route.ChooseIn(req.Tier, req.Arms, got, route.Rand(req.Seed))
 	var tps map[string]float64
 	if speeds != nil {
 		if tps, err = speeds(ctx); err != nil {

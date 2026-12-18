@@ -26,7 +26,6 @@ const evalUsage = `usage: paddock eval <command>
   run [--models a,b] [--tasks glob] [--suite capability|regression] [--trials k] [--parallel n] [--judge-model m] [--max-usd total] [--no-sandbox]
   validate [--tasks glob]
   report [--since YYYY-MM-DD] [--suite S] [--json] [--no-ingest]
-  prior [--suite S] [--json] [--no-ingest]
   approve                trust the sandbox trials run in, once and after it changes`
 
 func evalCmd(env sys.Env, argv []string) (int, error) {
@@ -45,8 +44,6 @@ func evalCmd(env sys.Env, argv []string) (int, error) {
 		return evalValidateCmd(ctx, env, rest)
 	case "report":
 		return evalReportCmd(env, rest)
-	case "prior":
-		return evalPriorCmd(env, rest)
 	case "approve":
 		return evalApproveCmd(env)
 	case "_jail":

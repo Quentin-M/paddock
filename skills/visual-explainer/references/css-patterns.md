@@ -52,7 +52,7 @@ Always define both light and dark palettes via custom properties. Start with whi
 
 ## Type Scale (rem, one knob for scrollable pages)
 
-For non-slide, scrollable pages, size ordinary page text in `rem` against one root value so one line rescales the page without making reading text too small. The concrete selectors below are copyable CSS and meet the minimum effective sizes at a 16px root. Mermaid SVG labels remain in px because Mermaid sizes them through configuration. Slide decks are a separate contract: preserve their viewport-responsive `clamp(...px, ...vw, ...px)` typography and required `autoFit()` runtime fitting from `slide-patterns.md` and `slide-deck.html` instead of converting slide styles to rem.
+Size ordinary page text in `rem` against one root value so one line rescales the page without making reading text too small. The concrete selectors below are copyable CSS and meet the minimum effective sizes at a 16px root. Mermaid SVG labels remain in px because Mermaid sizes them through configuration.
 
 ```css
 /* ONE TYPE KNOB: change this single value to rescale ordinary page text. */
@@ -68,7 +68,7 @@ code, pre       { font-size: 0.75rem;   } /* 12px code/mono */
 .label, .tag    { font-size: 0.6875rem; } /* 11px labels/tags */
 ```
 
-When copying older reference snippets, convert ordinary page px values to this scale rather than copying them verbatim. Keep px where a rendering engine or the slide contract requires it.
+When copying older reference snippets, convert ordinary page px values to this scale rather than copying them verbatim. Keep px where a rendering engine requires it.
 
 ## Background Atmosphere
 
@@ -529,8 +529,6 @@ mermaid.initialize({
 ### Zoom Controls
 
 Add zoom controls to every `.mermaid-wrap` container for complex diagrams.
-
-**Small diagrams in slides.** If a diagram has fewer than ~7 nodes with no branching, it will render tiny in a full-viewport slide container. For simple linear flows (A → B → C → D), use CSS pipeline cards instead of Mermaid — see `slide-patterns.md` "CSS Pipeline Slide." Reserve Mermaid for complex graphs where automatic edge routing is actually needed.
 
 ### Full Pattern
 

@@ -33,7 +33,6 @@ type Request struct {
 	Reviewers    []string            `json:"reviewers,omitempty"`
 	Authors      []string            `json:"authors,omitempty"`
 	Seed         string              `json:"seed"`
-	EvalPrior    *bool               `json:"eval_prior,omitempty"`
 }
 
 // Stat is what the ledger knows about one arm.
@@ -41,12 +40,6 @@ type Stat struct {
 	N        int `json:"n"`
 	Verified int `json:"verified"`
 	Passed   int `json:"passed"`
-}
-
-// Prior is Beta pseudo-counts from offline evals for one arm.
-type Prior struct {
-	Alpha float64 `json:"alpha"`
-	Beta  float64 `json:"beta"`
 }
 
 // Pick is the stdout of `paddock route pick`.
@@ -65,11 +58,10 @@ func Rand(seed string) *rand.Rand {
 	return rand.New(rand.NewPCG(a, h.Sum64()))
 }
 
-// Choose picks one of arms. A lone arm wins outright. When priors gives every arm positive weight,
-// Thompson sampling runs from the first draw on Beta(passed+alpha+1, failed+beta+1) with
-// ExploreShare uniform draws. Otherwise every arm must reach MinVerified combined live verified and
-// prior pseudo-counts before leaving uniform exploration. A nil stats or priors map reads as zeros.
-func Choose(arms []string, stats map[string]Stat, priors map[string]Prior, rng *rand.Rand) Pick {
+// Choose picks one of arms. A lone arm wins outright. Until every arm has MinVerified verified
+// outcomes the pick is uniform; after that Thompson sampling draws from Beta(passed+1, failed+1)
+// with ExploreShare uniform draws. A nil stats map reads as zeros.
+func Choose(arms []string, stats map[string]Stat, rng *rand.Rand) Pick {
 	seen := make(map[string]Stat, len(arms))
 	for _, a := range arms {
 		seen[a] = stats[a]
@@ -77,20 +69,10 @@ func Choose(arms []string, stats map[string]Stat, priors map[string]Prior, rng *
 	if len(arms) == 1 {
 		return Pick{Model: arms[0], Policy: Single, Stats: seen}
 	}
-	allPrior := len(priors) > 0
-	warm := true
 	for _, a := range arms {
-		p := priors[a]
-		w := max(p.Alpha, 0) + max(p.Beta, 0)
-		if w <= 0 {
-			allPrior = false
+		if seen[a].Verified < MinVerified {
+			return Pick{Model: arms[rng.IntN(len(arms))], Policy: Uniform, Stats: seen}
 		}
-		if float64(seen[a].Verified)+w < MinVerified {
-			warm = false
-		}
-	}
-	if !allPrior && !warm {
-		return Pick{Model: arms[rng.IntN(len(arms))], Policy: Uniform, Stats: seen}
 	}
 	if rng.Float64() < ExploreShare {
 		return Pick{Model: arms[rng.IntN(len(arms))], Policy: Thompson, Stats: seen}
@@ -98,10 +80,7 @@ func Choose(arms []string, stats map[string]Stat, priors map[string]Prior, rng *
 	best, top := 0, -1.0
 	for i, a := range arms {
 		s := seen[a]
-		p := priors[a]
-		alpha := float64(s.Passed) + max(p.Alpha, 0) + 1
-		b := float64(max(s.Verified-s.Passed, 0)) + max(p.Beta, 0) + 1
-		if v := beta(rng, alpha, b); v > top {
+		if v := beta(rng, float64(s.Passed)+1, float64(max(s.Verified-s.Passed, 0))+1); v > top {
 			best, top = i, v
 		}
 	}
@@ -112,11 +91,11 @@ func Choose(arms []string, stats map[string]Stat, priors map[string]Prior, rng *
 // in the report, never steered by outcomes.
 func IsFixed(tier string) bool { return strings.HasPrefix(tier, "fixed:") }
 
-// ChooseIn is Choose for the tier: a fixed tier stays uniform whatever the counts or priors, so a
-// reviewer that approves everything cannot win the pick.
-func ChooseIn(tier string, arms []string, stats map[string]Stat, priors map[string]Prior, rng *rand.Rand) Pick {
+// ChooseIn is Choose for the tier: a fixed tier stays uniform whatever the counts, so a reviewer
+// that approves everything cannot win the pick.
+func ChooseIn(tier string, arms []string, stats map[string]Stat, rng *rand.Rand) Pick {
 	if !IsFixed(tier) || len(arms) == 1 {
-		return Choose(arms, stats, priors, rng)
+		return Choose(arms, stats, rng)
 	}
 	seen := make(map[string]Stat, len(arms))
 	for _, a := range arms {

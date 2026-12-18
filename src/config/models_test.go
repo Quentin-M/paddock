@@ -221,24 +221,3 @@ main_ab: [big, small]
 		t.Fatal("main_ab without reachable models")
 	}
 }
-
-func TestRoutingEvalPriorFieldDefaultsFalseAndRendersWhenTrue(t *testing.T) {
-	d := t.TempDir()
-	write(t, filepath.Join(d, "models.yaml"), models+`routing:
-  agents: [task]
-  classifier: "@fast"
-  floor: 0.7
-  eval_prior: true
-  tiers:
-    routine: [small, rev]
-`)
-	c, err := Load(filepath.Join(d, "models.yaml"), filepath.Join(d, "none"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.Gateway = Gateway{URL: "https://gw.example"}
-	got, ok := c.Routing("omp")
-	if !ok || !got.EvalPrior {
-		t.Fatalf("routing = %+v, %v; want EvalPrior true", got, ok)
-	}
-}

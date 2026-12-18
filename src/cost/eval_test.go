@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Quentin-M/paddock/route"
 )
 
 func writeEvalResult(t *testing.T, state string, r map[string]any) string {
@@ -242,46 +240,6 @@ func TestEvalReportComputesExactPassAtKPassPowKSuspectAndFilters(t *testing.T) {
 	must(t, err)
 	if len(regOnly.Tasks) != 1 || regOnly.Tasks[0].Task != "spsc-ring" {
 		t.Fatalf("filtered report tasks = %+v, want only spsc-ring", regOnly.Tasks)
-	}
-}
-
-func TestEvalPriorComputesBoundedBetaPseudoCounts(t *testing.T) {
-	if EvalPriorMaxWeight >= route.MinVerified {
-		t.Fatalf("EvalPriorMaxWeight %d must be strictly below route.MinVerified %d", EvalPriorMaxWeight, route.MinVerified)
-	}
-	f := newFixture(t)
-	ts := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC).UnixMilli()
-	m1, m2 := "agentgateway/gemini-4-neon", "agentgateway/amazon-ergo-1.0"
-	for i := 1; i <= 15; i++ {
-		writeEvalResult(t, f.state, evalTrialFixture("run-p", "spsc-ring", "aaaaaaaaaaaa", "regression", "standard", "go", m1, i, ts+int64(i), 10000, "done", i <= 12, 1.0, 0.1, 90.0))
-	}
-	for i := 1; i <= 4; i++ {
-		writeEvalResult(t, f.state, evalTrialFixture("run-p", "spsc-ring", "aaaaaaaaaaaa", "regression", "standard", "go", m2, i, ts+int64(i), 10000, "done", i == 1, 1.0, 0.1, 90.0))
-	}
-	f.ingest()
-	l := f.ledger()
-
-	pf, err := l.EvalPrior(ctx, false)
-	must(t, err)
-	e1 := pf.Tiers["standard"][m1]
-	if e1.Trials != 15 || e1.Passed != 12 || !near(e1.Weight, 10) || !near(e1.Alpha, 8) || !near(e1.Beta, 2) {
-		t.Fatalf("m1 prior = %+v, want weight 10 alpha 8 beta 2", e1)
-	}
-	e2 := pf.Tiers["standard"][m2]
-	if e2.Trials != 4 || e2.Passed != 1 || !near(e2.Weight, 4) || !near(e2.Alpha, 1) || !near(e2.Beta, 3) {
-		t.Fatalf("m2 prior = %+v, want weight 4 alpha 1 beta 3", e2)
-	}
-
-	must(t, WriteEvalPrior(f.state, pf))
-	got, err := ReadEvalPrior(f.state)
-	must(t, err)
-	if got.Tiers["standard"][m1] != e1 || got.Tiers["standard"][m2] != e2 {
-		t.Fatalf("prior.json roundtrip = %+v, want %+v", got, pf)
-	}
-	var buf bytes.Buffer
-	must(t, pf.WriteText(&buf))
-	if !strings.Contains(buf.String(), "standard") || !strings.Contains(buf.String(), "8.00") {
-		t.Fatalf("prior text = %s", buf.String())
 	}
 }
 

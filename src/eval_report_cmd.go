@@ -62,45 +62,6 @@ func evalReport(ctx context.Context, state string, argv []string, out io.Writer)
 	return 0, r.WriteText(out)
 }
 
-func evalPriorCmd(env sys.Env, argv []string) (int, error) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return evalPrior(ctx, stateDir(env), argv, os.Stdout)
-}
-
-func evalPrior(ctx context.Context, state string, argv []string, out io.Writer) (int, error) {
-	fs := flag.NewFlagSet("eval prior", flag.ContinueOnError)
-	writeFile := fs.Bool("write", false, "write <state>/eval/prior.json")
-	allVersions := fs.Bool("all-versions", false, "include older task versions instead of only the latest per task")
-	asJSON := fs.Bool("json", false, "print JSON")
-	skip := fs.Bool("no-ingest", false, "compute from what the ledger holds without scanning eval runs")
-	if err := fs.Parse(argv); err != nil {
-		return 2, err
-	}
-	if fs.NArg() > 0 {
-		return 2, errors.New("usage: paddock eval prior [--write] [--all-versions] [--json] [--no-ingest]")
-	}
-	evalRefresh(ctx, state, *skip)
-	l, err := cost.OpenReadOnly(state)
-	if err != nil {
-		return 1, err
-	}
-	defer l.Close()
-	p, err := l.EvalPrior(ctx, *allVersions)
-	if err != nil {
-		return 1, err
-	}
-	if *writeFile {
-		if err := cost.WriteEvalPrior(state, p); err != nil {
-			return 1, err
-		}
-	}
-	if *asJSON {
-		return 0, p.WriteJSON(out)
-	}
-	return 0, p.WriteText(out)
-}
-
 func evalRefresh(ctx context.Context, state string, skip bool) {
 	if skip || !memory.Writable(state) {
 		return

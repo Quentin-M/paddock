@@ -261,7 +261,12 @@ func toNode(v any) *yaml.Node {
 
 // Merge deep-merges b over a into a new map; b wins, a's key order first.
 func Merge(a, b map[string]any) map[string]any {
-	out := Copy(a)
+	keys := Keys(a)
+	out := make(map[string]any, len(a))
+	for _, k := range keys {
+		out[k] = a[k]
+	}
+	setOrder(out, keys)
 	for _, k := range Keys(b) {
 		bv := b[k]
 		bm, bIsMap := bv.(map[string]any)
@@ -272,17 +277,6 @@ func Merge(a, b map[string]any) map[string]any {
 			Put(out, k, bv)
 		}
 	}
-	return out
-}
-
-// Copy is a shallow copy that keeps key order.
-func Copy(m map[string]any) map[string]any {
-	out := make(map[string]any, len(m))
-	keys := Keys(m)
-	for _, k := range keys {
-		out[k] = m[k]
-	}
-	setOrder(out, keys)
 	return out
 }
 

@@ -369,4 +369,4 @@ font: bricolage
 
 Claude Code users can keep personal local overrides in `.claude/visual-explainer.local.md`, but shared project defaults should live in `visual-explainer.config.md`. The local Claude file only overrides the harness-neutral file when the agent is running in Claude Code and the user explicitly wants local preferences.
 
-These values seed `DEFAULT_THEME` and `DEFAULT_FONT` only. The reader can still change them, and an unrecognized or absent value falls back to what the page's aesthetic direction would have chosen anyway. This is an agent-readable generation contract, not a native `visual_explainer.render` parameter.
+These values seed `DEFAULT_THEME` and `DEFAULT_FONT` only. The reader can still change them, and an unrecognized or absent value falls back to what the page's aesthetic direction would have chosen anyway. This is an agent-readable generation contract, not a renderer parameter.
