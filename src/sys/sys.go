@@ -2,7 +2,6 @@
 package sys
 
 import (
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,10 +53,9 @@ func (e Env) Environ() []string {
 
 // Sys is the machine as the launcher sees it: env (for PATH and overrides) and the home dir.
 type Sys struct {
-	Env    Env
-	Home   string
-	Stderr io.Writer // nil means os.Stderr
-	Self   string    // the harness binary; "" means os.Executable
+	Env  Env
+	Home string
+	Self string // the harness binary; "" means os.Executable
 }
 
 // New builds a Sys whose home is env HOME, falling back to the OS user home.
@@ -67,13 +65,6 @@ func New(env Env) *Sys {
 		home, _ = os.UserHomeDir()
 	}
 	return &Sys{Env: env, Home: home}
-}
-
-func (s *Sys) stderr() io.Writer {
-	if s.Stderr != nil {
-		return s.Stderr
-	}
-	return os.Stderr
 }
 
 func (s *Sys) self() string {
@@ -161,13 +152,6 @@ func (s *Sys) command(name string, args ...string) *exec.Cmd {
 func (s *Sys) Output(name string, args ...string) (string, error) {
 	out, err := s.command(name, args...).Output()
 	return string(out), err
-}
-
-// Run runs name with s.Env, output to the launcher's stdout and stderr.
-func (s *Sys) Run(name string, args ...string) error {
-	c := s.command(name, args...)
-	c.Stdout, c.Stderr = os.Stdout, s.stderr()
-	return c.Run()
 }
 
 // Shell runs cmd under /bin/sh -c and returns trimmed stdout, ignoring failure (Python shell=True).

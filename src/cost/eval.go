@@ -16,9 +16,6 @@ import (
 // EvalRunsDir is where `paddock eval run` stores per-run trial results under state.
 func EvalRunsDir(state string) string { return filepath.Join(state, "eval", "runs") }
 
-// EvalPriorPath is where `paddock eval prior --write` stores per-tier Beta priors under state.
-func EvalPriorPath(state string) string { return filepath.Join(state, "eval", "prior.json") }
-
 type evalResultFile struct {
 	V            int             `json:"v"`
 	ID           string          `json:"id"`

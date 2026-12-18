@@ -267,8 +267,7 @@ type Routing struct {
 	Order        []string            `json:"order"`
 	Tiers        map[string][]string `json:"tiers"`
 	// Fixed maps an agent kind outside Agents to the models its spawns are A/B'd across, no classifier.
-	Fixed     map[string][]string `json:"fixed,omitempty"`
-	EvalPrior bool                `json:"eval_prior,omitempty"`
+	Fixed map[string][]string `json:"fixed,omitempty"`
 }
 
 const (
@@ -289,9 +288,6 @@ func (c *Models) Routing(agent string) (Routing, bool) {
 		r.Floor = f
 	case int:
 		r.Floor = float64(f)
-	}
-	if ep, ok := raw["eval_prior"].(bool); ok {
-		r.EvalPrior = ep
 	}
 	tiers, _ := raw["tiers"].(map[string]any)
 	for _, tier := range fsx.Keys(tiers) {

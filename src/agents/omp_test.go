@@ -391,7 +391,7 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 	if len(over) != 11 || over["sonic"] != 200000 || over["poteto-agent"] != 200000 {
 		t.Errorf("compaction overrides = %v", over)
 	}
-	if len(cfg["skills"].(map[string]any)["manualSkills"].([]any)) != 9 {
+	if len(cfg["skills"].(map[string]any)["manualSkills"].([]any)) != 8 {
 		t.Errorf("manualSkills = %v", cfg["skills"])
 	}
 	agents, _ := os.ReadFile(filepath.Join(d, "AGENTS.md"))

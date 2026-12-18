@@ -110,4 +110,4 @@ Removing an anti-pattern ships the lint blocking its return; never slop rules in
 | Competing designs | `/arena`, `/interrogate`, `/principle-exhaust-the-design-space` |
 | Build & structure | `/principle-foundational-thinking`, `/principle-boundary-discipline`, `/principle-type-system-discipline`, `/principle-sequence-verifiable-units` |
 | Verification & proof | `/proof`, `/create-verification-skill`, `/create-formal-verification-skill`, `/benchmark-checklist`, `/principle-explain-the-number` |
-| Review & harden | `/review`, `/correct`, `/no-comments`, `/principle-encode-lessons-in-structure` |
+| Review & harden | `/review`, `/correct`, `/principle-encode-lessons-in-structure` |

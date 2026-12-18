@@ -1117,7 +1117,7 @@ func TestOmpCostProgramRendering(t *testing.T) {
 	eq(t, get(cfg, "bashInterceptor", "enabled"), false, "bashInterceptor")
 	eq(t, get(cfg, "find", "enabled"), "on", "find")
 	eq(t, get(cfg, "computer", "enabled"), true, "computer")
-	eq(t, len(get(cfg, "skills", "manualSkills").([]any)), 9, "manualSkills")
+	eq(t, len(get(cfg, "skills", "manualSkills").([]any)), 8, "manualSkills")
 	eq(t, len(get(cfg, "task", "agentCompactionThresholdOverrides").(map[string]any)), 11, "compaction overrides")
 	roles := get(cfg, "modelRoles").(map[string]any)
 	eq(t, roles["router"], "agentgateway/amazon-ergo-1.0", "router role")

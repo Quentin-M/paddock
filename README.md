@@ -132,10 +132,6 @@ the same SQLite ledger.
   passes, measuring ceiling capability) from **pass^k** (chance all *k* trials pass, measuring
   production reliability), alongside 90% Wilson intervals on pass@1, cost per pass, median duration,
   decode throughput, and a suspect flag for tasks with zero passes across every model.
-- **Bounded router priors:** per-tier Beta pseudo-counts exported from eval trials can optionally
-  seed the router's Thompson sampler from the first live spawn. Prior weight is capped strictly
-  below the live warm-up threshold so live production outcomes quickly take over, while fixed
-  reviewer splits and any newly added unevaluated arm keep uniform exploration.
 
 ## Agent swarms
 
