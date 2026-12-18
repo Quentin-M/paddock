@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	threeTiers = map[string][]string{Routine: {"gw/amazon-ergo-1.0"}, Standard: {"gw/gemini-4-helium"}, Demanding: {"gw/gemini-4-neon"}}
+	threeTiers = map[string][]string{Routine: {"gw/amazon-ergo-1.0"}, Standard: {"gw/gemini-helium"}, Demanding: {"gw/gemini-4-neon"}}
 	reviewers  = []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}
 )
 
@@ -57,7 +57,7 @@ func TestReviewerRunsOutsideEveryAuthorsFamily(t *testing.T) {
 		authors []string
 		want    []string
 	}{
-		{"helium worker", []string{"agentgateway/gemini-4-helium"}, []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}},
+		{"helium worker", []string{"agentgateway/gemini-helium"}, []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}},
 		{"neon main", []string{"agentgateway/gemini-4-neon"}, []string{"gw/claude-opus-5-5", "gw/gpt-6.1-sol"}},
 		{"opus worker", []string{"agentgateway/claude-opus-5-5:high"}, []string{"gw/gpt-6.1-sol"}},
 		{"gpt worker", []string{"gw/gpt-6.1-sol"}, []string{"gw/claude-opus-5-5"}},
