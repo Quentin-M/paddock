@@ -236,7 +236,6 @@ func (s *Sandbox) worktreeApproved(p Project) bool {
 		return false
 	}
 	covered := make(map[string]bool, len(parentRec.Inputs))
-	remapped := make([]input, 0, len(parentRec.Inputs))
 	for _, in := range parentRec.Inputs {
 		if in.Path == "" || !filepath.IsAbs(in.Path) || in.Sum == "" || in.Sum == "unreadable" {
 			return false
@@ -247,7 +246,6 @@ func (s *Sandbox) worktreeApproved(p Project) bool {
 			if !strings.HasPrefix(cleanIn, "/nix/store/") || snap(in.Path).Sum != in.Sum {
 				return false
 			}
-			remapped = append(remapped, input{Path: in.Path, Sum: in.Sum})
 			continue
 		}
 		if repoRel == "." {
@@ -269,65 +267,19 @@ func (s *Sandbox) worktreeApproved(p Project) bool {
 			}
 		default:
 			if inProj && isGeneratedInput(projRel) && containedAbsent(wt.childRepo, repoRel) {
-				remapped = append(remapped, input{Path: childPath, Sum: in.Sum})
 				continue
 			}
 			if !containedRegularFile(wt.childRepo, repoRel) || snap(childPath).Sum != in.Sum {
 				return false
 			}
 		}
-		remapped = append(remapped, input{Path: childPath, Sum: in.Sum})
 	}
 	for _, name := range implicitDevenvFiles {
 		if !covered[name] && !containedAbsent(wt.childDir, name) {
 			return false
 		}
 	}
-	return s.checkChildInputPaths(wt, parentRec.Context, remapped)
-}
-
-func (s *Sandbox) checkChildInputPaths(wt worktree, wantCtx string, remapped []input) bool {
-	if _, err := os.Lstat(filepath.Join(wt.childDir, ".devenv")); err == nil {
-		if !containedDir(wt.childDir, ".devenv") {
-			return false
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	listRel := filepath.Join(".devenv", "input-paths.txt")
-	if _, err := os.Lstat(filepath.Join(wt.childDir, listRel)); err != nil {
-		return errors.Is(err, os.ErrNotExist)
-	}
-	if !containedRegularFile(wt.childDir, listRel) {
-		return false
-	}
-	childNow, err := s.snapshot(Project{Dir: wt.childDir, Start: wt.childDir})
-	if err != nil || childNow.Context != wantCtx || len(childNow.Inputs) != len(remapped) {
-		return false
-	}
-	for i, got := range childNow.Inputs {
-		want := remapped[i]
-		if filepath.Clean(got.Path) != filepath.Clean(want.Path) || got.Sum != want.Sum {
-			return false
-		}
-		if repoRel, inChild := relUnder(wt.childRepo, filepath.Clean(got.Path)); inChild {
-			switch {
-			case got.Sum == "absent":
-				if !containedAbsent(wt.childRepo, repoRel) {
-					return false
-				}
-			case strings.HasPrefix(got.Sum, "dir:"):
-				if !containedDir(wt.childRepo, repoRel) {
-					return false
-				}
-			default:
-				if !containedRegularFile(wt.childRepo, repoRel) {
-					return false
-				}
-			}
-		}
-	}
-	return true
+	return containedAbsent(wt.childDir, ".devenv")
 }
 
 func worktreeOrigin(dir string) (worktree, bool) {
