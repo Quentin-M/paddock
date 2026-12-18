@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"database/sql"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -149,19 +150,30 @@ func (s *Store) EnqueueSpawn(ctx context.Context, req SpawnRequest) (int64, erro
 	if req.Room == "" {
 		req.Room = DefaultRoom
 	}
-	if err := s.ensureRoom(ctx, req.Room); err != nil {
-		return 0, err
-	}
 	now := s.nowMs()
-	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO spawn_requests(room, agent, role, grp, track, harness, model, workspace, brief, base_ref, launcher_pid, status, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-		req.Room, req.Agent, req.Role, req.Group, req.Track, req.Harness, req.Model,
-		req.Workspace, req.Brief, req.BaseRef, req.LauncherPID, now, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	var id int64
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := s.ensureRoomTx(ctx, tx, req.Room); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO spawn_requests(room, agent, role, grp, track, harness, model, workspace, brief, base_ref, launcher_pid, status, created_at, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+			req.Room, req.Agent, req.Role, req.Group, req.Track, req.Harness, req.Model,
+			req.Workspace, req.Brief, req.BaseRef, req.LauncherPID, now, now)
+		if err != nil {
+			return err
+		}
+		id, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		req.ID = id
+		req.Status = "pending"
+		_, err = s.appendEventTx(ctx, tx, "local", req.Room, "spawn", req)
+		return err
+	})
+	return id, err
 }
 
 // WaitSpawn blocks until spawn request id transitions out of pending.
@@ -225,11 +237,21 @@ func (s *Store) ClaimPendingSpawns(ctx context.Context, launcherPID int) ([]Spaw
 }
 
 func (s *Store) CompleteSpawn(ctx context.Context, id int64, status string, res SpawnResult, errMsg string) error {
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE spawn_requests SET status = ?, harness = COALESCE(NULLIF(?, ''), harness), model = COALESCE(NULLIF(?, ''), model),
-			worker_pid = ?, log_path = ?, error = ?, updated_at = ?
-		WHERE id = ?`, status, res.Harness, res.Model, res.PID, res.Log, errMsg, s.nowMs(), id)
-	return err
+	now := s.nowMs()
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE spawn_requests SET status = ?, harness = COALESCE(NULLIF(?, ''), harness), model = COALESCE(NULLIF(?, ''), model),
+				worker_pid = ?, log_path = ?, error = ?, updated_at = ?
+			WHERE id = ?`, status, res.Harness, res.Model, res.PID, res.Log, errMsg, now, id); err != nil {
+			return err
+		}
+		var room, agent string
+		_ = tx.QueryRowContext(ctx, `SELECT room, agent FROM spawn_requests WHERE id = ?`, id).Scan(&room, &agent)
+		_, err := s.appendEventTx(ctx, tx, "local", room, "spawn", map[string]any{
+			"id": id, "room": room, "agent": agent, "status": status, "worker_pid": res.PID, "error": errMsg,
+		})
+		return err
+	})
 }
 
 // RunRelay watches spawn_requests for launcherPID until ctx is cancelled, validating each

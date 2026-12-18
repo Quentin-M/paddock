@@ -13,7 +13,7 @@
 //	paddock bridge READY PAIR...     (inside a Linux sandbox: loopback ports to the launcher's sockets)
 //	paddock diagrams <file.md>...    (lint box-drawing diagrams; exit 1 on any issue)
 //	paddock memory path|context|recall|mcp|sync|search|read|sql|restore|status ...
-//	paddock swarm join|send|wait|board|spawn ...   (agent rooms in SQLite; `paddock swarm -h`)
+//	paddock swarm join|send|wait|snapshot|events|attach|serve|spawn ... (agent swarms + Overmind; `paddock swarm -h`)
 //	paddock handoff tool|restore     (agent hooks: ask for the handoff near compaction, restore it after)
 //	paddock warm stop|prompt|end     (claude hooks: keep an idle session's prompt cache warm, then compact it)
 //	paddock resume [QUERY]           (pick a past session of any agent, restore it, resume it)

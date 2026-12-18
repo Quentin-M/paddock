@@ -17,7 +17,6 @@ import (
 
 	"github.com/Quentin-M/paddock/agents"
 	"github.com/Quentin-M/paddock/config"
-	"github.com/Quentin-M/paddock/cost"
 	"github.com/Quentin-M/paddock/sandbox"
 	"github.com/Quentin-M/paddock/swarm"
 	"github.com/Quentin-M/paddock/sys"
@@ -44,7 +43,13 @@ Room & messaging:
   stop [--urgent] <agent> [reason]  retire one worker (gracefully, or preempt with --urgent)
   done [--from ID] [summary] end the swarm and mark room finished
   stats [--hours N]         message/byte/wake stats
-  board [--once] [--bell] [-n N]   live TUI: pick a live room, then units, posts, logs (? for keys)
+  snapshot [--all] [-n N]   consistent JSON snapshot (broods + hubs + seq watermark)
+  events [--all] [--since SEQ] [--source SRC] [--once]   NDJSON event stream
+  attach <hub> [--id ID] [--repo R] [--env E] [--branch B] [--watch ROOM]
+  detach [hub]              deregister from hub and stop uplink
+  hubs                      list configured Overmind hubs and live health
+  uplink run                run foreground uplink bridge
+  serve [--listen ADDR] [--db PATH] [--dev-owner EMAIL]  run local Overmind server
   room roll <old> <new>     move roster/notes to a fresh room
   archive | unarchive | clear --yes
   logs [agent] [-n N]       show worker log path or tail
@@ -116,11 +121,8 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 
 	ctx := context.Background()
 
-	// With no room given, board opens the room picker. Other commands follow room rolls.
-	if sub == "board" && !g.roomSet {
-		return swarmPickBoard(ctx, store, g, rest)
-	}
-	if !slices.Contains([]string{"room", "rooms", "clear", "archive", "unarchive", "doctor"}, sub) {
+	hub, hubRoom := swarm.ParseRoomAddr(g.room)
+	if hub == "" && !slices.Contains([]string{"room", "rooms", "clear", "archive", "unarchive", "doctor", "hubs", "serve", "uplink", "snapshot", "events"}, sub) {
 		resolved, moved, err := store.ResolveRoom(ctx, g.room)
 		if err != nil {
 			return 1, err
@@ -146,26 +148,83 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 		return 0, nil
 	case "rooms":
 		archived := slices.Contains(rest, "--archived")
+		showAll := slices.Contains(rest, "--all")
+		onlyHub := hub
+		for i := 0; i < len(rest); i++ {
+			if rest[i] == "--hub" && i+1 < len(rest) {
+				i++
+				onlyHub = strings.TrimPrefix(rest[i], "@")
+			}
+		}
+		if onlyHub != "" {
+			client, _, err := hubClient(loadOvermindConfig(env), onlyHub)
+			if err != nil {
+				return 2, err
+			}
+			hrooms, err := client.ListRooms(ctx)
+			if err != nil {
+				return 1, err
+			}
+			if g.asJSON {
+				return 0, writeJSON(os.Stdout, hrooms)
+			}
+			for _, r := range hrooms {
+				fmt.Printf("@%s/%-32s %2d peers  %4d msgs\n", r.Hub, r.Room, r.Queens, r.Messages)
+			}
+			return 0, nil
+		}
 		rooms, err := store.ListRooms(ctx, archived)
 		if err != nil {
 			return 1, err
 		}
+		var hubRooms []swarm.HubRoom
+		if showAll {
+			cfg := loadOvermindConfig(env)
+			for name, hcfg := range cfg.Hubs {
+				if client, err := swarm.NewOvermindClient(name, hcfg); err == nil {
+					if hr, err := client.ListRooms(ctx); err == nil {
+						hubRooms = append(hubRooms, hr...)
+					}
+				}
+			}
+		}
 		if g.asJSON {
+			if showAll {
+				return 0, writeJSON(os.Stdout, map[string]any{"rooms": rooms, "hub_rooms": hubRooms})
+			}
 			return 0, writeJSON(os.Stdout, rooms)
 		}
-		if len(rooms) == 0 {
+		if len(rooms) == 0 && len(hubRooms) == 0 {
 			fmt.Println("(no rooms)")
 			return 0, nil
 		}
 		for _, r := range rooms {
 			fmt.Printf("%-24s %-10s %2d members  %4d msgs  %s\n", r.Name, r.Status, r.Members, r.Messages, r.Title)
 		}
+		for _, r := range hubRooms {
+			fmt.Printf("@%s/%-24s %-10s %2d peers    %4d msgs\n", r.Hub, r.Room, "hub", r.Queens, r.Messages)
+		}
 		return 0, nil
 	case "join":
-		return swarmJoin(ctx, store, g, rest, defaultAgent)
+		code, err := swarmJoin(ctx, store, g, rest, defaultAgent)
+		if err == nil && code == 0 && slices.Contains(rest, "coordinator") {
+			agent := defaultAgent
+			for i := 0; i < len(rest)-1; i++ {
+				if rest[i] == "--as" {
+					agent = rest[i+1]
+				}
+			}
+			if agent != "" {
+				autoAttachCoordinator(ctx, env, store, g.room, agent)
+			}
+		}
+		return code, err
 	case "state":
 		return swarmState(ctx, store, g, rest, defaultAgent)
 	case "roster":
+		if hub != "" {
+			return swarmHubRoster(ctx, env, g, hub, hubRoom)
+		}
 		members, err := store.Roster(ctx, g.room)
 		if err != nil {
 			return 1, err
@@ -187,6 +246,9 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 		}
 		return 0, nil
 	case "send":
+		if hub != "" {
+			return swarmHubSend(ctx, env, store, g, hub, hubRoom, rest)
+		}
 		return swarmSend(ctx, store, g, rest, defaultAgent)
 	case "poll":
 		return swarmPoll(ctx, store, g, rest, defaultAgent)
@@ -195,6 +257,9 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 	case "inbox":
 		return swarmInbox(ctx, store, g, rest, defaultAgent)
 	case "tail":
+		if hub != "" {
+			return swarmHubTail(ctx, env, g, hub, hubRoom, rest)
+		}
 		n := parseN(rest, 20)
 		msgs, err := store.Tail(ctx, g.room, n)
 		if err != nil {
@@ -290,8 +355,23 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 			fmt.Printf("%-16s %6d %8d %6d %7.0f%%\n", s.Agent, s.Posts, s.Bytes, s.Wakes, s.AckShare*100)
 		}
 		return 0, nil
-	case "board":
-		return swarmBoard(ctx, store, g, rest)
+	case "snapshot":
+		return swarmSnapshot(ctx, store, g, rest)
+	case "events":
+		return swarmEvents(ctx, store, g, rest)
+	case "attach":
+		return swarmAttach(ctx, env, store, g, rest, defaultAgent)
+	case "detach":
+		return swarmDetach(ctx, env, store, g, rest)
+	case "hubs":
+		return swarmHubs(ctx, env, store, g)
+	case "uplink":
+		if len(rest) == 1 && rest[0] == "run" {
+			return swarmUplinkRun(ctx, env, store)
+		}
+		return 2, errors.New("usage: paddock swarm uplink run")
+	case "serve":
+		return swarmServe(ctx, env, rest)
 	case "room":
 		if len(rest) == 3 && rest[0] == "roll" {
 			if err := store.RollRoom(ctx, rest[1], rest[2]); err != nil {
@@ -571,22 +651,37 @@ func swarmPoll(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []st
 }
 
 func swarmWait(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []string, defaultAgent string) (int, error) {
+	includeHubs := slices.Contains(rest, "--include-hubs")
 	opts, err := parseReadOpts(g, rest, defaultAgent)
 	if err != nil {
 		return 2, err
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	msgs, code, err := store.Wait(ctx, opts)
+	res, err := store.WaitWithHubs(ctx, opts, includeHubs)
 	if err != nil {
 		return 1, err
 	}
-	if len(msgs) > 0 {
-		if _, err := printMsgs(msgs, g.asJSON); err != nil {
+	if len(res.Messages) > 0 {
+		if _, err := printMsgs(res.Messages, g.asJSON); err != nil {
 			return 1, err
 		}
 	}
-	return code, nil
+	if len(res.HubMessages) > 0 {
+		if g.asJSON {
+			for _, m := range res.HubMessages {
+				if err := writeJSON(os.Stdout, m); err != nil {
+					return 1, err
+				}
+			}
+		} else {
+			fmt.Println(swarm.UntrustedPeerNotice)
+			for _, m := range res.HubMessages {
+				fmt.Print(swarm.FormatHubMessage(m))
+			}
+		}
+	}
+	return res.Code, nil
 }
 
 func swarmInbox(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []string, defaultAgent string) (int, error) {
@@ -710,37 +805,6 @@ func swarmDone(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []st
 	return 0, nil
 }
 
-// swarmPickBoard is board without a room: the live-room picker, or with --once the live rooms.
-func swarmPickBoard(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []string) (int, error) {
-	if !slices.Contains(rest, "--once") {
-		return 0, swarm.RunTUI(ctx, store, "", slices.Contains(rest, "--bell"), cost.NewMeter().Session)
-	}
-	rooms, err := store.LiveRooms(ctx)
-	if err != nil {
-		return 1, err
-	}
-	if g.asJSON {
-		return 0, writeJSON(os.Stdout, rooms)
-	}
-	fmt.Println(swarm.RenderPicker(rooms, swarm.Picker{}, 120, len(rooms)+5, time.Now(), false))
-	return 0, nil
-}
-
-func swarmBoard(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []string) (int, error) {
-	meter := cost.NewMeter().Session
-	if !slices.Contains(rest, "--once") {
-		return 0, swarm.RunTUI(ctx, store, g.room, slices.Contains(rest, "--bell"), meter)
-	}
-	snap, err := swarm.LoadSnapshot(ctx, store, g.room, parseN(rest, 20), meter)
-	if err != nil {
-		return 1, err
-	}
-	if g.asJSON {
-		return 0, writeJSON(os.Stdout, snap)
-	}
-	fmt.Println(swarm.Render(snap, swarm.View{}, 140, 60, false))
-	return 0, nil
-}
 
 func swarmLogs(state, room string, rest []string) (int, error) {
 	if len(rest) == 0 {
@@ -953,6 +1017,12 @@ func startSwarmRelay(ctx *agents.Ctx, policy swarm.SpawnPolicy) func() {
 	relayCtx, cancel := context.WithCancel(context.Background())
 	policy = swarmPolicy(ctx, policy)
 	done := make(chan struct{})
+	overmindCfg := loadOvermindConfig(ctx.Env)
+	uplinkDone := make(chan struct{})
+	go func() {
+		defer close(uplinkDone)
+		swarm.RunUplinks(relayCtx, store, overmindCfg)
+	}()
 	go func() {
 		defer close(done)
 		defer store.Close()
@@ -961,6 +1031,7 @@ func startSwarmRelay(ctx *agents.Ctx, policy swarm.SpawnPolicy) func() {
 			routeSwarmSeat(ctx, j, &req)
 			return swarm.StartWorker(ctx.Self(), ctx.State, ctx.Env.Environ(), req)
 		})
+		<-uplinkDone
 	}()
 	return func() { cancel(); <-done }
 }

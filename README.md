@@ -133,34 +133,34 @@ the same SQLite ledger.
   production reliability), alongside 90% Wilson intervals on pass@1, cost per pass, median duration,
   decode throughput, and a suspect flag for tasks with zero passes across every model.
 
-## Agent swarms
+## Agent swarms & Overmind
 
 When a feature splits cleanly across files, `paddock swarm` lets a coordinator spin up headless
-workers in parallel git worktrees and watch the whole run from one live terminal board.
+drones (worker, deep, verifier) in parallel git worktrees, attach to Overmind hubs for low-frequency
+cross-engineer coordination, and drive external UIs like Herdr over a transactional JSON/NDJSON CLI
+API.
 
 <p align="center">
-  <img src="docs/swarm-board.png" alt="paddock swarm board: eight agents on eight models from five providers building a payments ledger" width="100%">
+  <img src="docs/assets/swarm.svg" alt="Swarm architecture: coordinator, daemonless SQLite room, host spawn relay, sandboxed worktree drones, verifier with signed verdicts, Overmind uplink, and JSON/NDJSON data API" width="100%">
 </p>
 
-<p align="center">
-  <img src="docs/assets/swarm.svg" alt="Swarm architecture: coordinator, daemonless SQLite room, host spawn relay, sandboxed worktree workers, verifier with signed verdicts, live TUI board, and cost ledger" width="100%">
-</p>
-
-- **Daemonless SQLite rooms:** rooms, members, threads, per-member read cursors, search, and
-  persistent worker notes live in one SQLite WAL database shared directly by host and sandboxed
+- **Daemonless SQLite swarms:** rooms, members, threads, per-member read cursors, search, and
+  persistent drone notes live in one SQLite WAL database shared directly by host and sandboxed
   sessions across harnesses.
-- **Host or sandboxed coordinator:** a coordinator on the host spawns workers directly. A
-  sandboxed one queues spawn requests, and the host launcher checks workspace grants, brief access
-  and allowed models before starting the worker. Every worker runs sandboxed in its own git
-  worktree.
-- **Shared router and signed verdicts:** a worker spawned without a model goes through the same
-  router and ledger, and verifiers draw from the reviewer models. Each worker turn gets a fresh
-  secret and signs its posts with it, so only verdicts with a valid signature grade the workers
-  they name and the verifier's own pick. The coordinator still decides each merge.
-- **Live TUI board:** `paddock swarm board` opens a live dashboard showing per-unit cards (state,
-  unread count, model, tokens, and spend tailed from transcripts), threads, worker logs, search,
-  and an inline message composer.
-
+- **Host or sandboxed coordinator:** a coordinator on the host spawns drones directly. A sandboxed
+  one queues spawn requests, and the host launcher checks workspace grants, brief access, and
+  allowed models before starting each drone in its own git worktree.
+- **Shared router and signed verdicts:** a drone spawned without a model goes through the same
+  router and ledger, and verifier drones draw from the reviewer models. Each turn gets a fresh
+  secret and signs its posts with it, so only verdicts with a valid signature grade the picks they
+  name.
+- **Overmind hubs (Queens-compatible):** attach local swarms to remote or local Overmind hubs
+  (`~/.paddock/config/swarm.yaml`, `@hub/room` addressing) with automatic coordinator status sync,
+  30s heartbeats, SSE inbound wakeups (`paddock swarm wait --include-hubs`), and an optional
+  built-in Go hub server (`paddock swarm serve`). Local drone chatter never leaves SQLite.
+- **Transactional data API:** `paddock swarm snapshot --all` returns a single WAL-consistent JSON
+  frame with an event watermark `seq`; `paddock swarm events --since SEQ` streams live NDJSON
+  updates with automatic resync detection for Herdr or custom dashboards.
 ## Long sessions and handoff
 
 Long engineering sessions degrade when compaction drops working state or when an idle session loses
