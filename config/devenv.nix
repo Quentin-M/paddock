@@ -47,7 +47,7 @@
       write = [
         "~/workspace"
         # Shell history and jump database, shared with your shells outside.
-        "~/.local/share/atuin" "~/.local/share/zoxide" "~/.cache/starship"
+        "~/.local/share/atuin" "~/.atuin/logs" "~/.local/share/zoxide" "~/.cache/starship"
       ] ++ lib.optionals pkgs.stdenv.isDarwin [ "~/Library/Application Support/zoxide" ];
       read = [
         "~/.gitconfig" "~/.config/git"
