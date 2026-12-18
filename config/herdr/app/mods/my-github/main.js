@@ -475,9 +475,9 @@ export default class MyGitHub extends View {
           } else if (cmd === "open" && !this.typing && this.selected && (this.mode === "detail" || this.mode === "diff")) {
             const url = this.detail?.url || this.selected.url;
             openExternal(this.mode === "diff" && url ? `${url}/files` : url);
-          } else if (cmd === "merge" && !this.typing && this.mode === "detail" && this.selected && this.detail?.headRefOid && !this.actionBusy) {
+          } else if (cmd === "merge" && !this.typing && this.mode === "detail" && this.selected && !(this.detail ? this.detail.isDraft : this.selected.isDraft) && this.detail?.headRefOid && !this.actionBusy) {
             this.runPrAction("merge", cx);
-          } else if (cmd === "admin_merge" && !this.typing && this.mode === "detail" && this.selected && this.detail?.headRefOid && !this.actionBusy) {
+          } else if (cmd === "admin_merge" && !this.typing && this.mode === "detail" && this.selected && !(this.detail ? this.detail.isDraft : this.selected.isDraft) && this.detail?.headRefOid && !this.actionBusy) {
             this.runPrAction("admin-merge", cx);
           } else if (cmd === "close" && !this.typing && this.mode === "detail" && this.selected && !this.actionBusy) {
             this.runPrAction("close", cx);
@@ -848,6 +848,9 @@ export default class MyGitHub extends View {
     if (action === "approve") {
       return ["pr", "review", String(pr.number), "--repo", pr.repo, "--approve"];
     }
+    if (action === "ready") {
+      return ["pr", "ready", String(pr.number), "--repo", pr.repo];
+    }
     if (action === "close") {
       return ["pr", "close", String(pr.number), "--repo", pr.repo];
     }
@@ -893,6 +896,16 @@ export default class MyGitHub extends View {
           saveStoreCache(this.store);
           notifyStore(this.store);
           if (this.selected && prKey(this.selected) === targetKey) this.backToList(cx);
+        } else if (action === "ready") {
+          pr.isDraft = false;
+          const inList = this.store.prs.find(p => prKey(p) === targetKey);
+          if (inList) inList.isDraft = false;
+          if (this.detail && this.selected && prKey(this.selected) === targetKey) this.detail.isDraft = false;
+          const cached = this.store.detailCache.get(targetKey);
+          if (cached) cached.isDraft = false;
+          saveStoreCache(this.store);
+          notifyStore(this.store);
+          if (this.selected && prKey(this.selected) === targetKey) this.loadDetail(pr, cx);
         } else if (this.selected && prKey(this.selected) === targetKey) {
           this.loadDetail(pr, cx);
         }
@@ -1426,6 +1439,7 @@ export default class MyGitHub extends View {
     const own = this.isOwnPr(pr, d);
     const busy = this.actionBusy;
     const hasHead = Boolean(d?.headRefOid);
+    const isDraft = Boolean(d ? d.isDraft : pr.isDraft);
     const btn = (id, label, shortcut, fg, bg, border, disabled, onClick) =>
       h_flex().id(id).h(25).px(8).gap(4).items_center().rounded(6).text_size(11)
         .bg(disabled ? t.background : bg).border_1().border_color(disabled ? t.border : border)
@@ -1437,8 +1451,10 @@ export default class MyGitHub extends View {
 
     return h_flex().flex_none().px(8).py(6).gap(5).items_center().flex_wrap().border_t(1).border_color(t.border).bg(t.surface)
       .when(!own, el => el.child(btn("gh-act-approve", busy ? "…" : "Approve", null, t.ansi2, t.ansi2 + "22", t.ansi2 + "66", busy, cx => this.runPrAction("approve", cx))))
-      .child(btn("gh-act-merge", "Merge", "⌘M", t.ansi2, t.ansi2 + "1c", t.ansi2 + "55", busy || !hasHead, cx => this.runPrAction("merge", cx)))
-      .child(btn("gh-act-admin-merge", "Admin", "⇧⌘M", t.ansi3, t.ansi3 + "1c", t.ansi3 + "55", busy || !hasHead, cx => this.runPrAction("admin-merge", cx)))
+      .when(isDraft, el => el.child(btn("gh-act-ready", busy ? "…" : "Ready to review", null, t.ansi2, t.ansi2 + "1c", t.ansi2 + "55", busy, cx => this.runPrAction("ready", cx))))
+      .when(!isDraft, el => el
+        .child(btn("gh-act-merge", "Merge", "⌘M", t.ansi2, t.ansi2 + "1c", t.ansi2 + "55", busy || !hasHead, cx => this.runPrAction("merge", cx)))
+        .child(btn("gh-act-admin-merge", "Admin", "⇧⌘M", t.ansi3, t.ansi3 + "1c", t.ansi3 + "55", busy || !hasHead, cx => this.runPrAction("admin-merge", cx))))
       .child(div().flex_1())
       .child(btn("gh-act-close", "Close", "⌘C", t.ansi1, t.ansi1 + "18", t.ansi1 + "55", busy, cx => this.runPrAction("close", cx)));
   }
@@ -1830,10 +1846,10 @@ export default class MyGitHub extends View {
         if (ks === "cmd-d") {
           this.openDiff(cx);
           cx.stop_propagation();
-        } else if (ks === "cmd-m" && this.detail?.headRefOid && !this.actionBusy) {
+        } else if (ks === "cmd-m" && !(this.detail ? this.detail.isDraft : this.selected.isDraft) && this.detail?.headRefOid && !this.actionBusy) {
           this.runPrAction("merge", cx);
           cx.stop_propagation();
-        } else if (ks === "cmd-shift-m" && this.detail?.headRefOid && !this.actionBusy) {
+        } else if (ks === "cmd-shift-m" && !(this.detail ? this.detail.isDraft : this.selected.isDraft) && this.detail?.headRefOid && !this.actionBusy) {
           this.runPrAction("admin-merge", cx);
           cx.stop_propagation();
         } else if (ks === "cmd-c" && !this.actionBusy) {
