@@ -123,16 +123,24 @@ func autoAttachCoordinator(ctx context.Context, env sys.Env, store *swarm.Store,
 
 func swarmSnapshot(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []string) (int, error) {
 	all := !g.roomSet
+	noUsage := false
 	for _, a := range rest {
-		if a == "--all" {
+		switch a {
+		case "--all":
 			all = true
+		case "--no-usage":
+			noUsage = true
 		}
+	}
+	var meter swarm.Meter
+	if !noUsage {
+		meter = cost.NewMeter().Session
 	}
 	snap, err := store.LoadSnapshot(ctx, swarm.SnapshotOpts{
 		Room:     g.room,
 		All:      all,
 		MsgLimit: parseN(rest, 50),
-	}, cost.NewMeter().Session)
+	}, meter)
 	if err != nil {
 		return 1, err
 	}
