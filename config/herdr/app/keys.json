@@ -35,6 +35,7 @@
     "cmd-/": "app.help",
     "cmd-shift-/": "app.help",
     "cmd-b": "layout.toggle:sidebar",
+    "cmd-g": "my-tabs.toggle_github",
     "cmd-=": "app.zoom_in",
     "cmd-+": "app.zoom_in",
     "cmd--": "app.zoom_out",
@@ -121,5 +122,11 @@
     "cmd-left": "send:\u0001",
     "cmd-right": "send:\u0005",
     "cmd-backspace": "send:\u0015"
+  },
+  "mod:my-github": {
+    "cmd-d": "my-github.diff",
+    "cmd-m": "my-github.merge",
+    "cmd-shift-m": "my-github.admin_merge",
+    "cmd-c": "my-github.close"
   }
 }
