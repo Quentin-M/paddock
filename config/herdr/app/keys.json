@@ -125,6 +125,7 @@
   },
   "mod:my-github": {
     "cmd-d": "my-github.diff",
+    "cmd-o": "my-github.open",
     "cmd-m": "my-github.merge",
     "cmd-shift-m": "my-github.admin_merge",
     "cmd-c": "my-github.close"

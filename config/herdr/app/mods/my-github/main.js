@@ -2,13 +2,13 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Scrollbar, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, window, props, checking, settings, nextCommand } from "herdr";
 
-const CACHE_KEY = "my-github.prs.v3";
+const CACHE_KEY = "my-github.prs.v4";
 const POLL_MS = 90_000;
 const MAX_PRS = 500;
 const MAX_DIFF_ROWS = 1500;
 const MERGEABLE_BATCH = 18;
 
-const STORE_SYM = Symbol.for("my-github.store.v3");
+const STORE_SYM = Symbol.for("my-github.store.v4");
 
 const LIST_QUERY = `
 query($q: String!, $cursor: String, $first: Int!) {
@@ -24,7 +24,7 @@ query($q: String!, $cursor: String, $first: Int!) {
         isDraft
         updatedAt
         author { login }
-        repository { nameWithOwner }
+        repository { nameWithOwner isArchived }
         reviewDecision
         additions
         deletions
@@ -249,7 +249,7 @@ function shortRepo(repo) {
 }
 
 function parseSummary(node, prevByKey) {
-  if (!node?.number || !node.repository?.nameWithOwner) return null;
+  if (!node?.number || !node.repository?.nameWithOwner || node.repository.isArchived) return null;
   const repo = node.repository.nameWithOwner;
   const [owner, name] = repo.split("/");
   const k = `${repo}#${node.number}`;
@@ -392,7 +392,6 @@ export default class MyGitHub extends View {
     this.checksExpanded = false;
 
     // PR actions (approve / merge / admin-merge / close)
-    this.confirmAction = null; // "merge" | "admin-merge" | "close" | null
     this.actionBusy = false;
     this.actionError = null;
 
@@ -473,12 +472,15 @@ export default class MyGitHub extends View {
             this.handle.focus();
           } else if (cmd === "diff" && !this.typing && this.mode === "detail" && this.selected) {
             this.openDiff(cx);
+          } else if (cmd === "open" && !this.typing && this.selected && (this.mode === "detail" || this.mode === "diff")) {
+            const url = this.detail?.url || this.selected.url;
+            openExternal(this.mode === "diff" && url ? `${url}/files` : url);
           } else if (cmd === "merge" && !this.typing && this.mode === "detail" && this.selected && this.detail?.headRefOid && !this.actionBusy) {
-            this.confirmAction = "merge"; cx.notify();
+            this.runPrAction("merge", cx);
           } else if (cmd === "admin_merge" && !this.typing && this.mode === "detail" && this.selected && this.detail?.headRefOid && !this.actionBusy) {
-            this.confirmAction = "admin-merge"; cx.notify();
+            this.runPrAction("admin-merge", cx);
           } else if (cmd === "close" && !this.typing && this.mode === "detail" && this.selected && !this.actionBusy) {
-            this.confirmAction = "close"; cx.notify();
+            this.runPrAction("close", cx);
           }
         }
       });
@@ -583,8 +585,8 @@ export default class MyGitHub extends View {
       try {
         // Phase 1: fetch authored + review-requested in parallel WITHOUT mergeable (fast, no 502s)
         const [authored, reviewReqs] = await Promise.all([
-          fetchSource("is:open is:pr author:@me sort:updated-desc", "authored"),
-          fetchSource("is:open is:pr review-requested:@me sort:updated-desc", "review"),
+          fetchSource("is:open is:pr archived:false author:@me sort:updated-desc", "authored"),
+          fetchSource("is:open is:pr archived:false review-requested:@me sort:updated-desc", "review"),
         ]);
         if (seq !== store.fetchSeq) return;
 
@@ -661,7 +663,6 @@ export default class MyGitHub extends View {
     this.selected = pr;
     this.mode = "detail";
     this.filterOpen = false;
-    this.confirmAction = null;
     this.actionError = null;
     this.detailError = null;
     this.commentError = null;
@@ -872,13 +873,11 @@ export default class MyGitHub extends View {
       args = this.buildPrActionArgs(action, pr, d);
     } catch (e) {
       this.actionError = String(e?.message ?? e);
-      this.confirmAction = null;
       cx.notify();
       return;
     }
     this.actionBusy = true;
     this.actionError = null;
-    this.confirmAction = null;
     cx.notify();
 
     cx.spawn(async cx => {
@@ -1096,7 +1095,6 @@ export default class MyGitHub extends View {
     this.detailLoading = false;
     this.commentError = null;
     this.actionError = null;
-    this.confirmAction = null;
     this.inlineTarget = null;
     this.scrollBottomPending = 0;
     this.detailSeq++;
@@ -1111,11 +1109,6 @@ export default class MyGitHub extends View {
       this.reviewBodyState.blur();
       this.typing = false;
       this.handle.focus();
-      cx.notify();
-      return true;
-    }
-    if (this.confirmAction) {
-      this.confirmAction = null;
       cx.notify();
       return true;
     }
@@ -1433,24 +1426,6 @@ export default class MyGitHub extends View {
     const own = this.isOwnPr(pr, d);
     const busy = this.actionBusy;
     const hasHead = Boolean(d?.headRefOid);
-    const shortSha = d?.headRefOid ? d.headRefOid.slice(0, 7) : "";
-
-    if (this.confirmAction) {
-      const label = this.confirmAction === "admin-merge" ? `Admin merge @${shortSha}?`
-        : this.confirmAction === "merge" ? `Merge @${shortSha}?` : "Close this PR?";
-      const danger = this.confirmAction === "close" || this.confirmAction === "admin-merge";
-      return h_flex().flex_none().px(8).py(6).gap(6).items_center().border_t(1).border_color(t.border).bg(t.surface)
-        .child(div().text_size(11.5).font_semibold().text_color(danger ? t.ansi1 : t.foreground).flex_1().child(label))
-        .child(div().id("gh-act-cancel").h(24).px(8).flex().items_center().rounded(5).cursor_pointer()
-          .text_size(11).bg(t.raised).border_1().border_color(t.border).text_color(t.muted)
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { this.confirmAction = null; cx.notify(); }).child("Cancel"))
-        .child(div().id("gh-act-confirm").h(24).px(9).flex().items_center().rounded(5).cursor_pointer()
-          .text_size(11).font_semibold()
-          .bg(danger ? t.ansi1 : t.ansi2).text_color(t.background)
-          .on_click((_e, cx) => this.runPrAction(this.confirmAction, cx)).child("Confirm"));
-    }
-
     const btn = (id, label, shortcut, fg, bg, border, disabled, onClick) =>
       h_flex().id(id).h(25).px(8).gap(4).items_center().rounded(6).text_size(11)
         .bg(disabled ? t.background : bg).border_1().border_color(disabled ? t.border : border)
@@ -1462,10 +1437,10 @@ export default class MyGitHub extends View {
 
     return h_flex().flex_none().px(8).py(6).gap(5).items_center().flex_wrap().border_t(1).border_color(t.border).bg(t.surface)
       .when(!own, el => el.child(btn("gh-act-approve", busy ? "…" : "Approve", null, t.ansi2, t.ansi2 + "22", t.ansi2 + "66", busy, cx => this.runPrAction("approve", cx))))
-      .child(btn("gh-act-merge", "Merge", "⌘M", t.ansi2, t.ansi2 + "1c", t.ansi2 + "55", busy || !hasHead, cx => { this.confirmAction = "merge"; cx.notify(); }))
-      .child(btn("gh-act-admin-merge", "Admin", "⇧⌘M", t.ansi3, t.ansi3 + "1c", t.ansi3 + "55", busy || !hasHead, cx => { this.confirmAction = "admin-merge"; cx.notify(); }))
+      .child(btn("gh-act-merge", "Merge", "⌘M", t.ansi2, t.ansi2 + "1c", t.ansi2 + "55", busy || !hasHead, cx => this.runPrAction("merge", cx)))
+      .child(btn("gh-act-admin-merge", "Admin", "⇧⌘M", t.ansi3, t.ansi3 + "1c", t.ansi3 + "55", busy || !hasHead, cx => this.runPrAction("admin-merge", cx)))
       .child(div().flex_1())
-      .child(btn("gh-act-close", "Close", "⌘C", t.ansi1, t.ansi1 + "18", t.ansi1 + "55", busy, cx => { this.confirmAction = "close"; cx.notify(); }));
+      .child(btn("gh-act-close", "Close", "⌘C", t.ansi1, t.ansi1 + "18", t.ansi1 + "55", busy, cx => this.runPrAction("close", cx)));
   }
 
   renderDetail(t, bare, cx) {
@@ -1568,26 +1543,30 @@ export default class MyGitHub extends View {
       .on_mouse_down("left", () => { if (!this.typing) this.handle.focus(); })
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(10).gap(5).items_center()
         .when(!bare, el => el.border_b(1).border_color(t.border))
-        .child(h_flex().id("gh-back").h(24).px(6).gap(4).items_center().rounded(6).cursor_pointer()
+        .child(h_flex().id("gh-back").h(24).px(6).gap(4).items_center().rounded(6).cursor_pointer().flex_none()
           .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => this.backToList(cx))
           .child("←")
           .child(div().text_size(10).text_color(t.dim).child("Esc")))
-        .child(div().text_size(12).font_semibold().text_color(t.foreground).truncate().flex_1().child(`${pr.name} #${pr.number}`))
-        .child(h_flex().id("gh-open-diff").h(24).px(7).gap(4).items_center().rounded(6).cursor_pointer()
+        .child(div().text_size(12).font_semibold().text_color(t.foreground).truncate().flex_1().min_w(0).child(`${pr.name} #${pr.number}`))
+        .child(h_flex().id("gh-open-diff").h(24).px(7).gap(4).items_center().rounded(6).cursor_pointer().flex_none()
           .text_size(11).bg(t.raised).border_1().border_color(t.border).text_color(t.foreground)
           .hover(s => s.bg(t.hover).border_color(t.accent))
           .on_click((_e, cx) => this.openDiff(cx))
           .child("Diff")
           .when((d?.changedFiles ?? pr.changedFiles) > 0, el => el.child(div().text_size(10).text_color(t.dim).child(String(d?.changedFiles ?? pr.changedFiles))))
           .child(div().text_size(9.5).text_color(t.dim).child("⌘D")))
+        .child(h_flex().id("gh-open-ext").h(24).px(7).gap(4).items_center().rounded(6).cursor_pointer().flex_none()
+          .text_size(11).bg(t.raised).border_1().border_color(t.border).text_color(t.foreground)
+          .hover(s => s.bg(t.hover).border_color(t.accent))
+          .on_click(() => openExternal(d?.url || pr.url))
+          .child("Open")
+          .child(div().text_size(10).text_color(t.dim).child("↗"))
+          .child(div().text_size(9.5).text_color(t.dim).child("⌘O")))
         .when(this.detailLoading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.muted).spin(900)))
-        .child(div().id("gh-detail-refresh").size(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .child(div().id("gh-detail-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
           .text_size(13).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.loadDetail(pr, cx)).child("↻"))
-        .child(div().id("gh-open-ext").size(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
-          .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => openExternal(pr.url)).child("↗")))
+          .on_click((_e, cx) => this.loadDetail(pr, cx)).child("↻")))
       .when(Boolean(this.detailError), el => el.child(div().px(12).py(6).text_size(11).text_color(t.ansi1).bg(t.ansi1 + "14").border_b(1).border_color(t.border).child(this.detailError)))
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("gh-detail-scroll").absolute().inset_0().overflow_y_scroll().track_scroll(this.detailScroll).p(8).gap(8)
@@ -1723,16 +1702,20 @@ export default class MyGitHub extends View {
           .on_click((_e, cx) => this.backFromDiff(cx))
           .child("←")
           .child(div().text_size(10).text_color(t.dim).child("Esc")))
-        .child(div().text_size(12).font_semibold().text_color(t.foreground).truncate().flex_1().child(`Diff · #${pr.number}`))
-        .child(div().text_size(11).text_color(t.ansi2).child(`+${totalAdd}`))
-        .child(div().text_size(11).text_color(t.ansi1).child(`−${totalDel}`))
+        .child(div().text_size(12).font_semibold().text_color(t.foreground).truncate().flex_1().min_w(0).child(`Diff · #${pr.number}`))
+        .child(div().text_size(11).flex_none().text_color(t.ansi2).child(`+${totalAdd}`))
+        .child(div().text_size(11).flex_none().text_color(t.ansi1).child(`−${totalDel}`))
+        .child(h_flex().id("gh-diff-ext").h(24).px(7).gap(4).items_center().rounded(6).cursor_pointer().flex_none()
+          .text_size(11).bg(t.raised).border_1().border_color(t.border).text_color(t.foreground)
+          .hover(s => s.bg(t.hover).border_color(t.accent))
+          .on_click(() => openExternal(`${this.detail?.url || pr.url}/files`))
+          .child("Open")
+          .child(div().text_size(10).text_color(t.dim).child("↗"))
+          .child(div().text_size(9.5).text_color(t.dim).child("⌘O")))
         .when(this.diffLoading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.muted).spin(900)))
-        .child(div().id("gh-diff-refresh").size(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .child(div().id("gh-diff-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
           .text_size(13).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.loadDiff(pr, cx)).child("↻"))
-        .child(div().id("gh-diff-ext").size(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
-          .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => openExternal(`${pr.url}/files`)).child("↗")))
+          .on_click((_e, cx) => this.loadDiff(pr, cx)).child("↻")))
       .when(Boolean(this.diffError), el => el.child(div().px(12).py(6).text_size(11).text_color(t.ansi1).bg(t.ansi1 + "14").border_b(1).border_color(t.border).child(this.diffError)))
       .child(div().flex_none().h(Math.min(156, Math.max(40, this.diffFiles.length * 26 + 10))).relative().border_b(1).border_color(t.border)
         .child(v_flex().id("gh-diff-files").absolute().inset_0().overflow_y_scroll().p(4).gap(1)
@@ -1836,21 +1819,25 @@ export default class MyGitHub extends View {
           }
           return;
         }
-        if (this.typing || this.mode !== "detail" || !this.selected) return;
-        if (ks === "enter" && this.confirmAction && !this.actionBusy) {
-          this.runPrAction(this.confirmAction, cx);
+        if (this.typing || !this.selected) return;
+        if (ks === "cmd-o" && (this.mode === "detail" || this.mode === "diff")) {
+          const url = this.detail?.url || this.selected.url;
+          openExternal(this.mode === "diff" && url ? `${url}/files` : url);
           cx.stop_propagation();
-        } else if (ks === "cmd-d") {
+          return;
+        }
+        if (this.mode !== "detail") return;
+        if (ks === "cmd-d") {
           this.openDiff(cx);
           cx.stop_propagation();
         } else if (ks === "cmd-m" && this.detail?.headRefOid && !this.actionBusy) {
-          this.confirmAction = "merge"; cx.notify();
+          this.runPrAction("merge", cx);
           cx.stop_propagation();
         } else if (ks === "cmd-shift-m" && this.detail?.headRefOid && !this.actionBusy) {
-          this.confirmAction = "admin-merge"; cx.notify();
+          this.runPrAction("admin-merge", cx);
           cx.stop_propagation();
         } else if (ks === "cmd-c" && !this.actionBusy) {
-          this.confirmAction = "close"; cx.notify();
+          this.runPrAction("close", cx);
           cx.stop_propagation();
         }
       })
