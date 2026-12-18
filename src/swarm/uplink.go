@@ -123,7 +123,8 @@ func RunUplinks(ctx context.Context, store *Store, cfg OvermindConfig) {
 	}
 }
 
-func runOneUplink(ctx context.Context, store *Store, client *OvermindClient, u Uplink) {
+func runOneUplink(parentCtx context.Context, store *Store, client *OvermindClient, u Uplink) {
+	ctx, cancel := context.WithCancel(parentCtx)
 	var wg sync.WaitGroup
 	for _, rm := range u.WatchRooms {
 		room := rm
@@ -134,7 +135,7 @@ func runOneUplink(ctx context.Context, store *Store, client *OvermindClient, u U
 		}()
 	}
 	defer wg.Wait()
-
+	defer cancel()
 	lastStatus := ""
 	lastSummary := ""
 	lastHB := time.Time{}

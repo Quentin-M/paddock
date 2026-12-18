@@ -384,3 +384,79 @@ func TestWaitWithHubsIsolatesCursorsAcrossLocalRooms(t *testing.T) {
 		t.Fatalf("proj-b got %+v (err=%v), want broadcast ping", resB, err)
 	}
 }
+
+func TestRunUplinksReconcilesReplacementAfterFinish(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv, err := NewOvermindServer(ServerConfig{
+		Listen:       "127.0.0.1:0",
+		BearerTokens: map[string]string{"tok-alice": "alice@example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	s := open(t, t.TempDir())
+	if _, err := s.Join(ctx, JoinOpts{Room: "r1", Agent: "coordinator", Role: "coordinator"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertUplink(ctx, Uplink{
+		LocalRoom: "r1", Hub: "team", QueenID: "alice:r1", Agent: "coordinator",
+		Repos: []string{"org/app"}, WatchRooms: []string{"repo:org/app"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := OvermindConfig{Hubs: map[string]HubConfig{"team": {URL: ts.URL, Token: "tok-alice"}}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunUplinks(ctx, s, cfg)
+	}()
+
+	client, err := NewOvermindClient("team", HubConfig{URL: ts.URL, Token: "tok-alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitQueen := func(wantID string) {
+		t.Helper()
+		dl := time.Now().Add(4 * time.Second)
+		for {
+			qs, err := client.ListQueens(ctx, "", "", "", "")
+			if err == nil && len(qs) == 1 && qs[0].QueenID == wantID {
+				return
+			}
+			if time.Now().After(dl) {
+				t.Fatalf("timed out waiting for queen %q, got %+v", wantID, qs)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+
+	waitQueen("alice:r1")
+	if _, err := s.FinishRoom(ctx, "r1", "coordinator", "done"); err != nil {
+		t.Fatal(err)
+	}
+	// Reconcile must not hang on r1's SSE watcher and must pick up r2.
+	if _, err := s.Join(ctx, JoinOpts{Room: "r2", Agent: "coordinator", Role: "coordinator"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertUplink(ctx, Uplink{
+		LocalRoom: "r2", Hub: "team", QueenID: "alice:r2", Agent: "coordinator",
+		Repos: []string{"org/app"}, WatchRooms: []string{"repo:org/app"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitQueen("alice:r2")
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunUplinks hung on shutdown")
+	}
+}
