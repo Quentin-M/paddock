@@ -30,7 +30,7 @@ One entry per assignment. Confidence is how sure you are of all five facts toget
 const TrackCap = 8000
 
 // MaxTokens bounds the classifier's reply, reasoning included.
-const MaxTokens = 2048
+const MaxTokens = 8192
 
 // Facts is what the classifier answers about one assignment.
 type Facts struct {

@@ -1,6 +1,6 @@
 advisors:
   - name: "reviewer [agent-end]"
-    model: agentgateway/claude-opus-5-5:high
+    model: "@review:high"
     reviewMode: agent-end
   - name: "advisor [turn]"
     reviewInterval: 5

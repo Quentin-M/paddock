@@ -19,12 +19,13 @@ import {
 } from "./paddock-reload.ts";
 const TEXT_CAP = 4000;
 const CLASSIFIER_TIMEOUT_MS = 30000;
-const CLASSIFIER_MAX_TOKENS = 2048;
+const CLASSIFIER_MAX_TOKENS = 8192;
 const RETRY_NAME = /^(.+)~(\d+)$/;
 const REWORK_TURNS = 5;
 const SELECTOR = /(?::(?:raw|[-+\d,]+))+$/;
 const FACTS = ["review", "security", "design", "code", "mutates"];
 const REVIEW_TIER = "fixed:reviewer";
+const FILE_REF = /[\w.-]+\/[\w.-]|\b[\w-]+\.[a-z][a-z0-9]{0,4}\b/i;
 
 /** Replaceable seams: tests swap the model call. */
 export const deps = {
@@ -432,6 +433,7 @@ export function create(pi, config, state = createRouteState(shared)) {
       prompt: `${config.prompt}\n\n${user}`,
       reply: textOf(message),
       stop_reason: message.stopReason ?? "",
+      output_tokens: message.usage?.output ?? null,
       latency_ms: Date.now() - started,
       byIndex: new Map(),
       error: "",
@@ -445,8 +447,9 @@ export function create(pi, config, state = createRouteState(shared)) {
   }
 
   /** The models that wrote what a review item names: this agent's routed children whose name, decision or
-   * edited paths the item mentions, plus this agent's own model when it edited those paths too. Unknown
-   * when no child matches or a matched author's model is unknown, so the reviewer falls back to the default. */
+   * edited paths the item mentions, plus this agent's own model when it edited those paths. An item naming
+   * no child and no file reviews this agent's whole diff: every edited child, plus this agent if it edited.
+   * Unknown when nothing matches or a matched author's model is unknown, so the reviewer falls back to the default. */
   function authorsOf(ctx, item) {
     const text = [item?.shared, item?.task].filter(Boolean).join("\n");
     const lowered = text.toLowerCase();
@@ -454,20 +457,19 @@ export function create(pi, config, state = createRouteState(shared)) {
     const named = p => text.includes(p) || text.includes(relative(cwd, p));
     const mentions = n => Boolean(n) && new RegExp(`(?<![\\w~-])${escaped(n.toLowerCase())}(?![\\w~-])`).test(lowered);
     const self = ctx.agent.id ?? "";
-    const matched = proc.records.filter(
-      r =>
-        r.parent === self &&
-        r.edited &&
-        !Object.hasOwn(REVIEWERS, r.agent) &&
-        (text.includes(r.decision) || mentions(r.name) || mentions(r.agentId) || [...r.paths].some(named)),
+    const children = proc.records.filter(r => r.parent === self && r.edited && !Object.hasOwn(REVIEWERS, r.agent));
+    const own = [...(proc.edits.get(self) ?? [])];
+    const byText = children.filter(
+      r => text.includes(r.decision) || mentions(r.name) || mentions(r.agentId) || [...r.paths].some(named),
     );
-    if (matched.length === 0 || matched.some(r => !r.model)) return [];
+    const paths = new Set(byText.flatMap(r => [...r.paths]));
+    const ownNamed = own.some(p => paths.has(p) || named(p));
+    const whole = byText.length === 0 && !ownNamed && !FILE_REF.test(text);
+    const matched = whole ? children : byText;
+    const selfWrote = whole ? own.length > 0 : ownNamed;
+    if ((matched.length === 0 && !selfWrote) || matched.some(r => !r.model) || (selfWrote && !ctx.model)) return [];
     const models = matched.map(r => r.model);
-    const paths = new Set(matched.flatMap(r => [...r.paths]));
-    if ([...(proc.edits.get(self) ?? [])].some(p => paths.has(p) || named(p))) {
-      if (!ctx.model) return [];
-      models.push(`${ctx.model.provider}/${ctx.model.id}`);
-    }
+    if (selfWrote) models.push(`${ctx.model.provider}/${ctx.model.id}`);
     return [...new Set(models)];
   }
 
@@ -591,6 +593,7 @@ export function create(pi, config, state = createRouteState(shared)) {
           prompt: batch.prompt,
           reply: batch.reply,
           stop_reason: batch.stop_reason,
+          output_tokens: batch.output_tokens,
           latency_ms: batch.latency_ms,
           facts: facts ?? null,
         };

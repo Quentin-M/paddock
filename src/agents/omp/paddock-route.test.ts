@@ -913,12 +913,14 @@ describe("fixed arms", () => {
     expect(decision.classifier).toBeUndefined();
   });
 
-  test("a review names its authors: the matched worker, plus the parent when it edited the same files", async () => {
+  test("a review names its authors: the matched worker, the parent when it edited the same files, else the whole diff", async () => {
     await taskSpawn("a1", "Fix", "patch the lexer");
     mount().tool_result({ toolName: "edit", input: {}, details: { path: "/repo/lexer.go" }, isError: false }, ctxOf("sub", "Fix", userPrompt("patch the lexer")));
     await reviewerSpawn("a2", "Rev", "review what Fix did");
     expect(sentAuthors()).toEqual(["gw/hydrogen"]);
-    await reviewerSpawn("a3", "Rev2", "review the prefix handling");
+    await reviewerSpawn("a3", "Rev2", "review the current working-tree diff");
+    expect(sentAuthors()).toEqual(["gw/hydrogen"]);
+    await reviewerSpawn("a3b", "Rev2b", "audit docs/guide.md and https://github.com/o/r/pull/1");
     expect(sentAuthors()).toEqual([]);
     const main = { ...ctxOf(), model: { provider: "gw", id: "neon" } };
     handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/lexer.go" }, isError: false }, main);
@@ -926,6 +928,11 @@ describe("fixed arms", () => {
     expect(sentAuthors()).toEqual(["gw/hydrogen", "gw/neon"]);
     await reviewerSpawn("a5", "Rev4", "review lexer.go", ctxOf());
     expect(sentAuthors()).toEqual([]);
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/parser.go" }, isError: false }, main);
+    await reviewerSpawn("a6", "Rev5", "review parser.go", main);
+    expect(sentAuthors()).toEqual(["gw/neon"]);
+    await reviewerSpawn("a7", "Rev6", "review the uncommitted diff", main);
+    expect(sentAuthors()).toEqual(["gw/hydrogen", "gw/neon"]);
   });
 
   test("explicit models, other agents and eval spawns are left alone; task agents still classify", async () => {
