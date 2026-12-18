@@ -379,7 +379,7 @@ export default class MyGitHub extends View {
     this.locKey = null;
     this.currentRepo = null;
     this.filterMode = "auto"; // "auto" | "all" | "custom"
-    this.scopeFilter = "both"; // "both" | "authored" | "review"
+    this.scopeFilter = "authored"; // "both" | "authored" | "review"
     this.selectedRepos = new Set();
     this.filterOpen = false;
     this.collapsedRepos = new Set();
