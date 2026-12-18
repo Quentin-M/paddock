@@ -6,7 +6,7 @@ const CACHE_KEY = "my-swarm.snap.v3";
 const STORE_SYM = Symbol.for("my-swarm.store.v3");
 const EVENT_POLL_MS = 3_000;
 const HUBS_POLL_MS = 60_000;
-const SNAP_POLL_MS = 90_000;
+const SNAP_POLL_MS = 15_000;
 const SNAP_TIMEOUT_MS = 30_000;
 const FAST_TIMEOUT_MS = 12_000;
 const MAX_MSGS = 120;
@@ -409,7 +409,7 @@ export default class MySwarm extends View {
     store.error = null;
     notifyStore(store);
     try {
-      const res = await exec("paddock", ["swarm", "snapshot", "--all", "-n", "80"], { timeout: SNAP_TIMEOUT_MS });
+      const res = await exec("paddock", ["swarm", "snapshot", "--all", "--no-usage", "-n", "80"], { timeout: SNAP_TIMEOUT_MS });
       if (res.code !== 0) throw new Error((res.stderr || res.stdout || `exit ${res.code}`).trim());
       const snap = JSON.parse(res.stdout || "{}");
       store.seq = snap.seq ?? store.seq;
@@ -645,89 +645,102 @@ export default class MySwarm extends View {
     return n;
   }
 
-  // ---- Bar 1: Single top header (40px) ----
+  // ---- Unified single top bar (40px): local swarm pills + overmind room pills + contextual tabs ----
 
-  renderHeader(t, bare) {
+  renderBar(t, bare, broods, current, hub) {
     const active = this.activeBroods();
     const inactiveCount = Math.max(0, (this.store.broods ?? []).length - active.length);
-    const peers = this.totalPeers();
+    const hubNames = this.allHubNames();
+    const hubItems = [];
+    for (const hn of hubNames) {
+      const snap = (this.store.hubs ?? []).find(h => h.name === hn) ?? { name: hn, peers: [], rooms: [], messages: [] };
+      const health = (this.store.hubHealth ?? []).find(h => h.name === hn) ?? null;
+      for (const r of this.hubRoomList({ ...snap, health })) {
+        hubItems.push({ hub: hn, room: r });
+      }
+    }
 
-    const segBtn = (id, label, count) => {
-      const on = this.scope === id;
-      return h_flex().id(`sw-scope-${id}`).h(24).px(8).gap(5).items_center().rounded(5).cursor_pointer()
-        .text_size(11.5).font_medium()
-        .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
-        .border_1().border_color(on ? t.accent : t.border)
-        .hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { this.scope = id; this.actionError = null; cx.notify(); })
-        .child(label)
-        .when(count > 0, el => el.child(div().text_size(10).text_color(t.dim).child(`${count}`)));
-    };
-
-    return h_flex().h(bare ? 32 : 40).flex_none().px(12).gap(6).items_center()
-      .when(!bare, el => el.border_b(1).border_color(t.border))
-      .child(svg("mods/my-swarm/swarm.svg").size(14).flex_none().text_color(this.scope === "overmind" ? t.ansi5 : t.accent))
-      .child(segBtn("local", "Swarms", active.length))
-      .child(segBtn("overmind", "Overmind", peers))
-      .child(div().flex_1())
-      .when(this.scope === "local" && inactiveCount > 0, el => el.child(
-        div().id("sw-inactive-toggle").h(22).px(6).flex().items_center().rounded(5).cursor_pointer()
-          .text_size(10.5).text_color(this.showInactive ? t.foreground : t.dim)
-          .bg(this.showInactive ? t.selected : t.background)
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { this.showInactive = !this.showInactive; cx.notify(); })
-          .child(this.showInactive ? "Hide old" : `+${inactiveCount} old`)
-      ))
-      .when(this.store.loading || this.store.hubsLoading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.muted).spin(900)))
-      .child(div().id("sw-refresh").size(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
-        .text_size(13).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { this.refreshHubs(cx); this.refreshSnapshot(cx); }).child("↻"));
-  }
-
-  // ---- Bar 2 (Local): Rooms + Feed/Logs toggle in one 34px row ----
-
-  renderLocalBar(broods, current, t) {
-    const modeBtn = (id, label) => {
-      const on = this.localTab === id;
-      return div().id(`sw-ltab-${id}`).h(22).px(7).flex().items_center().rounded(5).cursor_pointer().text_size(11)
+    const rightTab = (id, label, activeId, onPick) => {
+      const on = activeId === id;
+      return div().id(`sw-rtab-${id}`).h(22).px(7).flex().items_center().rounded(5).cursor_pointer().text_size(11)
         .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => {
-          this.localTab = id;
-          if (id === "logs" && !this.logAgent && current?.members?.length) {
-            const first = current.members.find(m => m.role !== "coordinator") ?? current.members[0];
-            this.loadLogs(current.room.name, first.agent, cx);
-          } else {
-            cx.notify();
-          }
-        })
+        .on_click(onPick)
         .child(label);
     };
 
-    return h_flex().h(34).flex_none().w_full().px(10).gap(6).items_center().bg(t.surface).border_b(1).border_color(t.border)
+    return h_flex().h(bare ? 34 : 40).flex_none().w_full().px(10).gap(6).items_center()
+      .bg(t.surface).when(!bare, el => el.border_b(1).border_color(t.border))
       .child(div().flex_1().min_w(0).h_full()
-        .child(h_flex().id("sw-rooms-strip").size_full().gap(4).items_center().overflow_x_scrollbar().track_scroll(this.roomsScroll)
+        .child(h_flex().id("sw-unified-strip").size_full().gap(5).items_center().overflow_x_scrollbar().track_scroll(this.roomsScroll)
           .children(broods.map(b => {
             const name = b.room.name;
-            const on = current?.room?.name === name;
-            return h_flex().id(`sw-room-${name}`).h(24).px(7).gap(5).flex_none().items_center().rounded(5).cursor_pointer()
+            const on = this.scope === "local" && current?.room?.name === name;
+            return h_flex().id(`sw-u-local-${name}`).h(25).px(7).gap(5).flex_none().items_center().rounded(5).cursor_pointer()
               .text_size(11.5).border_1().border_color(on ? t.accent : t.border)
               .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
               .hover(s => s.bg(t.hover).text_color(t.foreground))
               .on_click((_e, cx) => {
+                this.scope = "local";
                 this.selectedRoom = name;
                 this.sendTo = "all";
                 this.confirmStop = null;
                 this.logAgent = null;
                 this.logText = "";
+                this.actionError = null;
                 cx.notify();
               })
-              .child(div().size(6).rounded(3).flex_none().bg(broodDotColor(b, t)))
-              .child(div().max_w(160).truncate().child(name));
+              .child(svg("mods/my-swarm/swarm.svg").size(12).flex_none().text_color(broodDotColor(b, t)))
+              .child(div().max_w(160).truncate().child(name.replace(/^swarm-/, "")));
+          }))
+          .children(hubItems.map(item => {
+            const on = this.scope === "overmind" && this.selectedHub === item.hub && this.selectedHubRoom === item.room;
+            return h_flex().id(`sw-u-hub-${item.hub}-${item.room}`).h(25).px(7).gap(5).flex_none().items_center().rounded(5).cursor_pointer()
+              .text_size(11.5).border_1().border_color(on ? t.ansi5 : t.border)
+              .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
+              .hover(s => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => {
+                this.scope = "overmind";
+                this.selectedHub = item.hub;
+                this.selectedHubRoom = item.room;
+                this.omSendTo = "all";
+                this.confirmDetach = null;
+                this.actionError = null;
+                cx.notify();
+              })
+              .child(svg("mods/my-swarm/overmind.svg").size(12).flex_none().text_color(t.ansi5))
+              .child(div().max_w(130).truncate().child(shortRoom(item.room)));
           }))))
-      .child(h_flex().gap(3).flex_none().items_center()
-        .child(modeBtn("feed", "Feed"))
-        .child(modeBtn("logs", "Logs")));
+      .when(inactiveCount > 0, el => el.child(
+        div().id("sw-inactive-toggle").h(22).px(6).flex_none().flex().items_center().rounded(5).cursor_pointer()
+          .text_size(10.5).text_color(this.showInactive ? t.foreground : t.dim)
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { this.showInactive = !this.showInactive; cx.notify(); })
+          .child(this.showInactive ? "Hide old" : `+${inactiveCount} old`)
+      ))
+      .when(this.scope === "local" && Boolean(current), el => el.child(
+        h_flex().gap(2).flex_none().items_center()
+          .child(rightTab("feed", "Feed", this.localTab, (_e, cx) => { this.localTab = "feed"; cx.notify(); }))
+          .child(rightTab("logs", "Logs", this.localTab, (_e, cx) => {
+            this.localTab = "logs";
+            if (!this.logAgent && current?.members?.length) {
+              const first = current.members.find(m => m.role !== "coordinator") ?? current.members[0];
+              this.loadLogs(current.room.name, first.agent, cx);
+            } else cx.notify();
+          }))
+      ))
+      .when(this.scope === "overmind" && Boolean(hub), el => {
+        const roomPeers = (hub?.peers ?? []).filter(p => this.selectedHubRoom === "all" || (p.rooms ?? []).includes(this.selectedHubRoom));
+        return el.child(
+          h_flex().gap(2).flex_none().items_center()
+            .child(rightTab("feed", "Feed", this.omTab, (_e, cx) => { this.omTab = "feed"; cx.notify(); }))
+            .child(rightTab("peers", `Peers (${roomPeers.length})`, this.omTab, (_e, cx) => { this.omTab = "peers"; cx.notify(); }))
+        );
+      })
+      .when(this.store.loading || this.store.hubsLoading, el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.muted).spin(900)))
+      .child(div().id("sw-refresh").size(22).flex_none().flex().items_center().justify_center().rounded(5).cursor_pointer()
+        .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { this.refreshHubs(cx); this.refreshSnapshot(cx); }).child("↻"));
   }
 
   // ---- Local Drones (compact 1-line rows) ----
@@ -851,47 +864,6 @@ export default class MySwarm extends View {
         .child(Scrollbar.vertical("sw-logs-scroll").absolute().inset_0()));
   }
 
-  // ---- Bar 2 (Overmind): Rooms + Feed/Peers in ONE 34px row (no URL, no hub bar when single hub) ----
-
-  renderOvermindBar(hub, t) {
-    const names = this.allHubNames();
-    const rooms = this.hubRoomList(hub);
-    const chip = (id, label) => {
-      const on = this.selectedHubRoom === id;
-      return div().id(`om-rm-${id}`).h(22).px(7).flex().items_center().rounded(5).flex_none().cursor_pointer().text_size(11)
-        .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
-        .border_1().border_color(on ? t.accent : t.border)
-        .hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { this.selectedHubRoom = id; cx.notify(); })
-        .child(label);
-    };
-    const tabBtn = (id, label) => {
-      const on = this.omTab === id;
-      return div().id(`om-tab-${id}`).h(22).px(7).flex().items_center().rounded(5).cursor_pointer().text_size(11)
-        .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { this.omTab = id; cx.notify(); })
-        .child(label);
-    };
-
-    return h_flex().h(34).flex_none().w_full().px(10).gap(6).items_center().bg(t.surface).border_b(1).border_color(t.border)
-      .when(names.length > 1, el => el.child(
-        h_flex().gap(3).flex_none().items_center().children(names.map(n => {
-          const on = n === hub.name;
-          return div().id(`om-hub-${n}`).h(22).px(6).flex().items_center().rounded(5).cursor_pointer().text_size(11)
-            .bg(on ? t.selected : t.background).text_color(on ? t.ansi5 : t.muted)
-            .on_click((_e, cx) => { this.selectedHub = n; this.selectedHubRoom = "all"; this.omSendTo = "all"; cx.notify(); })
-            .child(`@${n}`);
-        }))
-      ))
-      .child(div().flex_1().min_w(0).h_full()
-        .child(h_flex().id("om-rooms-strip").size_full().gap(4).items_center().overflow_x_scrollbar().track_scroll(this.omRoomsScroll)
-          .child(chip("all", "All"))
-          .children(rooms.map(r => chip(r, shortRoom(r))))))
-      .child(h_flex().gap(3).flex_none().items_center()
-        .child(tabBtn("feed", "Feed"))
-        .child(tabBtn("peers", `Peers (${(hub.peers ?? []).length})`)));
-  }
 
   // ---- Overmind Feed ----
 
@@ -1002,18 +974,28 @@ export default class MySwarm extends View {
     const current = this.currentBrood();
     const hub = this.currentHub();
 
+    if (this.scope === "local" && !current && hub) {
+      const rooms = this.hubRoomList(hub);
+      if (rooms.length) {
+        this.scope = "overmind";
+        if (this.selectedHubRoom === "all") this.selectedHubRoom = rooms[0];
+      }
+    } else if (this.scope === "overmind" && hub && this.selectedHubRoom === "all") {
+      const rooms = this.hubRoomList(hub);
+      if (rooms.length) this.selectedHubRoom = rooms[0];
+    }
+
     return v_flex().id("my-swarm").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.handle)
-      .child(this.renderHeader(t, bare))
+      .child(this.renderBar(t, bare, broods, current, hub))
       .when(Boolean(this.store.error), el => el.child(
         div().px(12).py(5).text_size(11).text_color(t.ansi1).bg(t.ansi1 + "14").border_b(1).border_color(t.border).child(this.store.error)
       ))
       .when(this.scope === "local", el => el
-        .when(broods.length > 0, el => el.child(this.renderLocalBar(broods, current, t)))
         .when(!current, el => el.child(
           v_flex().flex_1().items_center().justify_center().gap(6).p(20)
             .child(div().text_size(12.5).text_color(t.muted).child(this.store.loading ? "Loading swarms…" : "No active swarms"))
-            .child(div().text_size(11).text_color(t.dim).child("Start one with /swarm or click +old above"))
+            .child(div().text_size(11).text_color(t.dim).child("Start one with /swarm or click +old"))
         ))
         .when(Boolean(current), el => el
           .when(this.localTab === "feed", el => {
@@ -1032,7 +1014,6 @@ export default class MySwarm extends View {
           );
         }
         return el
-          .child(this.renderOvermindBar(hub, t))
           .when(this.omTab === "feed", el => el
             .child(this.renderHubFeed(hub, t))
             .child(this.renderHubComposer(hub, t)))
