@@ -29,24 +29,50 @@ export default class Tabs extends View {
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
+    try { this.panelWidths = JSON.parse(localStorage.getItem("panelWidths") ?? "{}"); } catch { this.panelWidths = {}; }
+    if (!this.panelWidths || typeof this.panelWidths !== "object") this.panelWidths = {};
+    if (typeof this.panelWidths.narrow !== "number") this.panelWidths.narrow = 368;
+    if (typeof this.panelWidths.wide !== "number") this.panelWidths.wide = 680;
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     if (!checking()) {
       cx.spawn(async () => {
         for (;;) {
           const cmd = await nextCommand();
-          if (cmd === "toggle_github") {
-            const root = layout(), panel = find(root, "panel"), body = find(root, "panel-body");
-            const on = panel && !panel.hidden && body?.active === "github";
-            if (on) run("layout.hide", { id: "panel" });
-            else {
-              run("layout.select", { stack: "panel-body", child: "github" });
-              run("layout.show", { id: "panel" });
-              run("my-github.focus");
-            }
+          const toggleMap = {
+            toggle_github: ["github", "my-github.focus"],
+            toggle_swarm: ["swarm", "my-swarm.focus"],
+          };
+          if (toggleMap[cmd]) {
+            const [id, focusCmd] = toggleMap[cmd];
+            this.togglePanel(id, focusCmd);
           }
         }
       });
     }
+  }
+
+  isWidePanel(id) {
+    return id === "swarm";
+  }
+
+  openPanel(id, focusCmd) {
+    const root = layout(), panel = find(root, "panel");
+    const wantWide = this.isWidePanel(id);
+    const targetPx = wantWide ? this.panelWidths.wide : this.panelWidths.narrow;
+    if (panel && typeof panel.size?.px === "number" && Math.abs(panel.size.px - targetPx) > 8) {
+      this.resizePendingUntil = Date.now() + 600;
+      run("layout.resize", { id: "panel", px: targetPx });
+    }
+    run("layout.select", { stack: "panel-body", child: id });
+    run("layout.show", { id: "panel" });
+    if (focusCmd) run(focusCmd);
+  }
+
+  togglePanel(id, focusCmd) {
+    const root = layout(), panel = find(root, "panel"), body = find(root, "panel-body");
+    const on = panel && !panel.hidden && body?.active === id;
+    if (on) run("layout.hide", { id: "panel" });
+    else this.openPanel(id, focusCmd);
   }
 
   wheel(e) {
@@ -76,7 +102,7 @@ export default class Tabs extends View {
         const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
         if (want !== now) {
           this.pending = { want, until: Date.now() + 1000 };
-          if (want) { run("layout.select", { stack: "panel-body", child: want }); run("layout.show", { id: "panel" }); }
+          if (want) this.openPanel(want, null);
           else run("layout.hide", { id: "panel" });
           return;
         }
@@ -85,6 +111,13 @@ export default class Tabs extends View {
     if (this.pending) {
       if (this.pending.want !== now && Date.now() < this.pending.until) return;
       this.pending = null;
+    }
+    if (now && typeof panel.size?.px === "number" && Date.now() > (this.resizePendingUntil ?? 0)) {
+      const bucket = this.isWidePanel(now) ? "wide" : "narrow";
+      if (this.panelWidths[bucket] !== panel.size.px) {
+        this.panelWidths[bucket] = panel.size.px;
+        localStorage.setItem("panelWidths", JSON.stringify(this.panelWidths));
+      }
     }
     if (this.panels[space.id] === now) return;
     this.panels[space.id] = now;
@@ -132,7 +165,10 @@ export default class Tabs extends View {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const basePanels = shared("workspace.panels") ?? ["files", "changes"];
-    const enabled = basePanels.includes("github") ? basePanels : [...basePanels, "github"];
+    const enabled = [...basePanels];
+    for (const extra of ["github", "swarm"]) {
+      if (!enabled.includes(extra)) enabled.push(extra);
+    }
     this.syncPanel(space, panel, body, enabled);
     const panelButton = (id, label, icon, shortcut) => {
       const on = panel && !panel.hidden && body?.active === id;
@@ -140,12 +176,9 @@ export default class Tabs extends View {
         .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click(() => {
+          const focusMap = { github: "my-github.focus", swarm: "my-swarm.focus" };
           if (on) run("layout.hide", { id: "panel" });
-          else {
-            run("layout.select", { stack: "panel-body", child: id });
-            run("layout.show", { id: "panel" });
-            if (id === "github") run("my-github.focus");
-          }
+          else this.openPanel(id, focusMap[id] ?? null);
         }).child(svg(icon).size(14)).child(label)
         .when(Boolean(shortcut), el => el.child(div().text_size(10).text_color(t.dim).child(shortcut)));
     };
@@ -159,6 +192,7 @@ export default class Tabs extends View {
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(enabled.includes("github"), el => el.child(panelButton("github", "GitHub", "mods/my-github/github.svg", "⌘G")))
+      .when(enabled.includes("swarm"), el => el.child(panelButton("swarm", "Swarm", "mods/my-swarm/swarm.svg", "⇧⌘S")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

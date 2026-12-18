@@ -36,6 +36,7 @@
     "cmd-shift-/": "app.help",
     "cmd-b": "layout.toggle:sidebar",
     "cmd-g": "my-tabs.toggle_github",
+    "cmd-shift-s": "my-tabs.toggle_swarm",
     "cmd-=": "app.zoom_in",
     "cmd-+": "app.zoom_in",
     "cmd--": "app.zoom_out",
@@ -129,5 +130,9 @@
     "cmd-m": "my-github.merge",
     "cmd-shift-m": "my-github.admin_merge",
     "cmd-c": "my-github.close"
+  }
+  ,
+  "mod:my-swarm": {
+    "cmd-r": "my-swarm.refresh"
   }
 }
