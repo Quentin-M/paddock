@@ -108,9 +108,6 @@ func (s *Store) send(ctx context.Context, opts SendOpts) (Message, error) {
 			return Message{}, errors.New("swarm: --urgent cannot be used with --to all")
 		}
 	}
-	if err := s.ensureRoom(ctx, opts.Room); err != nil {
-		return Message{}, err
-	}
 	now := s.nowMs()
 	proof := ""
 	if opts.TurnToken != "" {
@@ -120,24 +117,35 @@ func (s *Store) send(ctx context.Context, opts SendOpts) (Message, error) {
 	if opts.Urgent {
 		urgentInt = 1
 	}
-	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO messages(room, sender, to_list, cc_list, topic, kind, urgent, reply_to, sha, status, body, proof, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		opts.Room, opts.From, opts.To, opts.CC, opts.Topic, opts.Kind, urgentInt, opts.ReplyTo, opts.SHA, opts.Status, opts.Body, proof, now)
-	if err != nil {
-		return Message{}, err
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return Message{}, err
-	}
-	_, _ = s.db.ExecContext(ctx, `UPDATE rooms SET updated_at = ? WHERE name = ?`, now, opts.Room)
-	_ = s.TouchPresence(ctx, opts.Room, opts.From)
-	return Message{
-		ID: id, Room: opts.Room, From: opts.From, To: opts.To, CC: opts.CC,
-		Topic: opts.Topic, Kind: opts.Kind, Urgent: opts.Urgent, ReplyTo: opts.ReplyTo,
-		SHA: opts.SHA, Status: opts.Status, Body: opts.Body, CreatedAt: now,
-	}, nil
+	var out Message
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := s.ensureRoomTx(ctx, tx, opts.Room); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO messages(room, sender, to_list, cc_list, topic, kind, urgent, reply_to, sha, status, body, proof, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			opts.Room, opts.From, opts.To, opts.CC, opts.Topic, opts.Kind, urgentInt, opts.ReplyTo, opts.SHA, opts.Status, opts.Body, proof, now)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE rooms SET updated_at = ? WHERE name = ?`, now, opts.Room); err != nil {
+			return err
+		}
+		_, _ = tx.ExecContext(ctx, `UPDATE members SET last_seen = ? WHERE room = ? AND agent = ?`, now, opts.Room, opts.From)
+		out = Message{
+			ID: id, Room: opts.Room, From: opts.From, To: opts.To, CC: opts.CC,
+			Topic: opts.Topic, Kind: opts.Kind, Urgent: opts.Urgent, ReplyTo: opts.ReplyTo,
+			SHA: opts.SHA, Status: opts.Status, Body: opts.Body, CreatedAt: now,
+		}
+		_, err = s.appendEventTx(ctx, tx, "local", opts.Room, "message", out)
+		return err
+	})
+	return out, err
 }
 
 func matchesTarget(list, agent, grp string) bool {
@@ -342,6 +350,95 @@ func (s *Store) Wait(ctx context.Context, opts ReadOpts) ([]Message, int, error)
 				return nil, ExitTimeout, nil
 			}
 			return nil, ExitTimeout, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+type WaitResult struct {
+	Messages    []Message    `json:"messages,omitempty"`
+	HubMessages []HubMessage `json:"hub_messages,omitempty"`
+	Code        int          `json:"code"`
+}
+
+// WaitWithHubs blocks until a local waking message or (when includeHubs is true) a watched Overmind
+// hub message arrives for any active uplink on opts.Room.
+func (s *Store) WaitWithHubs(ctx context.Context, opts ReadOpts, includeHubs bool) (WaitResult, error) {
+	if !includeHubs {
+		msgs, code, err := s.Wait(ctx, opts)
+		return WaitResult{Messages: msgs, Code: code}, err
+	}
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
+	interval := s.pollInterval
+	if interval <= 0 {
+		interval = 200 * time.Millisecond
+	}
+	lastBeat := time.Time{}
+	for {
+		msgs, wake, shutdown, maxID, err := s.fetchUnread(ctx, opts)
+		if err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return WaitResult{Code: ExitTimeout}, nil
+			}
+			return WaitResult{Code: 1}, err
+		}
+		var hubMsgs []HubMessage
+		hubWake := false
+		if uplinks, uerr := s.GetUplinks(ctx, opts.Room); uerr == nil {
+			for _, u := range uplinks {
+				if !u.Active || (u.Agent != "" && u.Agent != opts.Agent) {
+					continue
+				}
+				wk := u.WakeKinds
+				if len(wk) == 0 {
+					wk = opts.WakeKinds
+				}
+				consumer := u.LocalRoom + ":" + opts.Agent
+				for _, rm := range u.WatchRooms {
+					hms, hw, hmax, herr := s.fetchUnreadHub(ctx, u.Hub, rm, consumer, u.QueenID, wk)
+					if herr != nil {
+						continue
+					}
+					if hw {
+						hubWake = true
+						hubMsgs = append(hubMsgs, hms...)
+						if hmax > 0 {
+							_ = s.SetHubCursor(ctx, u.Hub, rm, consumer, hmax)
+						}
+					}
+				}
+			}
+		}
+		if wake || hubWake {
+			if wake {
+				now := s.nowMs()
+				if _, err := s.db.ExecContext(ctx,
+					`UPDATE members SET cursor = MAX(cursor, ?), last_seen = ? WHERE room = ? AND agent = ?`,
+					maxID, now, opts.Room, opts.Agent); err != nil {
+					return WaitResult{Code: 1}, err
+				}
+			}
+			code := ExitOK
+			if shutdown {
+				code = ExitShutdown
+			}
+			return WaitResult{Messages: msgs, HubMessages: hubMsgs, Code: code}, nil
+		}
+		if s.now().Sub(lastBeat) >= 30*time.Second {
+			_ = s.TouchPresence(ctx, opts.Room, opts.Agent)
+			lastBeat = s.now()
+		}
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				_ = s.TouchPresence(context.Background(), opts.Room, opts.Agent)
+				return WaitResult{Code: ExitTimeout}, nil
+			}
+			return WaitResult{Code: ExitTimeout}, ctx.Err()
 		case <-time.After(interval):
 		}
 	}

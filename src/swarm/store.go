@@ -112,6 +112,77 @@ CREATE TABLE IF NOT EXISTS spawn_requests (
 	updated_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_spawn_pending ON spawn_requests(status, launcher_pid, id);
+
+CREATE TABLE IF NOT EXISTS events (
+	seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts      INTEGER NOT NULL,
+	source  TEXT NOT NULL,
+	room    TEXT NOT NULL,
+	kind    TEXT NOT NULL,
+	payload TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS uplinks (
+	local_room       TEXT NOT NULL,
+	hub              TEXT NOT NULL,
+	queen_id         TEXT NOT NULL,
+	agent            TEXT NOT NULL DEFAULT 'coordinator',
+	repos_json       TEXT NOT NULL DEFAULT '[]',
+	env              TEXT NOT NULL DEFAULT '',
+	branch           TEXT NOT NULL DEFAULT '',
+	touching_json    TEXT NOT NULL DEFAULT '[]',
+	watch_rooms_json TEXT NOT NULL DEFAULT '[]',
+	wake_kinds_json  TEXT NOT NULL DEFAULT '[]',
+	status           TEXT NOT NULL DEFAULT 'working',
+	summary          TEXT NOT NULL DEFAULT '',
+	active           INTEGER NOT NULL DEFAULT 1,
+	last_hb_at       INTEGER NOT NULL DEFAULT 0,
+	last_error       TEXT NOT NULL DEFAULT '',
+	updated_at       INTEGER NOT NULL,
+	PRIMARY KEY (local_room, hub)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hub_peers (
+	hub           TEXT NOT NULL,
+	queen_id      TEXT NOT NULL,
+	owner         TEXT NOT NULL DEFAULT '',
+	repos_json    TEXT NOT NULL DEFAULT '[]',
+	rooms_json    TEXT NOT NULL DEFAULT '[]',
+	branch        TEXT NOT NULL DEFAULT '',
+	env           TEXT NOT NULL DEFAULT '',
+	summary       TEXT NOT NULL DEFAULT '',
+	touching_json TEXT NOT NULL DEFAULT '[]',
+	status        TEXT NOT NULL DEFAULT '',
+	harness       TEXT NOT NULL DEFAULT '',
+	model         TEXT NOT NULL DEFAULT '',
+	joined_at     TEXT NOT NULL DEFAULT '',
+	updated_at    TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (hub, queen_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hub_messages (
+	hub       TEXT NOT NULL,
+	room      TEXT NOT NULL,
+	id        INTEGER NOT NULL,
+	sender    TEXT NOT NULL,
+	owner     TEXT NOT NULL DEFAULT '',
+	to_json   TEXT NOT NULL DEFAULT '[]',
+	cc_json   TEXT NOT NULL DEFAULT '[]',
+	kind      TEXT NOT NULL DEFAULT 'fyi',
+	topic     TEXT NOT NULL DEFAULT '',
+	refs_json TEXT NOT NULL DEFAULT '{}',
+	body      TEXT NOT NULL,
+	ts        TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (hub, room, id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hub_cursors (
+	hub     TEXT NOT NULL,
+	room    TEXT NOT NULL,
+	agent   TEXT NOT NULL,
+	last_id INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (hub, room, agent)
+) WITHOUT ROWID;
 `
 
 type Store struct {
@@ -304,12 +375,17 @@ func (s *Store) SetTitle(ctx context.Context, room, title string) error {
 		return fmt.Errorf("swarm: invalid room name %q", room)
 	}
 	now := s.nowMs()
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO rooms(name, title, status, rolled_to, created_at, updated_at)
-		VALUES(?, ?, 'active', '', ?, ?)
-		ON CONFLICT(name) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
-		room, title, now, now)
-	return err
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO rooms(name, title, status, rolled_to, created_at, updated_at)
+			VALUES(?, ?, 'active', '', ?, ?)
+			ON CONFLICT(name) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
+			room, title, now, now); err != nil {
+			return err
+		}
+		_, err := s.appendEventTx(ctx, tx, "local", room, "room", map[string]any{"name": room, "title": title, "status": "active"})
+		return err
+	})
 }
 
 func (s *Store) GetRoom(ctx context.Context, room string) (Room, error) {
@@ -379,45 +455,50 @@ func (s *Store) LiveRooms(ctx context.Context) ([]Room, error) {
 
 func (s *Store) ArchiveRoom(ctx context.Context, room string) error {
 	now := s.nowMs()
-	res, err := s.db.ExecContext(ctx, `UPDATE rooms SET status = 'archived', updated_at = ? WHERE name = ?`, now, room)
-	if err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE rooms SET status = 'archived', updated_at = ? WHERE name = ?`, now, room)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("swarm: room %q not found", room)
+		}
+		_, err = s.appendEventTx(ctx, tx, "local", room, "room", map[string]any{"name": room, "status": "archived"})
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("swarm: room %q not found", room)
-	}
-	return nil
+	})
 }
 
 func (s *Store) UnarchiveRoom(ctx context.Context, room string) error {
 	now := s.nowMs()
-	res, err := s.db.ExecContext(ctx, `UPDATE rooms SET status = 'active', updated_at = ? WHERE name = ? AND status = 'archived'`, now, room)
-	if err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE rooms SET status = 'active', updated_at = ? WHERE name = ? AND status = 'archived'`, now, room)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("swarm: archived room %q not found", room)
+		}
+		_, err = s.appendEventTx(ctx, tx, "local", room, "room", map[string]any{"name": room, "status": "active"})
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("swarm: archived room %q not found", room)
-	}
-	return nil
+	})
 }
 
 func (s *Store) ClearRoom(ctx context.Context, room string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, stmt := range []string{
-		`DELETE FROM messages WHERE room = ?`,
-		`DELETE FROM members WHERE room = ?`,
-		`DELETE FROM spawn_requests WHERE room = ?`,
-		`DELETE FROM rooms WHERE name = ?`,
-	} {
-		if _, err := tx.ExecContext(ctx, stmt, room); err != nil {
-			return err
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, stmt := range []string{
+			`DELETE FROM messages WHERE room = ?`,
+			`DELETE FROM members WHERE room = ?`,
+			`DELETE FROM spawn_requests WHERE room = ?`,
+			`DELETE FROM uplinks WHERE local_room = ?`,
+			`DELETE FROM rooms WHERE name = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, stmt, room); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		_, err := s.appendEventTx(ctx, tx, "local", room, "room", map[string]any{"name": room, "status": "cleared"})
+		return err
+	})
 }
 
 func (s *Store) RollRoom(ctx context.Context, oldRoom, newRoom string) error {
@@ -480,49 +561,54 @@ func (s *Store) Join(ctx context.Context, opts JoinOpts) (Member, error) {
 	if opts.Role == "" {
 		opts.Role = "worker"
 	}
-	if err := s.ensureRoom(ctx, opts.Room); err != nil {
-		return Member{}, err
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Member{}, err
-	}
-	defer tx.Rollback()
-
-	var cursor int64
-	if !opts.Replay {
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM messages WHERE room = ?`, opts.Room).Scan(&cursor); err != nil {
-			return Member{}, err
+	var out Member
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := s.ensureRoomTx(ctx, tx, opts.Room); err != nil {
+			return err
 		}
-	}
-	now := s.nowMs()
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO members(room, agent, role, grp, track, harness, model, workspace, brief, state, doing, verified, cursor, pid, session_id, decision, notes, joined_at, last_seen, state_since)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', '', 0, ?, ?, ?, ?, '', ?, ?, ?)
-		ON CONFLICT(room, agent) DO UPDATE SET
-			role       = COALESCE(NULLIF(excluded.role, ''), members.role),
-			grp        = COALESCE(NULLIF(excluded.grp, ''), members.grp),
-			track      = COALESCE(NULLIF(excluded.track, ''), members.track),
-			harness    = COALESCE(NULLIF(excluded.harness, ''), members.harness),
-			model      = COALESCE(NULLIF(excluded.model, ''), members.model),
-			workspace  = COALESCE(NULLIF(excluded.workspace, ''), members.workspace),
-			brief      = COALESCE(NULLIF(excluded.brief, ''), members.brief),
-			pid        = CASE WHEN excluded.pid > 0 THEN excluded.pid ELSE members.pid END,
-			session_id = COALESCE(NULLIF(excluded.session_id, ''), members.session_id),
-			decision   = COALESCE(NULLIF(excluded.decision, ''), members.decision),
-			state       = CASE WHEN members.state IN ('retired', 'gone') THEN 'idle' ELSE members.state END,
-			state_since = CASE WHEN members.state IN ('retired', 'gone') THEN excluded.state_since ELSE members.state_since END,
-			last_seen   = excluded.last_seen`,
-		opts.Room, opts.Agent, opts.Role, opts.Group, opts.Track, opts.Harness, opts.Model,
-		opts.Workspace, opts.Brief, cursor, opts.PID, opts.SessionID, opts.Decision, now, now, now)
-	if err != nil {
-		return Member{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Member{}, err
-	}
-	return s.GetMember(ctx, opts.Room, opts.Agent)
+		var cursor int64
+		if !opts.Replay {
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM messages WHERE room = ?`, opts.Room).Scan(&cursor); err != nil {
+				return err
+			}
+		}
+		now := s.nowMs()
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO members(room, agent, role, grp, track, harness, model, workspace, brief, state, doing, verified, cursor, pid, session_id, decision, notes, joined_at, last_seen, state_since)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', '', 0, ?, ?, ?, ?, '', ?, ?, ?)
+			ON CONFLICT(room, agent) DO UPDATE SET
+				role       = COALESCE(NULLIF(excluded.role, ''), members.role),
+				grp        = COALESCE(NULLIF(excluded.grp, ''), members.grp),
+				track      = COALESCE(NULLIF(excluded.track, ''), members.track),
+				harness    = COALESCE(NULLIF(excluded.harness, ''), members.harness),
+				model      = COALESCE(NULLIF(excluded.model, ''), members.model),
+				workspace  = COALESCE(NULLIF(excluded.workspace, ''), members.workspace),
+				brief      = COALESCE(NULLIF(excluded.brief, ''), members.brief),
+				pid        = CASE WHEN excluded.pid > 0 THEN excluded.pid ELSE members.pid END,
+				session_id = COALESCE(NULLIF(excluded.session_id, ''), members.session_id),
+				decision   = COALESCE(NULLIF(excluded.decision, ''), members.decision),
+				state       = CASE WHEN members.state IN ('retired', 'gone') THEN 'idle' ELSE members.state END,
+				state_since = CASE WHEN members.state IN ('retired', 'gone') THEN excluded.state_since ELSE members.state_since END,
+				last_seen   = excluded.last_seen`,
+			opts.Room, opts.Agent, opts.Role, opts.Group, opts.Track, opts.Harness, opts.Model,
+			opts.Workspace, opts.Brief, cursor, opts.PID, opts.SessionID, opts.Decision, now, now, now)
+		if err != nil {
+			return err
+		}
+		var verified int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT room, agent, role, grp, track, harness, model, workspace, brief, state, doing, verified, cursor, pid, session_id, joined_at, last_seen, state_since
+			FROM members WHERE room = ? AND agent = ?`, opts.Room, opts.Agent).Scan(
+			&out.Room, &out.Agent, &out.Role, &out.Group, &out.Track, &out.Harness, &out.Model, &out.Workspace, &out.Brief,
+			&out.State, &out.Doing, &verified, &out.Cursor, &out.PID, &out.SessionID, &out.JoinedAt, &out.LastSeen, &out.StateSince); err != nil {
+			return err
+		}
+		out.Verified = verified != 0
+		out.State = s.effectiveState(out)
+		_, err = s.appendEventTx(ctx, tx, "local", opts.Room, "member", out)
+		return err
+	})
+	return out, err
 }
 
 func (s *Store) GetMember(ctx context.Context, room, agent string) (Member, error) {
@@ -552,20 +638,25 @@ func (s *Store) effectiveState(m Member) string {
 }
 
 func (s *Store) SetState(ctx context.Context, room, agent, state, doing string) error {
-	if err := s.ensureRoom(ctx, room); err != nil {
-		return err
-	}
 	now := s.nowMs()
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE members SET state_since = CASE WHEN state = ? THEN state_since ELSE ? END, state = ?, doing = ?, last_seen = ? WHERE room = ? AND agent = ?`,
-		state, now, state, doing, now, room, agent)
-	if err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := s.ensureRoomTx(ctx, tx, room); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE members SET state_since = CASE WHEN state = ? THEN state_since ELSE ? END, state = ?, doing = ?, last_seen = ? WHERE room = ? AND agent = ?`,
+			state, now, state, doing, now, room, agent)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("swarm: member %q not in room %q (run join first)", agent, room)
+		}
+		_, err = s.appendEventTx(ctx, tx, "local", room, "member", map[string]any{
+			"room": room, "agent": agent, "state": state, "doing": doing, "last_seen": now,
+		})
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("swarm: member %q not in room %q (run join first)", agent, room)
-	}
-	return nil
+	})
 }
 
 func (s *Store) TouchPresence(ctx context.Context, room, agent string) error {
@@ -585,15 +676,19 @@ func (s *Store) SetSessionID(ctx context.Context, room, agent, sid string) error
 // Verify marks a member's track verified. It grades nothing: the coordinator is an agent, and only
 // verdicts grade routed picks.
 func (s *Store) Verify(ctx context.Context, room, agent string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE members SET verified = 1 WHERE room = ? AND agent = ?`, room, agent)
-	if err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE members SET verified = 1 WHERE room = ? AND agent = ?`, room, agent)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("swarm: member %q not in room %q", agent, room)
+		}
+		_, err = s.appendEventTx(ctx, tx, "local", room, "member", map[string]any{
+			"room": room, "agent": agent, "verified": true,
+		})
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("swarm: member %q not in room %q", agent, room)
-	}
-	return nil
+	})
 }
 
 func (s *Store) Roster(ctx context.Context, room string) ([]Member, error) {
@@ -634,16 +729,21 @@ func (s *Store) SetNotes(ctx context.Context, room, agent, notes string) error {
 	if len(notes) > MaxNotesSize {
 		return fmt.Errorf("swarm: notes exceed %d bytes", MaxNotesSize)
 	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE members SET notes = ?, last_seen = ? WHERE room = ? AND agent = ?`,
-		notes, s.nowMs(), room, agent)
-	if err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE members SET notes = ?, last_seen = ? WHERE room = ? AND agent = ?`,
+			notes, s.nowMs(), room, agent)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("swarm: member %q not in room %q", agent, room)
+		}
+		_, err = s.appendEventTx(ctx, tx, "local", room, "member", map[string]any{
+			"room": room, "agent": agent, "notes_updated": true,
+		})
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("swarm: member %q not in room %q", agent, room)
-	}
-	return nil
+	})
 }
 
 // FinishRoom posts the room-wide shutdown that retires every member, then marks the room finished.
@@ -652,7 +752,13 @@ func (s *Store) FinishRoom(ctx context.Context, room, from, body string) (Messag
 	if err != nil {
 		return Message{}, err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE rooms SET status = 'finished', updated_at = ? WHERE name = ?`, s.nowMs(), msg.Room)
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE rooms SET status = 'finished', updated_at = ? WHERE name = ?`, s.nowMs(), msg.Room); err != nil {
+			return err
+		}
+		_, err := s.appendEventTx(ctx, tx, "local", msg.Room, "room", map[string]any{"name": msg.Room, "status": "finished"})
+		return err
+	})
 	return msg, err
 }
 
