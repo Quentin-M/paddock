@@ -59,7 +59,7 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(rv.resolve_panel("gw/a, gw/b:low", "", False, lambda: self.ROLES, no_route), ["gw/a:high", "gw/b:low"])
 
             # Configured fixed.reviewer wins over advisor/slow (no Ergo or Fable on the panel).
-            real_roles = {"default": "gw/gemini-4-neon", "review": "gw/gpt-6.1-sol", "advisor": "gw/amazon-ergo-1.0", "slow": "gw/claude-fable-5-2", "fast": "gw/gemini-4-helium"}
+            real_roles = {"default": "gw/gemini-4-neon", "review": "gw/gpt-6.1-sol", "advisor": "gw/amazon-ergo-1.0", "slow": "gw/claude-fable-5-2", "fast": "gw/gemini-helium"}
             fixed = lambda: ["gw/claude-opus-5-5", "gw/gpt-6.1-sol"]
             os.environ.pop("REVIEW_AUTHOR_MODEL", None)
             self.assertEqual(rv.resolve_panel("", "", False, lambda: real_roles, fixed), ["gw/claude-opus-5-5:high", "gw/gpt-6.1-sol:high"])
