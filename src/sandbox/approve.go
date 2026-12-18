@@ -64,9 +64,12 @@ func reviewable(path string) bool {
 // Prepare returns p's approved environment. A new or changed project is shown as a diff and
 // approved with one key; without a terminal it is refused.
 func (s *Sandbox) Prepare(p Project) (*Env, error) {
-	rec, env, ok := s.check(p)
+	rec, env, ok, missing := s.checkDirect(p)
 	if ok {
 		return env, nil
+	}
+	if missing && s.worktreeApproved(p) {
+		return s.approve(p, nil)
 	}
 	if !isTerminal(os.Stdin) || !isTerminal(os.Stderr) {
 		return nil, fmt.Errorf("sandbox: %s is new or changed since its approval; trust it with: paddock approve", p.Dir)
@@ -88,16 +91,24 @@ func (s *Sandbox) Approve(p Project, out io.Writer) error {
 	return err
 }
 
-func (s *Sandbox) snapshot(p Project) (*approval, error) {
+func (s *Sandbox) context() (string, error) {
 	devenv, err := s.tool("devenv")
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if resolved, err := filepath.EvalSymlinks(devenv); err == nil {
 		devenv = resolved
 	}
-	a := &approval{Context: strings.Join([]string{devenv, s.root, sum([]byte(moduleNix)),
-		os.Getenv("NIXPKGS_ALLOW_INSECURE"), os.Getenv("NIXPKGS_ALLOW_BROKEN")}, ":")}
+	return strings.Join([]string{devenv, s.root, sum([]byte(moduleNix)),
+		os.Getenv("NIXPKGS_ALLOW_INSECURE"), os.Getenv("NIXPKGS_ALLOW_BROKEN")}, ":"), nil
+}
+
+func (s *Sandbox) snapshot(p Project) (*approval, error) {
+	ctx, err := s.context()
+	if err != nil {
+		return nil, err
+	}
+	a := &approval{Context: ctx}
 	list, err := os.ReadFile(p.Dir + "/.devenv/input-paths.txt")
 	if err != nil {
 		return nil, err
@@ -163,27 +174,422 @@ func (s *Sandbox) record(p Project, ext string) string {
 
 // check returns the last approval (nil for a new project), and the environment when it holds.
 func (s *Sandbox) check(p Project) (*approval, *Env, bool) {
+	rec, env, ok, _ := s.checkDirect(p)
+	return rec, env, ok
+}
+
+func (s *Sandbox) checkDirect(p Project) (*approval, *Env, bool, bool) {
 	b, err := os.ReadFile(s.record(p, ".json"))
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, false, errors.Is(err, os.ErrNotExist)
 	}
 	rec := new(approval)
 	if json.Unmarshal(b, rec) != nil {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	now, err := s.snapshot(p)
 	if err != nil || !rec.holds(now) {
-		return rec, nil, false
+		return rec, nil, false, false
 	}
 	script, err := os.ReadFile(s.record(p, ".sh"))
 	if err != nil {
-		return rec, nil, false
+		return rec, nil, false, false
 	}
 	env, err := loadEnv(rec.Policy, string(script))
 	if err != nil {
-		return rec, nil, false
+		return rec, nil, false, false
 	}
-	return rec, env, true
+	return rec, env, true, false
+}
+
+type worktree struct {
+	childDir, childRepo   string
+	parentDir, parentRepo string
+}
+
+var implicitDevenvFiles = []string{
+	"devenv.nix",
+	"devenv.yaml",
+	"devenv.lock",
+	"devenv.local.nix",
+	"devenv.local.yaml",
+	".env",
+	".envrc",
+	"secretspec.toml",
+}
+
+func (s *Sandbox) worktreeApproved(p Project) bool {
+	wt, ok := worktreeOrigin(p.Dir)
+	if !ok {
+		return false
+	}
+	parentProj := Project{Dir: wt.parentDir, Start: wt.parentDir}
+	parentRec, _, parentOK, _ := s.checkDirect(parentProj)
+	if !parentOK || parentRec == nil || len(parentRec.Inputs) == 0 {
+		return false
+	}
+	if parentRec.Policy != "" && !policyPath.MatchString(parentRec.Policy) {
+		return false
+	}
+	ctx, err := s.context()
+	if err != nil || parentRec.Context != ctx {
+		return false
+	}
+	covered := make(map[string]bool, len(parentRec.Inputs))
+	remapped := make([]input, 0, len(parentRec.Inputs))
+	for _, in := range parentRec.Inputs {
+		if in.Path == "" || !filepath.IsAbs(in.Path) || in.Sum == "" || in.Sum == "unreadable" {
+			return false
+		}
+		cleanIn := filepath.Clean(in.Path)
+		repoRel, inParent := relUnder(wt.parentRepo, cleanIn)
+		if !inParent {
+			if !strings.HasPrefix(cleanIn, "/nix/store/") || snap(in.Path).Sum != in.Sum {
+				return false
+			}
+			remapped = append(remapped, input{Path: in.Path, Sum: in.Sum})
+			continue
+		}
+		if repoRel == "." {
+			return false
+		}
+		childPath := filepath.Join(wt.childRepo, repoRel)
+		projRel, inProj := relUnder(wt.childDir, childPath)
+		if inProj {
+			covered[filepath.ToSlash(projRel)] = true
+		}
+		switch {
+		case in.Sum == "absent":
+			if !containedAbsent(wt.childRepo, repoRel) {
+				return false
+			}
+		case strings.HasPrefix(in.Sum, "dir:"):
+			if !containedDir(wt.childRepo, repoRel) || !sameDirContents(cleanIn, childPath, wt.childRepo) {
+				return false
+			}
+		default:
+			if inProj && isGeneratedInput(projRel) && containedAbsent(wt.childRepo, repoRel) {
+				remapped = append(remapped, input{Path: childPath, Sum: in.Sum})
+				continue
+			}
+			if !containedRegularFile(wt.childRepo, repoRel) || snap(childPath).Sum != in.Sum {
+				return false
+			}
+		}
+		remapped = append(remapped, input{Path: childPath, Sum: in.Sum})
+	}
+	for _, name := range implicitDevenvFiles {
+		if !covered[name] && !containedAbsent(wt.childDir, name) {
+			return false
+		}
+	}
+	return s.checkChildInputPaths(wt, parentRec.Context, remapped)
+}
+
+func (s *Sandbox) checkChildInputPaths(wt worktree, wantCtx string, remapped []input) bool {
+	if _, err := os.Lstat(filepath.Join(wt.childDir, ".devenv")); err == nil {
+		if !containedDir(wt.childDir, ".devenv") {
+			return false
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	listRel := filepath.Join(".devenv", "input-paths.txt")
+	if _, err := os.Lstat(filepath.Join(wt.childDir, listRel)); err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if !containedRegularFile(wt.childDir, listRel) {
+		return false
+	}
+	childNow, err := s.snapshot(Project{Dir: wt.childDir, Start: wt.childDir})
+	if err != nil || childNow.Context != wantCtx || len(childNow.Inputs) != len(remapped) {
+		return false
+	}
+	for i, got := range childNow.Inputs {
+		want := remapped[i]
+		if filepath.Clean(got.Path) != filepath.Clean(want.Path) || got.Sum != want.Sum {
+			return false
+		}
+		if repoRel, inChild := relUnder(wt.childRepo, filepath.Clean(got.Path)); inChild {
+			switch {
+			case got.Sum == "absent":
+				if !containedAbsent(wt.childRepo, repoRel) {
+					return false
+				}
+			case strings.HasPrefix(got.Sum, "dir:"):
+				if !containedDir(wt.childRepo, repoRel) {
+					return false
+				}
+			default:
+				if !containedRegularFile(wt.childRepo, repoRel) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func worktreeOrigin(dir string) (worktree, bool) {
+	if dir == "" {
+		return worktree{}, false
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return worktree{}, false
+	}
+	childDir := canonical(realDir)
+	wtRoot := ""
+	for d := childDir; ; d = filepath.Dir(d) {
+		info, err := os.Lstat(filepath.Join(d, ".git"))
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				return worktree{}, false
+			}
+			wtRoot = d
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(d) == d {
+			return worktree{}, false
+		}
+	}
+	subRel, ok := relUnder(wtRoot, childDir)
+	if !ok {
+		return worktree{}, false
+	}
+	gitLine, ok := readBoundedLine(filepath.Join(wtRoot, ".git"))
+	if !ok {
+		return worktree{}, false
+	}
+	ref, ok := strings.CutPrefix(gitLine, "gitdir:")
+	if !ok {
+		return worktree{}, false
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return worktree{}, false
+	}
+	if !filepath.IsAbs(ref) {
+		ref = filepath.Join(wtRoot, ref)
+	}
+	wtGitDir, err := filepath.EvalSymlinks(filepath.Clean(ref))
+	if err != nil {
+		return worktree{}, false
+	}
+	wtGitDir = canonical(wtGitDir)
+	st, err := os.Stat(wtGitDir)
+	if err != nil || !st.IsDir() {
+		return worktree{}, false
+	}
+	worktreesDir := filepath.Dir(wtGitDir)
+	parentGitDir := filepath.Dir(worktreesDir)
+	if filepath.Base(worktreesDir) != "worktrees" || filepath.Base(parentGitDir) != ".git" {
+		return worktree{}, false
+	}
+	commonLine, ok := readBoundedLine(filepath.Join(wtGitDir, "commondir"))
+	if !ok || commonLine == "" {
+		return worktree{}, false
+	}
+	commonPath := commonLine
+	if !filepath.IsAbs(commonPath) {
+		commonPath = filepath.Join(wtGitDir, commonPath)
+	}
+	commonReal, err := filepath.EvalSymlinks(filepath.Clean(commonPath))
+	if err != nil || canonical(commonReal) != parentGitDir {
+		return worktree{}, false
+	}
+	backLine, ok := readBoundedLine(filepath.Join(wtGitDir, "gitdir"))
+	if !ok || backLine == "" {
+		return worktree{}, false
+	}
+	backPath := backLine
+	if !filepath.IsAbs(backPath) {
+		backPath = filepath.Join(wtGitDir, backPath)
+	}
+	backReal, err := filepath.EvalSymlinks(filepath.Clean(backPath))
+	if err != nil || canonical(backReal) != filepath.Join(wtRoot, ".git") {
+		return worktree{}, false
+	}
+	parentRepoReal, err := filepath.EvalSymlinks(filepath.Dir(parentGitDir))
+	if err != nil {
+		return worktree{}, false
+	}
+	parentRepo := canonical(parentRepoReal)
+	if parentRepo == wtRoot {
+		return worktree{}, false
+	}
+	parentDirCandidate := parentRepo
+	if subRel != "." {
+		parentDirCandidate = filepath.Join(parentRepo, subRel)
+	}
+	parentDirReal, err := filepath.EvalSymlinks(parentDirCandidate)
+	if err != nil {
+		return worktree{}, false
+	}
+	parentDir := canonical(parentDirReal)
+	if !under(parentDir, parentRepo) || parentDir == childDir {
+		return worktree{}, false
+	}
+	return worktree{
+		childDir:   childDir,
+		childRepo:  wtRoot,
+		parentDir:  parentDir,
+		parentRepo: parentRepo,
+	}, true
+}
+
+func readBoundedLine(path string) (string, bool) {
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 4096 {
+		return "", false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || bytes.IndexByte(b, 0) >= 0 {
+		return "", false
+	}
+	s := strings.TrimRight(string(b), "\r\n")
+	if strings.ContainsAny(s, "\r\n") {
+		return "", false
+	}
+	return strings.TrimSpace(s), true
+}
+
+func relUnder(root, path string) (string, bool) {
+	root, path = filepath.Clean(root), filepath.Clean(path)
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func isGeneratedInput(projRel string) bool {
+	s := filepath.ToSlash(filepath.Clean(projRel))
+	return s == modulePath || s == "devenv.local.yaml" || strings.HasPrefix(s, ".devenv/bootstrap/")
+}
+
+func containedResolve(root, rel string) (string, bool) {
+	root = canonical(filepath.Clean(root))
+	rel = filepath.Clean(rel)
+	if rel == "" || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	if rel == "." {
+		return root, true
+	}
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		realCur, err := filepath.EvalSymlinks(cur)
+		if err != nil {
+			return "", false
+		}
+		realCur = canonical(realCur)
+		if !under(realCur, root) {
+			return "", false
+		}
+		cur = realCur
+	}
+	return cur, true
+}
+
+func containedRegularFile(root, rel string) bool {
+	resolved, ok := containedResolve(root, rel)
+	if !ok {
+		return false
+	}
+	st, err := os.Stat(resolved)
+	return err == nil && st.Mode().IsRegular()
+}
+
+func containedDir(root, rel string) bool {
+	resolved, ok := containedResolve(root, rel)
+	if !ok {
+		return false
+	}
+	st, err := os.Stat(resolved)
+	return err == nil && st.IsDir()
+}
+
+func containedAbsent(root, rel string) bool {
+	root = canonical(filepath.Clean(root))
+	rel = filepath.Clean(rel)
+	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := root
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		if i == len(parts)-1 {
+			return false
+		}
+		realCur, err := filepath.EvalSymlinks(cur)
+		if err != nil {
+			return false
+		}
+		realCur = canonical(realCur)
+		if !under(realCur, root) {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			st, err := os.Stat(realCur)
+			if err != nil || !st.IsDir() {
+				return false
+			}
+		} else if !info.IsDir() {
+			return false
+		}
+		cur = realCur
+	}
+	return false
+}
+
+func sameDirContents(parentDir, childDir, childRoot string) bool {
+	pEntries, err := os.ReadDir(parentDir)
+	if err != nil {
+		return false
+	}
+	cEntries, err := os.ReadDir(childDir)
+	if err != nil || len(pEntries) != len(cEntries) {
+		return false
+	}
+	for i, pe := range pEntries {
+		ce := cEntries[i]
+		if pe.Name() != ce.Name() {
+			return false
+		}
+		pPath := filepath.Join(parentDir, pe.Name())
+		cPath := filepath.Join(childDir, ce.Name())
+		cRel, ok := relUnder(childRoot, cPath)
+		if !ok {
+			return false
+		}
+		pst, err := os.Stat(pPath)
+		if err != nil {
+			return false
+		}
+		switch {
+		case pst.IsDir():
+			if !containedDir(childRoot, cRel) || !sameDirContents(pPath, cPath, childRoot) {
+				return false
+			}
+		case pst.Mode().IsRegular():
+			if !containedRegularFile(childRoot, cRel) || snap(pPath).Sum != snap(cPath).Sum {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func loadEnv(policy, script string) (*Env, error) {
@@ -235,8 +641,10 @@ func (s *Sandbox) approve(p Project, out io.Writer) (*Env, error) {
 	var progress bytes.Buffer
 	cmd.Dir, cmd.Stderr = p.Dir, &progress
 	if out == nil {
-		fmt.Fprint(os.Stderr, "sbx: evaluating ...")
-		defer fmt.Fprint(os.Stderr, "\r\x1b[K")
+		if isTerminal(os.Stderr) {
+			fmt.Fprint(os.Stderr, "sbx: evaluating ...")
+			defer fmt.Fprint(os.Stderr, "\r\x1b[K")
+		}
 	} else {
 		cmd.Stderr = os.Stderr
 	}

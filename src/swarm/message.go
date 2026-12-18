@@ -14,7 +14,11 @@ import (
 	"time"
 )
 
-var DefaultWakeKinds = []string{"msg", "question", "verdict", "done", "stop"}
+var DefaultWakeKinds = []string{"msg", "question", "verdict", "done", "stop", KindShutdown}
+
+// KindShutdown is the room-wide lifecycle post only FinishRoom writes; it retires every member.
+// A "done" post is an ordinary completion report and never retires anyone.
+const KindShutdown = "shutdown"
 
 const (
 	ExitOK       = 0
@@ -74,6 +78,13 @@ type ReadOpts struct {
 }
 
 func (s *Store) Send(ctx context.Context, opts SendOpts) (Message, error) {
+	if opts.Kind == KindShutdown {
+		return Message{}, fmt.Errorf("swarm: kind %q is reserved for paddock swarm done", KindShutdown)
+	}
+	return s.send(ctx, opts)
+}
+
+func (s *Store) send(ctx context.Context, opts SendOpts) (Message, error) {
 	if opts.Room == "" {
 		opts.Room = DefaultRoom
 	}
@@ -168,8 +179,8 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 const selectMsgCols = `SELECT id, room, sender, to_list, cc_list, topic, kind, urgent, reply_to, sha, status, body, created_at FROM messages`
 
 // fetchUnread returns unread messages addressed to agent (in to_list or cc_list),
-// whether any message is a waking message, whether a shutdown (done/stop) arrived,
-// and the highest message id seen in the room.
+// whether any message is a waking message, whether a shutdown (room shutdown, or a stop addressed
+// to agent) arrived, and the highest message id seen in the room.
 func (s *Store) fetchUnread(ctx context.Context, opts ReadOpts) (delivered []Message, wake, shutdown bool, maxID int64, err error) {
 	var cursor, urgentCursor int64
 	var grp string
@@ -212,7 +223,7 @@ func (s *Store) fetchUnread(ctx context.Context, opts ReadOpts) (delivered []Mes
 		delivered = append(delivered, m)
 		if inTo && isWakeKind(m.Kind, opts.WakeKinds) {
 			wake = true
-			if m.Kind == "done" || m.Kind == "stop" {
+			if m.Kind == KindShutdown || m.Kind == "stop" {
 				shutdown = true
 			}
 		}
@@ -285,8 +296,8 @@ func (s *Store) Inbox(ctx context.Context, opts ReadOpts) ([]Message, error) {
 	return msgs, err
 }
 
-// Wait blocks until a waking message arrives for agent, a shutdown (done/stop) arrives,
-// or opts.Timeout expires. Returns (messages, exitCode, error) where exitCode is
+// Wait blocks until a waking message arrives for agent, a shutdown (KindShutdown, or a stop for
+// agent) arrives, or opts.Timeout expires. Returns (messages, exitCode, error) where exitCode is
 // ExitOK (0), ExitTimeout (10), or ExitShutdown (11).
 func (s *Store) Wait(ctx context.Context, opts ReadOpts) ([]Message, int, error) {
 	if opts.Timeout > 0 {

@@ -646,10 +646,14 @@ func (s *Store) SetNotes(ctx context.Context, room, agent, notes string) error {
 	return nil
 }
 
-func (s *Store) FinishRoom(ctx context.Context, room string) error {
-	now := s.nowMs()
-	_, err := s.db.ExecContext(ctx, `UPDATE rooms SET status = 'finished', updated_at = ? WHERE name = ?`, now, room)
-	return err
+// FinishRoom posts the room-wide shutdown that retires every member, then marks the room finished.
+func (s *Store) FinishRoom(ctx context.Context, room, from, body string) (Message, error) {
+	msg, err := s.send(ctx, SendOpts{Room: room, From: from, To: "all", Kind: KindShutdown, Body: body})
+	if err != nil {
+		return Message{}, err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE rooms SET status = 'finished', updated_at = ? WHERE name = ?`, s.nowMs(), msg.Room)
+	return msg, err
 }
 
 func (s *Store) Stats(ctx context.Context, room string, since time.Duration) ([]MemberStats, error) {

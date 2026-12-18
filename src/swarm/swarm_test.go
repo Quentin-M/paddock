@@ -103,7 +103,7 @@ func TestWaitWakeKindsHoldTheRest(t *testing.T) {
 	}
 }
 
-func TestDoneAndStopShutDownTheirTargets(t *testing.T) {
+func TestStopShutsDownOnlyItsTarget(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, t.TempDir())
 	join(t, s, "r", "a", "worker", "")
@@ -115,9 +115,114 @@ func TestDoneAndStopShutDownTheirTargets(t *testing.T) {
 	if _, code, _ := s.Wait(ctx, ReadOpts{Room: "r", Agent: "b", Timeout: 80 * time.Millisecond}); code != ExitTimeout {
 		t.Fatalf("a stop for a woke b: code %d", code)
 	}
-	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "all", Kind: "done", Body: "end"})
-	if _, code, _ := s.Wait(ctx, ReadOpts{Room: "r", Agent: "b", Timeout: time.Second}); code != ExitShutdown {
-		t.Fatalf("done: code %d, want %d", code, ExitShutdown)
+}
+
+func TestDonePostsAreDeliveredWithoutShutdown(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	join(t, s, "r", "verifier", "verifier", "")
+	join(t, s, "r", "coordinator", "coordinator", "")
+	join(t, s, "r", "peer", "worker", "")
+	directed := send(t, s, SendOpts{Room: "r", From: "w", To: "verifier,coordinator", Kind: "done", Body: "track landed"})
+	for _, agent := range []string{"verifier", "coordinator"} {
+		msgs, code, err := s.Wait(ctx, ReadOpts{Room: "r", Agent: agent, Timeout: time.Second})
+		if err != nil || code != ExitOK || !reflect.DeepEqual(ids(msgs), []int64{directed.ID}) {
+			t.Fatalf("%s: code %d msgs %v err %v, want the directed done delivered with ExitOK", agent, code, ids(msgs), err)
+		}
+	}
+	broadcast := send(t, s, SendOpts{Room: "r", From: "w", Kind: "done", Body: "all tracks landed"})
+	if broadcast.To != "all" {
+		t.Fatalf("broadcast to %q, want all", broadcast.To)
+	}
+	for _, agent := range []string{"verifier", "coordinator"} {
+		msgs, code, err := s.Wait(ctx, ReadOpts{Room: "r", Agent: agent, Timeout: time.Second})
+		if err != nil || code != ExitOK || !reflect.DeepEqual(ids(msgs), []int64{broadcast.ID}) {
+			t.Fatalf("%s: code %d msgs %v err %v, want the broadcast done delivered with ExitOK", agent, code, ids(msgs), err)
+		}
+	}
+	msgs, shutdown, err := s.Poll(ctx, ReadOpts{Room: "r", Agent: "peer"})
+	if err != nil || shutdown || !reflect.DeepEqual(ids(msgs), []int64{broadcast.ID}) {
+		t.Fatalf("peer poll: msgs %v shutdown %v err %v, want the broadcast done without shutdown", ids(msgs), shutdown, err)
+	}
+}
+
+func TestFinishRoomShutsEveryMemberDown(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	join(t, s, "r", "a", "worker", "")
+	join(t, s, "r", "b", "worker", "")
+	msg, err := s.FinishRoom(ctx, "r", "coordinator", "end")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Kind != KindShutdown || msg.To != "all" {
+		t.Fatalf("finish posted %+v, want a %s to all", msg, KindShutdown)
+	}
+	for _, agent := range []string{"a", "b"} {
+		msgs, code, _ := s.Wait(ctx, ReadOpts{Room: "r", Agent: agent, Timeout: time.Second})
+		if code != ExitShutdown || !reflect.DeepEqual(ids(msgs), []int64{msg.ID}) {
+			t.Fatalf("%s: code %d msgs %v, want ExitShutdown on #%d", agent, code, ids(msgs), msg.ID)
+		}
+	}
+}
+
+func TestSendRefusesTheShutdownKind(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	join(t, s, "r", "a", "worker", "")
+	if _, err := s.Send(ctx, SendOpts{Room: "r", From: "peer", To: "a", Kind: KindShutdown, Body: "bye"}); err == nil {
+		t.Fatal("send accepted the lifecycle shutdown kind")
+	}
+	if _, code, _ := s.Wait(ctx, ReadOpts{Room: "r", Agent: "a", Timeout: 80 * time.Millisecond}); code != ExitTimeout {
+		t.Fatalf("a refused shutdown still reached a: code %d", code)
+	}
+}
+
+func TestWorkerLoopKeepsWorkingOnDoneAndRetiresOnFinish(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	prompts := make(chan string, 8)
+	req := SpawnRequest{Room: "r", Agent: "verifier", Role: "verifier", Harness: "omp", Workspace: t.TempDir()}
+	exited := make(chan error, 1)
+	go func() {
+		exited <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Req: req, RunTurn: func(_ context.Context, tr Turn) error {
+			prompts <- tr.Prompt
+			return nil
+		}})
+	}()
+	<-prompts
+	for _, o := range []SendOpts{
+		{Room: "r", From: "w", To: "verifier,coordinator", Kind: "done", Body: "directed done"},
+		{Room: "r", From: "w", Kind: "done", Body: "broadcast done"},
+	} {
+		send(t, s, o)
+		select {
+		case p := <-prompts:
+			if !strings.Contains(p, o.Body) {
+				t.Fatalf("wake prompt %q, want %q", p, o.Body)
+			}
+		case err := <-exited:
+			t.Fatalf("worker exited on %q: %v", o.Body, err)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("worker never woke on %q", o.Body)
+		}
+	}
+	if m, _ := s.GetMember(ctx, "r", "verifier"); m.State == "retired" {
+		t.Fatal("a done post retired the verifier")
+	}
+	if _, err := s.FinishRoom(ctx, "r", "coordinator", "end"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not retire on room shutdown")
+	}
+	if m, _ := s.GetMember(ctx, "r", "verifier"); m.State != "retired" {
+		t.Fatalf("state %q after room shutdown, want retired", m.State)
 	}
 }
 
@@ -693,7 +798,9 @@ func TestLiveRoomsKeepBusyWorkersAndHideDeadRooms(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(s.FinishRoom(ctx, "finished"))
+	if _, err := s.FinishRoom(ctx, "finished", "coordinator", "end"); err != nil {
+		t.Fatal(err)
+	}
 	must(s.ArchiveRoom(ctx, "archived"))
 	must(s.RollRoom(ctx, "old", "new"))
 	must(s.SetState(ctx, "retired", "w", "retired", ""))

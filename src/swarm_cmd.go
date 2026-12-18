@@ -699,19 +699,14 @@ func swarmDone(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []st
 	if body == "" {
 		body = "swarm finished"
 	}
-	msg, err := store.Send(ctx, swarm.SendOpts{
-		Room: g.room, From: from, To: "all", Kind: "done", Body: body,
-	})
+	msg, err := store.FinishRoom(ctx, g.room, from, body)
 	if err != nil {
-		return 1, err
-	}
-	if err := store.FinishRoom(ctx, g.room); err != nil {
 		return 1, err
 	}
 	if g.asJSON {
 		return 0, writeJSON(os.Stdout, msg)
 	}
-	fmt.Printf("room %s finished (done #%d)\n", g.room, msg.ID)
+	fmt.Printf("room %s finished (shutdown #%d)\n", g.room, msg.ID)
 	return 0, nil
 }
 
