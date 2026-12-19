@@ -20,8 +20,8 @@ draw, render, change nothing else.
 Read the diff, commits, PR bodies, CI, deploy state (`kubectl`, pods, images), and every
 benchmark, profile, `top` or test output the work produced. Every number on the dashboard is one
 you read in an artifact. A figure you lack reads `not measured`, never a guess. Names, shas, PR
-numbers and envs appear exactly as Q knows them. Aim for 60-150 facts; a dashboard with fewer
-than 40 is a caption, so send prose instead.
+numbers and envs appear exactly as Q knows them. Aim for 60-150 facts. Below 40 facts and fewer than three of architecture, findings,
+verification, performance and next steps, send the compact svg card or prose instead.
 
 ## Build
 
