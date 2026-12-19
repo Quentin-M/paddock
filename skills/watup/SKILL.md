@@ -13,8 +13,7 @@ alone: what changed for Q, not how you did it.
 
 1. **Line 1:** the one thing that needs Q now, or "Nothing needs you." if nothing does. If nothing
    happened and nothing waits on Q, say so and stop.
-2. **Infographic:** one inline ` ```svg ` dashboard under line 1, built from skill
-   `infographic`'s `kit.svg` (header with KPI tiles, then the panels the work has facts for):
+2. **Infographic:** one inline ` ```svg ` card under line 1 (skill `diagrams`, Infographics):
    the headline win or failure, a progress bar over the whole task, and one card per item,
    colored by status (done, doing, open, failed, needs Q). It replaces the ASCII progress bar and
    task list. Outside omp, draw the bar `██████░░░░ N/M` and the task list with status glyphs

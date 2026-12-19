@@ -1,0 +1,164 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+:root {
+  --bg: #0b1220; --panel: #0f1829; --card: #111d31; --line: #22314d; --fg: #e8edf5; --muted: #8a97ad;
+  --accent: #5cc8ff; --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --violet: #a78bfa; --pink: #f472b6;
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+}
+* { box-sizing: border-box; margin: 0; }
+body { width: 1600px; background: var(--bg); color: var(--fg); font: 13px/1.4 "Inter", -apple-system, system-ui, sans-serif; padding: 22px 26px; }
+code, .m { font-family: var(--mono); font-size: .92em; }
+.a { color: var(--accent); } .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .mu { color: var(--muted); } .vi { color: var(--violet); }
+s { color: var(--bad); }
+b { font-weight: 650; }
+
+header { display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: center; margin-bottom: 18px; }
+h1 { font-size: 27px; font-weight: 750; letter-spacing: -.4px; display: flex; gap: 12px; align-items: center; }
+.meta { font-family: var(--mono); font-size: 13px; color: var(--muted); margin-top: 6px; }
+.meta b { color: var(--accent); font-weight: 500; }
+.kpis { display: flex; gap: 10px; }
+.kpi { min-width: 132px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); text-align: center; }
+.kpi .v { font-size: 24px; font-weight: 750; line-height: 1.1; }
+.kpi .l { font-size: 10px; letter-spacing: 1.2px; color: var(--muted); text-transform: uppercase; margin-top: 3px; }
+.kpi.need { border-color: var(--warn); }
+
+.pill { display: inline-block; padding: 2px 8px; border-radius: 5px; font: 600 11px/1.5 var(--mono); letter-spacing: .5px; border: 1px solid currentColor; background: color-mix(in srgb, currentColor 13%, transparent); white-space: nowrap; }
+h1 .pill { font-size: 12px; border-radius: 999px; padding: 3px 12px; }
+
+.grid { display: grid; gap: 16px; }
+.row { display: grid; gap: 16px; margin-bottom: 16px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px 16px; }
+.ph { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+.ph h2 { font-size: 12px; font-weight: 700; letter-spacing: 1.6px; text-transform: uppercase; color: var(--accent); }
+.ph span { font: 11px var(--mono); color: var(--muted); }
+
+.topo { display: grid; grid-template-columns: 150px 26px 1fr 26px 1.4fr; align-items: center; }
+.grp { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 8px; }
+.grp > .t { font: 600 11px var(--mono); color: var(--muted); text-align: center; letter-spacing: .5px; }
+.grp.ok { border-color: color-mix(in srgb, var(--ok) 60%, transparent); } .grp.ok > .t { color: var(--ok); }
+.grp.a { border-color: color-mix(in srgb, var(--accent) 60%, transparent); } .grp.a > .t { color: var(--accent); }
+.svc { border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; text-align: center; background: var(--card); }
+.svc .n { font-weight: 650; font-size: 13px; } .svc .d { font: 10.5px var(--mono); color: var(--muted); }
+.svc.new { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 9%, var(--card)); } .svc.new .n { color: var(--ok); }
+.svc.kill { border: 1px dashed var(--bad); background: transparent; } .svc.kill .n, .svc.kill .d { color: var(--bad); }
+.svc.next { border: 1px dashed var(--violet); background: transparent; } .svc.next .n { color: var(--violet); }
+.cols2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.arrow { text-align: center; color: var(--accent); font-size: 18px; }
+.arrow small { display: block; font: 9px var(--mono); color: var(--muted); }
+
+.find { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px 9px 16px; margin-bottom: 9px; }
+.find::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; border-radius: 8px 0 0 8px; background: var(--c, var(--ok)); }
+.find .h { display: flex; justify-content: space-between; gap: 10px; font-weight: 650; font-size: 13.5px; margin-bottom: 3px; }
+.find p { color: var(--muted); font-size: 12px; } .find p code { color: var(--fg); } .find p code.a { color: var(--accent); }
+
+table { width: 100%; border-collapse: collapse; }
+th { font: 600 10px var(--mono); letter-spacing: 1.2px; color: var(--muted); text-transform: uppercase; text-align: left; padding: 0 8px 6px 0; }
+td { font: 12.5px var(--mono); padding: 6px 8px 6px 0; border-top: 1px solid var(--line); white-space: nowrap; }
+td:first-child { font-weight: 600; }
+
+.bars { display: grid; grid-template-columns: 150px 1fr 96px; gap: 3px 12px; align-items: center; font: 12px var(--mono); }
+.bars .n { grid-row: span 2; }
+.bar { height: 8px; border-radius: 4px; }
+.bars .v { text-align: right; font-size: 11px; }
+.legend { display: flex; gap: 18px; margin-top: 10px; font-size: 11px; color: var(--muted); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.step { background: var(--card); border: 1px solid var(--line); border-top: 2px solid var(--c, var(--accent)); border-radius: 8px; padding: 9px 12px; }
+.step .h { display: flex; justify-content: space-between; font-weight: 650; margin-bottom: 3px; }
+.step .h span { font: 600 11px var(--mono); color: var(--c, var(--accent)); }
+.step p { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<!-- Example data. Copy this file, keep the CSS, replace the body with the work's facts. -->
+<header>
+  <div>
+    <h1>Rate limiter v2 live on staging <span class="pill ok">4/4 SHARDS IN-PROC</span></h1>
+    <div class="meta">PR <b>#812</b> (a1b2c3d, CI 41/41 PASS) · staging <b>feat/limiter-v2</b> @ 7c1e09a · image <b>2.14.0-rc3</b> · k6 12/12 PASS</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="v ok">0</div><div class="l">allocs / check</div></div>
+    <div class="kpi"><div class="v a">9.1×</div><div class="l">p99 cut</div></div>
+    <div class="kpi"><div class="v vi">−3</div><div class="l">redis nodes</div></div>
+    <div class="kpi"><div class="v">2/3</div><div class="l">reviews</div></div>
+    <div class="kpi need"><div class="v warn">1 call</div><div class="l">needs Q</div></div>
+  </div>
+</header>
+
+<div class="row" style="grid-template-columns: 1.35fr 1fr">
+  <section class="panel">
+    <div class="ph"><h2>Staging topology</h2><span>limiter moved into gateway · redis drains next</span></div>
+    <div class="topo">
+      <div class="grp"><div class="t">EDGE</div>
+        <div class="svc"><div class="n">nginx</div><div class="d">2× c7g.large</div></div>
+        <div class="svc"><div class="n">waf</div><div class="d">untouched</div></div>
+      </div>
+      <div class="arrow">━▶<small>HTTP/2</small></div>
+      <div class="grp ok"><div class="t">gateway (4× c7g.xlarge)</div>
+        <div class="svc new"><div class="n">+ limiter in-proc</div><div class="d">token bucket · 64 KB/shard</div></div>
+        <div class="svc"><div class="n">auth + routing</div><div class="d">4/4 Ready · 0 rst</div></div>
+        <div class="svc next"><div class="n">gossip refill (NEXT #815)</div><div class="d">memberlist · 200 ms</div></div>
+      </div>
+      <div class="arrow">━▶<small>gRPC</small></div>
+      <div class="grp a"><div class="t">backends (6× r7g.2xlarge)</div>
+        <div class="cols2">
+          <div class="svc"><div class="n">orders</div><div class="d">6/6</div></div>
+          <div class="svc"><div class="n">quotes</div><div class="d">3/3</div></div>
+          <div class="svc"><div class="n">accounts</div><div class="d">2/2</div></div>
+          <div class="svc"><div class="n">ledger</div><div class="d">2/2</div></div>
+        </div>
+        <div class="svc kill"><div class="n">redis-limiter (×3)</div><div class="d">0 reads since 14:02 · KILL after #815</div></div>
+      </div>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="ph"><h2>3 bugs caught & fixed</h2><span>found in k6 soak</span></div>
+    <div class="find" style="--c: var(--bad)"><div class="h">1. Redis round trip on every check <span class="pill ok">9× P99</span></div>
+      <p>Each request paid <code>INCRBY</code> + <code>EXPIRE</code> over the network (1.8 ms p99). Fixed in <code class="a">a1b2c3d</code>: per-shard bucket in process.</p></div>
+    <div class="find" style="--c: var(--warn)"><div class="h">2. Burst refill drifted under clock skew <span class="pill a">EVENT TIME</span></div>
+      <p><code>time.Now()</code> in refill let a 40 ms skew over-admit 6%. Fixed in <code class="a">b4f2e81</code>: injected monotonic clock.</p></div>
+    <div class="find" style="--c: var(--violet)"><div class="h">3. Shard map grew per tenant forever <span class="pill ok">−1.2 GB</span></div>
+      <p>Idle tenants kept buckets. Fixed in <code class="a">c90d3aa</code>: lazy buckets, 10 min TTL.</p></div>
+  </section>
+</div>
+
+<div class="row" style="grid-template-columns: 1.35fr 1fr">
+  <section class="panel">
+    <div class="ph"><h2>Verification matrix · 7c1e09a</h2><span>k6 20k rps · 5 min · per route</span></div>
+    <table>
+      <tr><th>Route</th><th>Limiter</th><th>Status</th><th>p99 (main → PR)</th><th>Errors</th></tr>
+      <tr><td>/login</td><td class="mu">in-proc</td><td><span class="pill ok">4/4 Ready</span></td><td><s>1.82ms</s> → <span class="ok">0.20ms</span></td><td class="ok">0</td></tr>
+      <tr><td>/orders</td><td class="mu">in-proc</td><td><span class="pill ok">6/6 Ready</span></td><td><s>1.45ms</s> → <span class="ok">0.24ms</span></td><td class="ok">0</td></tr>
+      <tr><td>/quote</td><td class="mu">in-proc</td><td><span class="pill ok">3/3 Ready</span></td><td><s>1.09ms</s> → <span class="ok">0.36ms</span></td><td class="ok">0</td></tr>
+      <tr><td>/ledger/export</td><td class="mu">redis</td><td><span class="pill warn">2/2 · not moved</span></td><td class="mu">not measured</td><td class="mu">—</td></tr>
+      <tr><td>internal/*</td><td class="mu">none</td><td><span class="pill vi">exempt</span></td><td class="mu">n/a</td><td class="mu">—</td></tr>
+    </table>
+  </section>
+  <section class="panel">
+    <div class="ph"><h2>p99 latency · before → after</h2><span>k6 · ms</span></div>
+    <div class="bars">
+      <div class="n">/login</div><div class="bar" style="width: 100%; background: var(--bad)"></div><div class="v bad">1.82</div>
+      <div class="bar" style="width: 11%; background: var(--ok)"></div><div class="v ok">0.20 (−89%)</div>
+      <div class="n">/orders</div><div class="bar" style="width: 80%; background: var(--bad)"></div><div class="v bad">1.45</div>
+      <div class="bar" style="width: 13%; background: var(--ok)"></div><div class="v ok">0.24 (−83%)</div>
+      <div class="n">/quote</div><div class="bar" style="width: 60%; background: var(--bad)"></div><div class="v bad">1.09</div>
+      <div class="bar" style="width: 20%; background: var(--ok)"></div><div class="v ok">0.36 (−67%)</div>
+    </div>
+    <div class="legend"><span><i style="background: var(--bad)"></i>main @ 9f8e7d6</span><span><i style="background: var(--ok)"></i>PR #812 @ a1b2c3d</span></div>
+  </section>
+</div>
+
+<section class="panel">
+  <div class="ph"><h2>Next · redis drain sequence</h2><span>zero downtime</span></div>
+  <div class="steps">
+    <div class="step" style="--c: var(--warn)"><div class="h">1 · Approve #812 <span>Q · NOW</span></div><p>2/3 reviews in; merge ships in-proc limiter to prod gateways behind the existing flag.</p></div>
+    <div class="step" style="--c: var(--violet)"><div class="h">2 · Gossip refill #815 <span>agent · 40 min</span></div><p>Shares bucket state across 4 shards so a tenant's burst limit holds cluster-wide.</p></div>
+    <div class="step" style="--c: var(--bad)"><div class="h">3 · Kill redis-limiter <span>after #815</span></div><p>Scale 3 nodes to 0, delete chart; saves 3× r7g.large.</p></div>
+  </div>
+</section>
+</body>
+</html>
