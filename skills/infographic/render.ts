@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 type Target = { type: string; webSocketDebuggerUrl: string };
-type Reply = { id?: number; method?: string; result?: Record<string, unknown>; error?: unknown };
+type Reply = { id?: number; method?: string; params?: unknown; result?: Record<string, unknown>; error?: unknown };
+type Paused = { requestId: string; request: { url: string } };
 type Size = { width: number; height: number };
 
 const [inPath, outArg] = Bun.argv.slice(2);
@@ -54,11 +55,20 @@ try {
   let id = 0;
   const waiting = new Map<number, PromiseWithResolvers<Record<string, unknown>>>();
   const loaded = Promise.withResolvers<void>();
+  const blocked: string[] = [];
   sock.onmessage = (e) => {
     const m = JSON.parse(String(e.data)) as Reply;
     const w = m.id === undefined ? undefined : waiting.get(m.id);
     if (w) m.error ? w.reject(new Error(JSON.stringify(m.error))) : w.resolve(m.result ?? {});
     else if (m.method === "Page.loadEventFired") loaded.resolve();
+    else if (m.method === "Fetch.requestPaused") {
+      const p = m.params as Paused;
+      const url = new URL(p.request.url);
+      const allowed = url.protocol === "data:" || (url.protocol === "file:" && decodeURIComponent(url.pathname) === src);
+      if (!allowed) blocked.push(p.request.url);
+      void send(allowed ? "Fetch.continueRequest" : "Fetch.failRequest",
+        allowed ? { requestId: p.requestId } : { requestId: p.requestId, errorReason: "BlockedByClient" });
+    }
   };
   const send = (method: string, params: object = {}) => {
     const w = Promise.withResolvers<Record<string, unknown>>();
@@ -68,11 +78,13 @@ try {
   };
 
   await send("Page.enable");
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   await send("Emulation.setScriptExecutionDisabled", { value: true });
   await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 400, deviceScaleFactor: 2, mobile: false });
   await send("Page.navigate", { url: `file://${src}` });
   await loaded.promise;
   const size = (await send("Page.getLayoutMetrics")).cssContentSize as Size;
+  if (blocked.length) throw new Error(`${src}: blocked requests to ${blocked.join(", ")}`);
   const shot = await send("Page.captureScreenshot", {
     format: "png",
     captureBeyondViewport: true,

@@ -1,8 +1,7 @@
 ---
 name: infographic
-description: Draw one dense dashboard infographic of the work on the current branch, a set of branches or PRs, or an initiative - architecture, bugs fixed, verification, performance before/after, next steps - rendered to PNG and shown inline. Use for /infographic.
+description: Use when explaining dense work (a branch, PR stack, initiative or incident with architecture, findings, verification, performance or next steps) or for /infographic. Draws one dense dashboard infographic of the work on the current branch, a set of branches or PRs, or an initiative - architecture, bugs fixed, verification, performance before/after, next steps - rendered to PNG and shown inline. Use for /infographic.
 argument-hint: "[<branch | pr | initiative | topic>]"
-disable-model-invocation: true
 ---
 Draw the work as one ops dashboard and show it inline in the omp stream. Concise and dense:
 every block carries a fact, a status or an id Q can act on. Read-only for the repo: gather,
