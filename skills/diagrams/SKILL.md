@@ -72,7 +72,8 @@ instead of ASCII. Everywhere else (Claude Code, Codex, files, commits, PRs) stay
 | Static | No `script`, animation, `foreignObject` or external `href`. |
 | One per idea | Never repeat its content as ASCII or prose; the caption adds only what it cannot show. |
 
-A catch-up card: headline, status cards, a progress bar.
+A catch-up card: headline, status cards, a progress bar. For a dense dashboard (topology,
+findings, matrix, before/after bars), use skill `infographic` and its `kit.svg`.
 
 <!-- diagram-lint: off -->
 
