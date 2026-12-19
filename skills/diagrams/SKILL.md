@@ -1,6 +1,6 @@
 ---
 name: diagrams
-description: Use when drawing a diagram, table, flow, sequence, state machine or chart in a reply or a file. Grid and spacing rules, the width-safe glyph kit, Nerd Font icons and worked examples.
+description: Use when drawing a diagram, table, flow, sequence, state machine, chart or infographic in a reply or a file. Inline SVG infographics for omp, grid and spacing rules, the width-safe glyph kit, Nerd Font icons and worked examples.
 ---
 
 # Drawing readable diagrams
@@ -56,6 +56,45 @@ files, commits and PR text stay on the Unicode kit.
     files     󰈔 file     󰉋 folder 󰆍 shell
     money     󰄔 cash     󰁰 bank   󰗑 balance
     perf      󰓅 latency  󰄪 chart  󰍛 memory   󰻠 cpu      󰈸 hot     󰔟 waiting
+
+## Infographics (omp)
+
+omp renders a ` ```svg ` fence inline as an image, so in omp chat the picture is an infographic
+instead of ASCII. Everywhere else (Claude Code, Codex, files, commits, PRs) stay on ASCII.
+
+| Rule | How |
+|---|---|
+| Size | `viewBox` sets it: 1 unit ≈ 1px, width ≤ 960, height as needed. `font-size="14"` is body text, 18-22 for the headline. |
+| Theme colors only | `currentColor`, `var(--fg)`, `var(--muted)`, `var(--border)`, `var(--surface)`, `var(--accent)`, `var(--success)`, `var(--warning)`, `var(--error)`, series `var(--c1)`…`var(--c6)`. No hex, no background rect. |
+| Color means status | `--success` done, `--accent` doing or focus, `--muted` open, `--error` failed, `--warning` needs Q. The same on every infographic. |
+| One headline | The top line states the verdict in big text; the shapes under it prove it. |
+| Shapes over text | Rounded `rect` cards (`rx="8"`, `fill="var(--surface)"`, `stroke="var(--border)"`), arrows as `path` with a `marker`, bars as `rect` with the number at the end. ≤ 6 words per label. |
+| Static | No `script`, animation, `foreignObject` or external `href`. |
+| One per idea | Never repeat its content as ASCII or prose; the caption adds only what it cannot show. |
+
+A catch-up card: headline, status cards, a progress bar.
+
+<!-- diagram-lint: off -->
+
+```svg
+<svg viewBox="0 0 720 210" xmlns="http://www.w3.org/2000/svg" font-family="ui-sans-serif, system-ui" fill="var(--fg)">
+  <text x="20" y="36" font-size="22" font-weight="700">Login works with magic links</text>
+  <rect x="20" y="56" width="680" height="10" rx="5" fill="var(--border)"/>
+  <rect x="20" y="56" width="408" height="10" rx="5" fill="var(--success)"/>
+  <text x="700" y="88" font-size="13" text-anchor="end" fill="var(--muted)">3 of 5 done</text>
+  <g font-size="14">
+    <rect x="20" y="104" width="216" height="84" rx="8" fill="var(--surface)" stroke="var(--success)" stroke-width="2"/>
+    <text x="36" y="134" font-weight="600" fill="var(--success)">✓ Done</text>
+    <text x="36" y="160">magic-link endpoint</text>
+    <rect x="252" y="104" width="216" height="84" rx="8" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>
+    <text x="268" y="134" font-weight="600" fill="var(--accent)">◐ Left</text>
+    <text x="268" y="160">email template, 20 min</text>
+    <rect x="484" y="104" width="216" height="84" rx="8" fill="var(--surface)" stroke="var(--warning)" stroke-width="2"/>
+    <text x="500" y="134" font-weight="600" fill="var(--warning)">⚠ Needs you</text>
+    <text x="500" y="160">merge PR #42</text>
+  </g>
+</svg>
+```
 
 ## Examples
 

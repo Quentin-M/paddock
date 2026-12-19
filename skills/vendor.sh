@@ -35,8 +35,8 @@ refine      LICENSE              LICENSE
 # Upstream dirs a `/*` map skips. make-bot-ui wakes a Grok bot; pstack's swarm runs Cursor cloud
 # agents, and paddock's own swarm skill holds the name; setup-pstack writes Cursor rules, paddock
 # renders the models from pstack-sheet.yaml instead; rules/engineering.md covers no-prose and
-# no-comments; poteto-help guides pstack's Cursor setup; Q uses /ketchup, not ketchup-video.
-SKIP='pstack/skills/make-bot-ui pstack/skills/swarm pstack/skills/setup-pstack pstack/skills/no-prose pstack/skills/no-comments pstack/skills/poteto-help pstack/skills/ketchup-video'
+# no-comments; poteto-help guides pstack's Cursor setup; watup replaces ketchup and ketchup-video.
+SKIP='pstack/skills/make-bot-ui pstack/skills/swarm pstack/skills/setup-pstack pstack/skills/no-prose pstack/skills/no-comments pstack/skills/poteto-help pstack/skills/ketchup pstack/skills/ketchup-video'
 
 SKILLS=$(cd "$(dirname "$0")" && pwd)
 SELF=$SKILLS/$(basename "$0")

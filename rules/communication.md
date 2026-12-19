@@ -47,7 +47,10 @@ state** cover every text a human reads: chat, code comments, commit messages, do
 | Quantities, ratios | Horizontal bars, numbers right-aligned |
 | Where a failure sits | Flow with `✗` on the broken hop, callout below |
 
-Drawing rules, the glyph kit, Nerd Font icons and examples: skill `diagrams`.
+In omp, draw the picture as an inline ` ```svg ` infographic: omp renders it in the stream, so Q
+never opens a file. Claude Code, Codex, files, commits and PR text keep the ASCII forms above.
+Tables of numbers stay markdown tables, since the UI charts them. Infographic rules, ASCII rules,
+the glyph kit, Nerd Font icons and examples: skill `diagrams`.
 
 ## Prose
 
