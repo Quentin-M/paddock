@@ -4,6 +4,7 @@
 //
 //	paddock [--claude|--omp] [--model ROLE_OR_ID] [--no-sandbox|--judge] [agent args...]
 //	paddock sync | doctor
+//	paddock serve [ROLE_OR_ID]       (serve a model on its local provider, default the `local` role)
 //	paddock [--claude|--omp] [--model M] cache   (probe each agent: exit 1 if a cache write is 5m)
 //	paddock hook zsh                 (print the zsh hook: cd into a devenv project enters it)
 //	paddock enter [--hook] [cmd...]  (the project's environment: sandboxed when it says so)
@@ -56,7 +57,7 @@ func main() {
 }
 
 // commands are paddock's own; any other first word goes to the agent.
-var commands = []string{"sync", "doctor", "cache", "hook", "enter", "approve", "audit", "transcript", "replay",
+var commands = []string{"sync", "doctor", "serve", "cache", "hook", "enter", "approve", "audit", "transcript", "replay",
 	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge", "cost", "route", "swarm", "eval"}
 
 type args struct {
@@ -166,6 +167,8 @@ func run(argv []string) (int, error) {
 	case "doctor":
 		doctor(ctx)
 		return 0, nil
+	case "serve":
+		return 1, serve(ctx, a.rest)
 	case "cache":
 		return cacheCmd(ctx, a)
 	case "hook":

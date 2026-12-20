@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -154,6 +156,49 @@ func TestSyncWithoutGatewayHasNoProviders(t *testing.T) {
 	}
 	if r := readYAML(t, filepath.Join((omp{}).Home(ctx), "config.yml"))["modelRoles"].(map[string]any); r["default"] != "anthropic/big" {
 		t.Errorf("default = %v", r["default"])
+	}
+}
+
+func TestOmpSyncRendersLocalProvidersBesideTheGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		m         *config.Models
+		providers []string
+	}{
+		{"gateway", gateway(), []string{"gw", "sushi"}},
+		{"no gateway", &config.Models{Raw: map[string]any{"provider": "gw", "roles": map[string]any{"default": "big"},
+			"models": map[string]any{"big": map[string]any{"subscription": "anthropic"}}}}, []string{"sushi"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.m.Raw["providers"] = map[string]any{"sushi": map[string]any{"url": "http://127.0.0.1:12345/v1"}}
+			tc.m.Raw["models"].(map[string]any)["nano"] = map[string]any{"provider": "sushi", "context": 1048576, "reasoning": true}
+			tc.m.Raw["roles"].(map[string]any)["local"] = "nano"
+			ctx := fixture(t, tc.m)
+			if err := (omp{}).Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			d := (omp{}).Home(ctx)
+			providers := readYAML(t, filepath.Join(d, "models.yml"))["providers"].(map[string]any)
+			if got := slices.Sorted(maps.Keys(providers)); !slices.Equal(got, tc.providers) {
+				t.Fatalf("providers = %v, want %v", got, tc.providers)
+			}
+			want := map[string]any{"baseUrl": "http://127.0.0.1:12345/v1", "auth": "none", "api": "openai-completions",
+				"models": []any{map[string]any{"id": "nano", "contextWindow": 1048576, "reasoning": true}}}
+			if !reflect.DeepEqual(providers["sushi"], want) {
+				t.Errorf("sushi = %v, want %v", providers["sushi"], want)
+			}
+			if gw, ok := providers["gw"].(map[string]any); ok {
+				for _, m := range gw["models"].([]any) {
+					if m.(map[string]any)["id"] == "nano" {
+						t.Errorf("gateway lists the local model: %v", gw["models"])
+					}
+				}
+			}
+			roles := readYAML(t, filepath.Join(d, "config.yml"))["modelRoles"].(map[string]any)
+			if roles["local"] != "sushi/nano" || roles["default"] == "sushi/nano" {
+				t.Errorf("local = %v, default = %v", roles["local"], roles["default"])
+			}
+		})
 	}
 }
 

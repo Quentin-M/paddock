@@ -158,6 +158,26 @@ func diagrams(files []string) error {
 	return nil
 }
 
+// ── serve ────────────────────────────────────────────────────────────────────
+
+// serve replaces paddock with the local provider's serve command for a role or model id.
+func serve(ctx *agents.Ctx, rest []string) error {
+	ref := "local"
+	switch len(rest) {
+	case 0:
+	case 1:
+		ref = rest[0]
+	default:
+		return errors.New("usage: paddock serve [ROLE_OR_ID]")
+	}
+	cmd, err := ctx.Models.ServeCommand(ref)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "paddock serve:", cmd)
+	return syscall.Exec("/bin/sh", []string{"sh", "-c", cmd}, os.Environ())
+}
+
 // ── doctor ───────────────────────────────────────────────────────────────────
 
 func doctor(ctx *agents.Ctx) {

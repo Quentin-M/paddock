@@ -21,6 +21,7 @@
 # tiny      omp tiny/memory/judge
 # router    omp subagent router: classifies a task into a tier
 # slow      omp slow (Thinking); default when unset
+# local     omp `--model local`: the model on this Mac's local provider
 # A `:low|:medium|:high` suffix pins omp's thinking level.
 #
 # routing (omp, swarm): the `classifier` answers facts about each `task` spawn and paddock places it,
@@ -33,6 +34,13 @@
 # the classifier calls reviews: every arm outside every author's model family, else all arms.
 # main_ab (omp, optional): a list of model ids; a launch without --model picks one at random
 # and records the pick, e.g. `main_ab: [claude-opus-5-5, gemini-4-neon]`.
+# providers (omp): servers on this machine, beside the gateway. A model with `provider: <name>`
+# goes there as omp's `<name>/<id>`; claude and codex take its `fallback`, else default.
+# `serve` is the shell command `paddock serve [ROLE_OR_ID]` runs (default role `local`), {id} the model id.
+providers:
+  # sushi (github.com/beamivalice/sushi), keyless on loopback; `paddock serve` pulls the pack, then serves it.
+  sushi: {url: http://127.0.0.1:12345/v1, api: openai-completions,
+          serve: "sushi pull beamster/{id} --connections 16 && exec sushi serve --model ~/.sushi/models/beamster/{id} --alias {id}"}
 provider: agentgateway
 api: openai
 disable_strict_tools: true
@@ -73,6 +81,9 @@ models:
   # Amazon Ergo 1.0 through chat completions; limits as the gateway reports them.
   amazon-ergo-1.0:   {name: Amazon Ergo 1.0, api: openai-completions, context: 1000000, max_tokens: 131072, reasoning: true, input: [text],
                       cost: {input: 1, output: 3, cacheRead: 0.1, cacheWrite: 0}, fallback: claude-sonnet-5-5}
+  # NemoChonk Nano on this Mac's sushi: 50.5 GiB resident, KLD 0.008 against the unquantized model.
+  NemoChonk-Nano-95B-A7B-Preview-Sushi: {name: NemoChonk Nano (local), provider: sushi, context: 1048576, max_tokens: 65536, reasoning: true,
+                                         input: [text, image], cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}}
 
 roles:
   default: claude-opus-5-5
@@ -81,6 +92,7 @@ roles:
   vision: gpt-6.1-terra
   tiny: gpt-6-luna
   router: amazon-ergo-1.0
+  local: NemoChonk-Nano-95B-A7B-Preview-Sushi
 
 overrides:
   # omp plans on Gemini 4 Neon, runs standard tasks on Gemini 4 Helium, and small/advisor roles on Ergo.

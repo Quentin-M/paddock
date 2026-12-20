@@ -43,6 +43,11 @@ func Load(path, managed string) (*Models, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	m := &Models{Raw: raw}
+	for _, ms := range m.Models() {
+		if p := str(ms.Attrs["provider"]); p != "" && m.LocalProvider(ms.ID) == "" {
+			return nil, fmt.Errorf("%s: model %s: provider %q is not in providers", path, ms.ID, p)
+		}
+	}
 	if g, ok := raw["gateway"].(map[string]any); ok {
 		m.Gateway = Gateway{URL: str(g["url"]), KeyCmd: str(g["key_cmd"]), Env: map[string]string{}, Source: path}
 		if env, ok := g["env"].(map[string]any); ok {
@@ -174,9 +179,12 @@ func (c *Models) RoleModel(agent, role string) string {
 	return str(roles["default"])
 }
 
-// serves reports whether agent reaches id: any model through the gateway; without one, only a
-// model whose `subscription` login the agent speaks.
+// serves reports whether agent reaches id: a model on a local provider only through omp; otherwise
+// any model through the gateway; without one, only a model whose `subscription` login the agent speaks.
 func (c *Models) serves(agent, id string) bool {
+	if c.LocalProvider(id) != "" {
+		return agent == "omp"
+	}
 	if c.Gateway.URL != "" {
 		return true
 	}
@@ -189,17 +197,50 @@ func (c *Models) serves(agent, id string) bool {
 	return true
 }
 
+// LocalProvider is the `providers` entry serving id on this machine, "" when the gateway or a
+// subscription does.
+func (c *Models) LocalProvider(id string) string {
+	base, _, _ := strings.Cut(id, ":")
+	p := str(c.Attrs(base)["provider"])
+	if _, ok := c.Map("providers")[p]; !ok {
+		return ""
+	}
+	return p
+}
+
+// ServeCommand is the shell command that serves ref, a role or a model id, on its local provider:
+// the provider's `serve` with each {id} replaced by the quoted model id.
+func (c *Models) ServeCommand(ref string) (string, error) {
+	id := ref
+	if _, ok := c.roles("omp")[ref]; ok {
+		id, _, _ = strings.Cut(c.RoleModel("omp", ref), ":")
+	}
+	p := c.LocalProvider(id)
+	if p == "" {
+		return "", fmt.Errorf("%s is not a model on a local provider", ref)
+	}
+	prov, _ := c.Map("providers")[p].(map[string]any)
+	tmpl := str(prov["serve"])
+	if tmpl == "" {
+		return "", fmt.Errorf("provider %s has no serve command", p)
+	}
+	return strings.ReplaceAll(tmpl, "{id}", fsx.ShellQuote(id)), nil
+}
+
 // subscription is the subscription provider serving id, "" when only the gateway does.
 func (c *Models) subscription(id string) string {
 	base, _, _ := strings.Cut(id, ":")
 	return str(c.Attrs(base)["subscription"])
 }
 
-// Ref names id the way agent expects: omp `provider/id`, with the gateway provider or, without a
-// gateway, the subscription one; everything else the bare id.
+// Ref names id the way agent expects: omp `provider/id`, with the model's local provider, else the
+// gateway provider or, without a gateway, the subscription one; everything else the bare id.
 func (c *Models) Ref(agent, id string) string {
 	if agent != "omp" {
 		return id
+	}
+	if p := c.LocalProvider(id); p != "" {
+		return p + "/" + id
 	}
 	if c.Gateway.URL != "" {
 		return c.Provider() + "/" + id

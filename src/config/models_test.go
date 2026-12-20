@@ -221,3 +221,60 @@ main_ab: [big, small]
 		t.Fatal("main_ab without reachable models")
 	}
 }
+
+func TestLocalProviderBesideTheGateway(t *testing.T) {
+	d := t.TempDir()
+	write(t, filepath.Join(d, "models.yaml"), `provider: gw
+gateway: {url: https://gw.example}
+providers:
+  sushi: {url: http://127.0.0.1:12345/v1, api: openai-completions}
+models:
+  big: {}
+  nano: {provider: sushi}
+roles: {default: big, local: "nano:high"}
+routing: {tiers: {routine: [nano, big]}}
+`)
+	c, err := Load(filepath.Join(d, "models.yaml"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ agent, role, want string }{
+		{"omp", "default", "gw/big"},
+		{"omp", "local", "sushi/nano:high"},
+		{"claude", "local", "big"},
+		{"codex", "local", "big"},
+	} {
+		if got := c.Resolve(tc.agent, tc.role); got != tc.want {
+			t.Errorf("%s %s = %q, want %q", tc.agent, tc.role, got, tc.want)
+		}
+	}
+	if r, _ := c.Routing("omp"); !reflect.DeepEqual(r.Tiers["routine"], []string{"sushi/nano", "gw/big"}) {
+		t.Errorf("routine tier = %v", r.Tiers["routine"])
+	}
+}
+
+func TestModelOnAnUnknownProviderFailsToLoad(t *testing.T) {
+	d := t.TempDir()
+	write(t, filepath.Join(d, "models.yaml"), "providers: {sushi: {url: http://127.0.0.1:12345/v1}}\nmodels:\n  nano: {provider: suhsi}\n")
+	if _, err := Load(filepath.Join(d, "models.yaml"), ""); err == nil || !strings.Contains(err.Error(), `"suhsi"`) {
+		t.Fatalf("err = %v, want the unknown provider named", err)
+	}
+}
+
+func TestServeCommandFillsTheModelID(t *testing.T) {
+	c := &Models{Raw: map[string]any{
+		"providers": map[string]any{"sushi": map[string]any{"serve": "sushi serve --model ~/m/{id} --alias {id}"}, "bare": map[string]any{}},
+		"models":    map[string]any{"nano": map[string]any{"provider": "sushi"}, "big": map[string]any{}, "odd": map[string]any{"provider": "bare"}},
+		"roles":     map[string]any{"default": "big", "local": "nano:high"},
+	}}
+	for ref, want := range map[string]string{"local": "sushi serve --model ~/m/'nano' --alias 'nano'", "nano": "sushi serve --model ~/m/'nano' --alias 'nano'"} {
+		if got, err := c.ServeCommand(ref); err != nil || got != want {
+			t.Errorf("ServeCommand(%s) = %q, %v; want %q", ref, got, err, want)
+		}
+	}
+	for ref, msg := range map[string]string{"default": "not a model on a local provider", "odd": "no serve command"} {
+		if _, err := c.ServeCommand(ref); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("ServeCommand(%s) err = %v, want %q", ref, err, msg)
+		}
+	}
+}

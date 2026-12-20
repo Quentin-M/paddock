@@ -70,21 +70,38 @@ func ompStyle(ctx *Ctx) string {
 	return strings.TrimLeftFunc(ctx.Layers.StyleBody(), unicode.IsSpace)
 }
 
-// Providers is omp's models.yml providers map for the gateway; empty without one.
+// Providers is omp's models.yml providers map: the gateway, with every model it serves, then each
+// local provider with its models. Without a gateway only the local ones.
 func Providers(m *config.Models) map[string]any {
-	if m.OpenAIURL() == "" {
-		return fsx.OMap()
+	out := fsx.OMap()
+	if m.OpenAIURL() != "" {
+		key := any("not-required")
+		if m.Gateway.KeyCmd != "" {
+			key = "!" + pinnedKeyCmd(m.Gateway)
+		}
+		prov := fsx.OMap("baseUrl", m.OpenAIURL(), "apiKey", key, "api", ompAPIName(ompStr(m.Raw["api"], "openai")))
+		if b, _ := m.Raw["disable_strict_tools"].(bool); b {
+			prov["disableStrictTools"] = true
+		}
+		prov["models"] = ompModels(m, "")
+		out[m.Provider()] = prov
 	}
-	key := any("not-required")
-	if m.Gateway.KeyCmd != "" {
-		key = "!" + pinnedKeyCmd(m.Gateway)
+	local := m.Map("providers")
+	for _, name := range fsx.Keys(local) {
+		p, _ := local[name].(map[string]any)
+		out[name] = fsx.OMap("baseUrl", p["url"], "auth", "none", "api", ompAPIName(ompStr(p["api"], "openai-completions")),
+			"models", ompModels(m, name))
 	}
-	prov := fsx.OMap("baseUrl", m.OpenAIURL(), "apiKey", key, "api", ompAPIName(ompStr(m.Raw["api"], "openai")))
-	if b, _ := m.Raw["disable_strict_tools"].(bool); b {
-		prov["disableStrictTools"] = true
-	}
+	return out
+}
+
+// ompModels is the models.yml entries of the models provider serves, "" for the gateway.
+func ompModels(m *config.Models, provider string) []any {
 	models := []any{}
 	for _, ms := range m.Models() {
+		if m.LocalProvider(ms.ID) != provider {
+			continue
+		}
 		kv := []any{"id", ms.ID}
 		if a, ok := ms.Attrs["api"]; ok {
 			kv = append(kv, "api", ompAPIName(fmt.Sprint(a)))
@@ -96,8 +113,7 @@ func Providers(m *config.Models) map[string]any {
 		}
 		models = append(models, fsx.OMap(kv...))
 	}
-	prov["models"] = models
-	return fsx.OMap(m.Provider(), prov)
+	return models
 }
 
 // pinnedKeyCmd runs the key helper with the gateway pair baseUrl was built from, whatever env
