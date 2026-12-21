@@ -940,19 +940,24 @@ func TestJudgeIsOptIn(t *testing.T) {
 	eq(t, srv.Hits.Load(), int64(0), "judge requests")
 }
 
-func TestJudgeIsRejectedWhereItCannotRun(t *testing.T) {
+func TestLaunchFlagsAreRejectedWhereTheyCannotHold(t *testing.T) {
 	f := newFixture(t)
 	for _, c := range []struct {
 		args []string
+		env  string
 		want string
 	}{
-		{[]string{"--claude", "--judge", "hi"}, "claude cannot load the judge"},
-		{[]string{"--omp", "--judge", "--sandbox", "hi"}, "drop --sandbox"},
+		{[]string{"--claude", "--judge", "hi"}, "", "claude cannot load the judge"},
+		{[]string{"--omp", "--judge", "--sandbox", "hi"}, "", "drop --sandbox"},
+		{[]string{"--sandbox", "--claude", "hi"}, "SBX_SESSION=abc", "devenv session without a sandbox"},
 	} {
 		cmd := exec.Command(harnessBin, c.args...)
 		cmd.Dir = f.tmp
 		for k, v := range f.env {
 			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		if c.env != "" {
+			cmd.Env = append(cmd.Env, c.env)
 		}
 		out, err := cmd.CombinedOutput()
 		if err == nil || !strings.Contains(string(out), c.want) {

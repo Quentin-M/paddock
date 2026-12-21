@@ -52,7 +52,11 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		// Already sandboxed: the session that started this shell synced every agent, and the
 		// state dir is read-only here.
 		return host(ctx, a.agent, l, false)
-	case inside, !a.sandbox, !sandbox.Supported:
+	case a.sandbox && inside:
+		return 2, errors.New("--sandbox: this shell is a devenv session without a sandbox; launch from outside it")
+	case a.sandbox && !sandbox.Supported:
+		return 2, errors.New("--sandbox: this OS has no sandbox")
+	case !a.sandbox:
 		if env.Get(swarm.RequireSandboxEnv) == "1" {
 			return 2, errors.New("a swarm worker only runs sandboxed: this launch would run on the host")
 		}
@@ -85,11 +89,7 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		return 1, err
 	}
 	if !e.Sandboxed() {
-		if env.Get(swarm.RequireSandboxEnv) == "1" {
-			return 1, fmt.Errorf("%s has no sandbox.enable: a swarm worker only runs sandboxed", p.Dir)
-		}
-		fmt.Fprintf(os.Stderr, "paddock: %s has no sandbox.enable: %s runs on the host with its own approvals\n", p.Dir, a.agent.Spec().Name)
-		l.Mode = agents.Prompted
+		return 1, fmt.Errorf("%s has no sandbox.enable: set it, or launch without --sandbox", p.Dir)
 	}
 	if err := agents.Sync(ctx, agents.All()...); err != nil {
 		return 1, err
@@ -99,7 +99,8 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		return 1, err
 	}
 	grants := agents.Grants(ctx)
-	if e.Sandboxed() && !sandbox.Covers(p, e.Policy(), grants, ctx.Sys.Home, p.Start) {
+	pol := e.Policy()
+	if !sandbox.Covers(p, pol, grants, ctx.Sys.Home, p.Start) {
 		return 1, fmt.Errorf("%s is outside what %s lets the sandbox reach: widen its filesystem, or launch without --sandbox", p.Start, filepath.Join(p.Dir, "devenv.nix"))
 	}
 	if a.agent.Spec().Name == "claude" {
@@ -109,15 +110,12 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		}
 	}
 	spawnSync(ctx.Env, ctx.State, true)
-	if e.Sandboxed() {
-		pol := e.Policy()
-		stop := startSwarmRelay(ctx, swarm.SpawnPolicy{
-			AllowWorkspace: func(path string) bool { return sandbox.Writes(p, pol, grants, ctx.Sys.Home, path) },
-			AllowBrief:     func(path string) bool { return sandbox.Covers(p, pol, grants, ctx.Sys.Home, path) },
-		})
-		defer stop()
-		pl.Env.Set(swarm.RelayEnv, strconv.Itoa(os.Getpid()))
-	}
+	stop := startSwarmRelay(ctx, swarm.SpawnPolicy{
+		AllowWorkspace: func(path string) bool { return sandbox.Writes(p, pol, grants, ctx.Sys.Home, path) },
+		AllowBrief:     func(path string) bool { return sandbox.Covers(p, pol, grants, ctx.Sys.Home, path) },
+	})
+	defer stop()
+	pl.Env.Set(swarm.RelayEnv, strconv.Itoa(os.Getpid()))
 	return sb.Run(p, e, sandbox.Session{Argv: pl.Argv, Env: pl.Env.Environ(), Grants: grants})
 }
 

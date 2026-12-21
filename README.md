@@ -39,7 +39,7 @@ the boundary, agents run unattended with zero permission prompts. Without `--san
 runs on the host with its own approvals. Swarm workers always run sandboxed.
 
 <p align="center">
-  <img src="docs/assets/sandbox.svg" alt="Sandboxed by default: devenv.nix policy and Nix toolchain, diff-checked paddock launch, nono on macOS and bubblewrap on Linux, default-deny filesystem and allowlisted network proxy, unattended agent run, and optional host security classifier" width="100%">
+  <img src="docs/assets/sandbox.svg" alt="paddock --sandbox: devenv.nix policy and Nix toolchain, diff-checked paddock launch, nono on macOS and bubblewrap on Linux, default-deny filesystem and allowlisted network proxy, unattended agent run, and optional host security classifier" width="100%">
 </p>
 
 - **Explicit project grants:** each project declares its own writable directories, allowed hosts

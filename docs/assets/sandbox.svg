@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="542" viewBox="0 0 1000 542" role="img" aria-label="Sandboxed by default: devenv.nix policy and Nix toolchain, diff-checked paddock launch, nono on macOS and bubblewrap on Linux, default-deny filesystem and allowlisted network proxy, unattended agent run, and optional host security classifier">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="542" viewBox="0 0 1000 542" role="img" aria-label="paddock --sandbox: devenv.nix policy and Nix toolchain, diff-checked paddock launch, nono on macOS and bubblewrap on Linux, default-deny filesystem and allowlisted network proxy, unattended agent run, and optional host security classifier">
   <defs>
     <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M 1 1 L 9 5 L 1 9 z" fill="#89b4fa"/>
@@ -18,7 +18,7 @@
   <rect x="2" y="2" width="996" height="538" rx="16" fill="#181825" stroke="#313244" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="32" y="34" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="1.6" fill="#a6adc8">SANDBOXED BY DEFAULT: OS-ENFORCED ISOLATION</text>
+  <text x="32" y="34" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="1.6" fill="#a6adc8">PADDOCK --SANDBOX: OS-ENFORCED ISOLATION</text>
 
   <!-- TOP BAND: Launch Pipeline -->
   <rect x="28" y="50" width="944" height="206" rx="14" fill="#11111b" stroke="#313244" stroke-width="1.5"/>
