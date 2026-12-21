@@ -232,6 +232,6 @@ Over 60 on-demand skills link into every harness:
 ## Getting started
 
 paddock installs alongside the `q` workspace (self-building its Go binary when sources change).
-From any repository, run `paddock` to sync configs and launch your default harness inside the
-project's sandbox; pass `--claude` or `--omp` to pick a harness, `--model` to choose a role or
+From any repository, run `paddock` to sync configs and launch omp inside the
+project's sandbox; pass `--claude` to run Claude Code instead (or set `HARNESS_DEFAULT`), `--model` to choose a role or
 model, or `--judge` to run on the host behind the local security classifier.

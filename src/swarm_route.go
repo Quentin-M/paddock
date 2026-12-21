@@ -34,7 +34,7 @@ func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 		case ctx.Sys.Env.Get("HARNESS_DEFAULT") != "":
 			req.Harness = ctx.Sys.Env.Get("HARNESS_DEFAULT")
 		default:
-			req.Harness = "claude"
+			req.Harness = agents.DefaultName
 		}
 	}
 	if req.Model != "" {

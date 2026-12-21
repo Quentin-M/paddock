@@ -510,9 +510,14 @@ func withGateway(t *testing.T, f *fixture, g kv) {
 	write(t, f.root+"/config/models.yaml", dumpYAML(t, m))
 }
 
-func TestDefaultHarnessIsClaude(t *testing.T) {
+func TestDefaultHarnessIsOmp(t *testing.T) {
 	f := newFixture(t)
-	out := f.launch("hello")
+	eq(t, f.launch("hello").Argv, []string{filepath.Join(f.tmp, "bin/omp"), "hello"}, "default argv")
+}
+
+func TestClaudeLaunch(t *testing.T) {
+	f := newFixture(t)
+	out := f.launch("--claude", "hello")
 	eq(t, out.Argv, []string{filepath.Join(f.tmp, "bin/claude"), "--permission-mode", "auto", "hello"}, "argv")
 	eq(t, out.Sandbox, (*string)(nil), "no sandbox")
 	var mcp map[string]any
@@ -521,7 +526,7 @@ func TestDefaultHarnessIsClaude(t *testing.T) {
 	eq(t, get(mcp, "mcpServers", "memory", "alwaysLoad"), true, "memory tools load up front")
 	eq(t, get(mcp, "mcpServers", "memory", "env", "HARNESS_STATE"), f.state, "memory server's state dir")
 	// the user's own permission flag wins over the launcher's
-	eq(t, f.launch("--permission-mode", "plan").Argv[1:], []string{"--permission-mode", "plan"}, "user mode")
+	eq(t, f.launch("--claude", "--permission-mode", "plan").Argv[1:], []string{"--permission-mode", "plan"}, "user mode")
 }
 
 func TestOmpEnvAndModelFlag(t *testing.T) {
@@ -674,9 +679,9 @@ func TestEveryAgentReachesTheSameMemory(t *testing.T) {
 
 func TestHarnessDefaultPicksHarness(t *testing.T) {
 	f := newFixture(t)
-	out := f.launchEnv(map[string]string{"HARNESS_DEFAULT": "omp"}, "hello")
-	eq(t, out.Argv, []string{filepath.Join(f.tmp, "bin/omp"), "hello"}, "argv")
-	eq(t, f.launchEnv(map[string]string{"HARNESS_DEFAULT": "omp"}, "--claude").Argv[0], filepath.Join(f.tmp, "bin/claude"), "flag wins")
+	out := f.launchEnv(map[string]string{"HARNESS_DEFAULT": "claude"}, "hello")
+	eq(t, out.Argv, []string{filepath.Join(f.tmp, "bin/claude"), "--permission-mode", "auto", "hello"}, "argv")
+	eq(t, f.launchEnv(map[string]string{"HARNESS_DEFAULT": "claude"}, "--omp").Argv[0], filepath.Join(f.tmp, "bin/omp"), "flag wins")
 }
 
 func TestDiagramsLintsFilesAndFailsOnIssues(t *testing.T) {

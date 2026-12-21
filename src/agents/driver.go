@@ -95,6 +95,9 @@ func Register(d Driver) {
 // All lists the agents by name.
 func All() []Driver { return drivers }
 
+// DefaultName is the agent paddock launches when neither a flag nor HARNESS_DEFAULT names one.
+const DefaultName = "omp"
+
 // Named is the agent called name.
 func Named(name string) (Driver, bool) {
 	for _, d := range drivers {

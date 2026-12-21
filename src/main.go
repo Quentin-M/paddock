@@ -73,7 +73,7 @@ type args struct {
 func parse(argv []string, env sys.Env) (args, error) {
 	name := env.Get("HARNESS_DEFAULT")
 	if name == "" {
-		name = "claude"
+		name = agents.DefaultName
 	}
 	d, ok := agents.Named(name)
 	if !ok {
