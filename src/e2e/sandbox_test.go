@@ -229,7 +229,7 @@ echo '{"peer":"sandboxed"}' > "$HOME/.claude/sessions/2.json"
 		}
 	})
 	t.Run("agent asks for nothing, its config stays read-only, its sessions cross stores", func(t *testing.T) {
-		out, code := paddock("--claude", "hi")
+		out, code := paddock("--sandbox", "--claude", "hi")
 		for _, want := range []string{"argv: --dangerously-skip-permissions ", " hi\n", "settings=protected", "state=writable", `{"bare":true}`, `{"peer":"bare"}`} {
 			if code != 0 || !strings.Contains(out, want) {
 				t.Errorf("exit %d, output %q; want %q", code, out, want)

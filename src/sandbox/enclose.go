@@ -91,7 +91,7 @@ func (s *Sandbox) bwrapEnclose(in encloseIn) (*enclosure, error) {
 		}
 	}
 	if err := Namespaces(); err != nil {
-		return nil, fmt.Errorf("sandbox: %w (or launch with --no-sandbox)", err)
+		return nil, fmt.Errorf("sandbox: %w (or launch without --sandbox)", err)
 	}
 	bwrap, err := s.tool("bwrap")
 	if err != nil {

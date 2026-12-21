@@ -80,7 +80,7 @@ func herdrResume(ctx *agents.Ctx) (int, error) {
 	ctx.Cwd = r.Cwd
 	ctx.Env.Set("PWD", r.Cwd)
 	claude, _ := agents.Named("claude")
-	return launch(ctx, args{agent: claude, rest: []string{"--resume", r.Session}})
+	return launch(ctx, args{agent: claude, sandbox: true, rest: []string{"--resume", r.Session}})
 }
 
 // ── judge ────────────────────────────────────────────────────────────────────

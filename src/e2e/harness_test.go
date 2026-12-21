@@ -64,7 +64,7 @@ type fixture struct {
 	t                               *testing.T
 	env                             map[string]string
 	tmp, state, root, home, managed string
-	host                            bool // launch with --no-sandbox
+	sandbox                         bool // launch with --sandbox
 }
 
 func must(t *testing.T, err error) {
@@ -145,7 +145,7 @@ func newFixture(t *testing.T) *fixture {
 		"HARNESS_STATE":            filepath.Join(tmp, "state"),
 		"HARNESS_MANAGED_SETTINGS": managed, "HARNESS_DRY_RUN": "1",
 	}
-	return &fixture{t: t, env: env, tmp: tmp, state: filepath.Join(tmp, "state"), root: root, home: home, managed: managed, host: true}
+	return &fixture{t: t, env: env, tmp: tmp, state: filepath.Join(tmp, "state"), root: root, home: home, managed: managed}
 }
 
 func (f *fixture) p(rel string) string { return filepath.Join(f.state, rel) }
@@ -186,14 +186,14 @@ type launchOut struct {
 	MCP     string             // claude's --mcp-config, taken out of Argv
 }
 
-// launch is a dry run on the host (--no-sandbox) unless the fixture says otherwise.
+// launch is a dry run on the host unless the fixture asks for --sandbox.
 func (f *fixture) launch(args ...string) launchOut { return f.launchEnv(nil, args...) }
 
 func (f *fixture) launchEnv(extra map[string]string, args ...string) launchOut {
 	f.t.Helper()
 	var out launchOut
-	if f.host {
-		args = append([]string{"--no-sandbox"}, args...)
+	if f.sandbox {
+		args = append([]string{"--sandbox"}, args...)
 	}
 	s := f.runEnv(extra, args...)
 	if err := json.Unmarshal([]byte(s), &out); err != nil {
@@ -738,7 +738,7 @@ func TestLaunchesSpawnOneMemorySyncAndDoNotWait(t *testing.T) {
 	real := map[string]string{"HARNESS_DRY_RUN": "0"}
 	start := time.Now()
 	for _, h := range []string{"--claude", "--omp"} {
-		eq(t, strings.TrimSpace(f.runEnv(real, "--no-sandbox", h)), "real", h+" execs")
+		eq(t, strings.TrimSpace(f.runEnv(real, h)), "real", h+" execs")
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("two launches took %s", d)
@@ -759,7 +759,7 @@ func TestLaunchesSpawnOneMemorySyncAndDoNotWait(t *testing.T) {
 
 func TestDryRunSpawnsNoSync(t *testing.T) {
 	f, _, _ := memoryFixture(t)
-	f.run("--no-sandbox", "--claude")
+	f.run("--claude")
 	time.Sleep(300 * time.Millisecond)
 	if exists(f.p("memory/index/sync.log")) {
 		t.Error("a dry run spawned a sync")
@@ -848,7 +848,7 @@ func TestIdleSessionIsPrunedAndResumeBringsItBack(t *testing.T) {
 	must(t, err)
 	contains(t, out, "#1", "search after prune")
 
-	got := f.runEnv(map[string]string{"HARNESS_DRY_RUN": "0"}, "--no-sandbox", "--claude", "--resume", "0b1c2d3e-0000-4000-8000-00000000000a")
+	got := f.runEnv(map[string]string{"HARNESS_DRY_RUN": "0"}, "--claude", "--resume", "0b1c2d3e-0000-4000-8000-00000000000a")
 	eq(t, strings.TrimSpace(got), "real", "claude resumes")
 	if !exists(rel) {
 		t.Fatal("resume did not restore the transcript")
@@ -911,7 +911,6 @@ func classifierFixture(t *testing.T, f *fixture) (extension string, env map[stri
 	write(t, uv, "#!/bin/sh\nexit 1\n")
 	must(t, os.Chmod(uv, 0o755))
 	srv = judgetest.NewServer(t)
-	f.host = false // --judge is a host launch of its own
 	return extension, map[string]string{"HARNESS_JUDGE_HOST": "darwin/arm64/64", "HARNESS_JUDGE_PORT": fmt.Sprint(srv.Port),
 		"HARNESS_UV_BIN": uv}, srv
 }
@@ -934,7 +933,6 @@ func TestJudgeLaunchLoadsTheClassifierWhenTheJudgeAnswers(t *testing.T) {
 func TestJudgeIsOptIn(t *testing.T) {
 	f := newFixture(t)
 	_, env, srv := classifierFixture(t, f)
-	f.host = true
 	env["HARNESS_JUDGE_GATE"] = "/stale/shell/paddock"
 	out := f.launchEnv(env, "--omp", "--model", "review", "hello")
 	eq(t, out.Argv, []string{filepath.Join(f.tmp, "bin/omp"), "--model", "gw/rev", "hello"}, "argv")
@@ -949,7 +947,7 @@ func TestJudgeIsRejectedWhereItCannotRun(t *testing.T) {
 		want string
 	}{
 		{[]string{"--claude", "--judge", "hi"}, "claude cannot load the judge"},
-		{[]string{"--omp", "--judge", "--no-sandbox", "hi"}, "drop --no-sandbox"},
+		{[]string{"--omp", "--judge", "--sandbox", "hi"}, "drop --sandbox"},
 	} {
 		cmd := exec.Command(harnessBin, c.args...)
 		cmd.Dir = f.tmp
@@ -996,10 +994,10 @@ func onMac(t *testing.T) {
 
 // Without a devenv.nix the agent gets the layers' default project, copied into the state dir, and
 // asks for nothing: the sandbox is the boundary.
-func TestSandboxedByDefaultInTheDefaultProject(t *testing.T) {
+func TestSandboxedLaunchInTheDefaultProject(t *testing.T) {
 	onMac(t)
 	f := newFixture(t)
-	f.host = false
+	f.sandbox = true
 	for agent, flags := range map[string][]string{
 		"--claude": {"--dangerously-skip-permissions"},
 		"--omp":    {"--approval-mode=yolo"},
@@ -1021,11 +1019,10 @@ func TestSandboxedByDefaultInTheDefaultProject(t *testing.T) {
 func TestSandboxUsesTheProjectsDevenv(t *testing.T) {
 	onMac(t)
 	f := newFixture(t)
-	f.host = false
 	proj := filepath.Join(f.tmp, "proj")
 	write(t, proj+"/devenv.nix", "{ ... }: { }\n")
 	must(t, os.MkdirAll(proj+"/sub", 0o755))
-	cmd := exec.Command(harnessBin, "--claude", "hi")
+	cmd := exec.Command(harnessBin, "--sandbox", "--claude", "hi")
 	cmd.Dir = proj + "/sub"
 	for k, v := range f.env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -1046,7 +1043,6 @@ func TestSandboxUsesTheProjectsDevenv(t *testing.T) {
 // state dir is read-only there), and no prompts.
 func TestInsideASandboxTheAgentStartsInPlace(t *testing.T) {
 	f := newFixture(t)
-	f.host = false
 	out := f.launchEnv(map[string]string{"SBX_SESSION": "abc", "SBX_SANDBOXED": "1"}, "--claude", "hi")
 	eq(t, out.Argv[1:], []string{"--dangerously-skip-permissions", "hi"}, "argv")
 	eq(t, out.Sandbox, (*string)(nil), "no nested sandbox")

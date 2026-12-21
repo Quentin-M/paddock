@@ -31,8 +31,8 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 	inside := env.Get("SBX_SESSION") != ""
 	ctx.Env.Unset(judge.GateEnv) // only a launch whose judge just answered carries it
 	switch {
-	case a.judge && a.noSandbox:
-		return 2, errors.New("--judge already runs on the host; drop --no-sandbox")
+	case a.judge && a.sandbox:
+		return 2, errors.New("--judge runs on the host; drop --sandbox")
 	case a.judge && inside:
 		return 2, errors.New("--judge runs on the host; this shell is a devenv session")
 	case a.judge && a.agent.Spec().Judge == nil:
@@ -52,7 +52,7 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		// Already sandboxed: the session that started this shell synced every agent, and the
 		// state dir is read-only here.
 		return host(ctx, a.agent, l, false)
-	case inside, a.noSandbox, !sandbox.Supported:
+	case inside, !a.sandbox, !sandbox.Supported:
 		if env.Get(swarm.RequireSandboxEnv) == "1" {
 			return 2, errors.New("a swarm worker only runs sandboxed: this launch would run on the host")
 		}
@@ -100,7 +100,7 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 	}
 	grants := agents.Grants(ctx)
 	if e.Sandboxed() && !sandbox.Covers(p, e.Policy(), grants, ctx.Sys.Home, p.Start) {
-		return 1, fmt.Errorf("%s is outside what %s lets the sandbox reach: widen its filesystem, or launch with --no-sandbox", p.Start, filepath.Join(p.Dir, "devenv.nix"))
+		return 1, fmt.Errorf("%s is outside what %s lets the sandbox reach: widen its filesystem, or launch without --sandbox", p.Start, filepath.Join(p.Dir, "devenv.nix"))
 	}
 	if a.agent.Spec().Name == "claude" {
 		var done func()

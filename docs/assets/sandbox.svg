@@ -93,8 +93,8 @@
   <text x="58" y="430" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">Local model gates every command</text>
 
   <rect x="46" y="452" width="296" height="50" rx="8" fill="#181825" stroke="#313244" stroke-width="1"/>
-  <text x="58" y="473" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#cdd6f4">Standard host fallback</text>
-  <text x="58" y="492" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">--no-sandbox keeps harness approvals</text>
+  <text x="58" y="473" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#cdd6f4">Default host launch</text>
+  <text x="58" y="492" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#a6adc8">without --sandbox: harness approvals</text>
 
   <!-- BOTTOM RIGHT: Default-deny boundary -->
   <rect x="382" y="322" width="590" height="196" rx="12" fill="#1e1e2e" stroke="#94e2d5" stroke-width="1.5"/>

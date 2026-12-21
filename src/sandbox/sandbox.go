@@ -243,7 +243,7 @@ func nixBin() (string, error) {
 	if p, err := exec.LookPath("nix"); err == nil {
 		return p, nil
 	}
-	return "", errors.New("sandbox: Nix is not installed (infra/nix provides it), or launch with --no-sandbox")
+	return "", errors.New("sandbox: Nix is not installed (infra/nix provides it), or launch without --sandbox")
 }
 
 // fetch realises a tool from the pinned nixpkgs commit. The out-link is a GC root.

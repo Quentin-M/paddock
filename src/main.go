@@ -2,7 +2,7 @@
 // agent's config from the layers into one state dir, then runs the agent in the project's devenv
 // sandbox (config/devenv.nix where the project has no devenv.nix).
 //
-//	paddock [--claude|--omp] [--model ROLE_OR_ID] [--no-sandbox|--judge] [agent args...]
+//	paddock [--claude|--omp] [--model ROLE_OR_ID] [--sandbox|--judge] [agent args...]
 //	paddock sync | doctor
 //	paddock serve [ROLE_OR_ID]       (serve a model on its local provider, default the `local` role)
 //	paddock [--claude|--omp] [--model M] cache   (probe each agent: exit 1 if a cache write is 5m)
@@ -22,9 +22,10 @@
 //	paddock judge fetch | train [--force] | gate [--status on|off] | bench run|compare ...
 //	paddock eval run|validate|report ...
 //
-// Sandboxed, an agent asks for nothing: the sandbox is the boundary. --no-sandbox runs it on the
-// host with its own approvals (claude: auto mode). --judge runs omp on the host with the local
-// judge gating every command. The sandbox is nono on macOS, bubblewrap on Linux.
+// An agent runs on the host with its own approvals (claude: auto mode). --sandbox runs it in the
+// project's sandbox, where it asks for nothing: the sandbox is the boundary. --judge runs omp on
+// the host with the local judge gating every command. The sandbox is nono on macOS, bubblewrap on
+// Linux.
 package main
 
 import (
@@ -61,12 +62,12 @@ var commands = []string{"sync", "doctor", "serve", "cache", "hook", "enter", "ap
 	"diagrams", "memory", "handoff", "warm", "resume", "herdr", "judge", "tunnel", "bridge", "cost", "route", "swarm", "eval"}
 
 type args struct {
-	agent            agents.Driver
-	picked           bool // a launcher flag named the agent
-	model            string
-	noSandbox, judge bool
-	cmd              string // one of commands, "" for a launch
-	rest             []string
+	agent          agents.Driver
+	picked         bool // a launcher flag named the agent
+	model          string
+	sandbox, judge bool
+	cmd            string // one of commands, "" for a launch
+	rest           []string
 }
 
 func parse(argv []string, env sys.Env) (args, error) {
@@ -84,8 +85,8 @@ func parse(argv []string, env sys.Env) (args, error) {
 		arg := argv[i]
 		if d, ok := agents.Flagged(arg); ok {
 			a.agent, a.picked = d, true
-		} else if arg == "--no-sandbox" {
-			a.noSandbox = true
+		} else if arg == "--sandbox" {
+			a.sandbox = true
 		} else if arg == "--judge" {
 			a.judge = true
 		} else if arg == "--model" && i+1 < len(argv) {

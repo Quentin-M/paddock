@@ -14,7 +14,7 @@ giving all of them one config, one sandbox boundary, one memory, and one cost-aw
 ## Contents
 
 - [System overview](#system-overview)
-- [Sandboxed by default](#sandboxed-by-default)
+- [Sandbox on demand](#sandbox-on-demand)
 - [Memory that spans every session](#memory-that-spans-every-session)
 - [Automatic model routing with A/B testing](#automatic-model-routing-with-ab-testing)
 - [Cost ledger and guardrails](#cost-ledger-and-guardrails)
@@ -31,11 +31,12 @@ giving all of them one config, one sandbox boundary, one memory, and one cost-aw
   <img src="docs/assets/overview.svg" alt="Paddock system overview: config layers, host launcher, optional security classifier, devenv sandbox with harnesses and drivers, memory, model router, and swarms" width="100%">
 </p>
 
-## Sandboxed by default
+## Sandbox on demand
 
-Every launch runs inside the project's `devenv.nix` sandbox (`nono` on macOS, `bubblewrap` on
-Linux), with default-deny filesystem and network rules. Because the OS enforces the boundary,
-agents run unattended with zero permission prompts.
+`paddock --sandbox` runs the agent inside the project's `devenv.nix` sandbox (`nono` on macOS,
+`bubblewrap` on Linux), with default-deny filesystem and network rules. Because the OS enforces
+the boundary, agents run unattended with zero permission prompts. Without `--sandbox`, the agent
+runs on the host with its own approvals. Swarm workers always run sandboxed.
 
 <p align="center">
   <img src="docs/assets/sandbox.svg" alt="Sandboxed by default: devenv.nix policy and Nix toolchain, diff-checked paddock launch, nono on macOS and bubblewrap on Linux, default-deny filesystem and allowlisted network proxy, unattended agent run, and optional host security classifier" width="100%">

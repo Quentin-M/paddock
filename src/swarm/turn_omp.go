@@ -42,7 +42,7 @@ func ompErrorString(raw json.RawMessage) string {
 }
 
 func runOmpTurn(ctx context.Context, paddockBin string, env []string, req SpawnRequest, t Turn) error {
-	argv := []string{"--omp"}
+	argv := []string{"--omp", "--sandbox"}
 	if req.Model != "" {
 		argv = append(argv, "--model", req.Model)
 	}
