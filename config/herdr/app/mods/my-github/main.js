@@ -1216,13 +1216,12 @@ export default class MyGitHub extends View {
 
   renderStatusPills(pr, t) {
     const items = [];
-    const ci = ciGlyph(pr.ciState, t);
-    if (ci) items.push(ci);
+    if (pr.ciState === "FAILURE" || pr.ciState === "ERROR") items.push(pill("ci", t.ansi1, t.ansi1 + "22"));
+    else if (pr.ciState === "PENDING" || pr.ciState === "EXPECTED") items.push(pill("ci", t.ansi3, t.ansi3 + "1c"));
     if (hasConflict(pr)) items.push(pill("conflict", t.ansi1, t.ansi1 + "22"));
     if (pr.isDraft) items.push(pill("draft", t.dim, t.raised));
     else if (pr.reviewDecision === "APPROVED") items.push(pill("approved", t.ansi2, t.ansi2 + "22"));
     else if (pr.reviewDecision === "CHANGES_REQUESTED") items.push(pill("changes", t.ansi1, t.ansi1 + "22"));
-    else if (pr.reviewDecision === "REVIEW_REQUIRED") items.push(pill("review", t.ansi3, t.ansi3 + "1c"));
     return items;
   }
 
