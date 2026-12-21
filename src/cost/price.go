@@ -15,6 +15,8 @@ var prices = []struct {
 	price  price
 }{
 	{"fable-5-2", price{8, 40, 0.2, 10, 16}},
+	{"opus-5-6", price{4, 20, 0.2, 5, 8}},
+	{"sonnet-5-6", price{2, 10, 0.1, 2.5, 4}},
 	{"opus-5-5", price{4, 20, 0.2, 5, 8}},
 	{"sonnet-5-5", price{2, 10, 0.1, 2.5, 4}},
 	{"haiku-5-5", price{0.1, 0.5, 0.01, 0.125, 0.2}},
