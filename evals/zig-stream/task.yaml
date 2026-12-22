@@ -63,17 +63,14 @@ graders:
       - bench: ^BenchmarkStreamLarge$
         metric: ops/s
         mode: throughput
-        reference: 1.6e8
         weight: 2
       - bench: ^BenchmarkStreamLarge$
         metric: p99_batch_ns
         mode: latency
-        reference: 40000
         weight: 1
       - bench: ^BenchmarkStreamSmall$
         metric: ops/s
         mode: throughput
-        reference: 2.0e8
         weight: 1
     required: true
     weight: 1

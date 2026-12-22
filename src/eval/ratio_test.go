@@ -11,17 +11,25 @@ import (
 	"github.com/Quentin-M/paddock/sys"
 )
 
+// ratioShells returns candidate and reference shells whose result.txt holds the given bench output.
+func ratioShells(t *testing.T, candidate, reference string) (Shell, Shell) {
+	t.Helper()
+	c, r := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(c, "result.txt"), candidate)
+	writeFile(t, filepath.Join(r, "result.txt"), reference)
+	return Shell{Dir: c}, Shell{Dir: r}
+}
+
 func TestGradeRatioScoresLog2AndLatency(t *testing.T) {
-	re := regexp.MustCompile(`^BenchmarkA$`)
-	reLat := regexp.MustCompile(`^BenchmarkB$`)
 	g := Grader{
-		Name: "perf", Kind: "ratio", Run: `printf 'BenchmarkA 5 10 ns/op 200 ops/s\nBenchmarkB 5 40 ns/op 0 ops/s\n'`,
+		Name: "perf", Kind: "ratio", Run: "cat result.txt",
 		Metrics: []RatioMetric{
-			{Bench: `^BenchmarkA$`, Metric: "ops/s", Reference: 100, Weight: 3, re: re},
-			{Bench: `^BenchmarkB$`, Metric: "ns/op", Mode: "latency", Reference: 20, Weight: 1, re: reLat},
+			{Bench: `^BenchmarkA$`, Metric: "ops/s", Mode: "throughput", Weight: 3, re: regexp.MustCompile(`^BenchmarkA$`)},
+			{Bench: `^BenchmarkB$`, Metric: "ns/op", Mode: "latency", Weight: 1, re: regexp.MustCompile(`^BenchmarkB$`)},
 		},
 	}
-	res := GradeRatio(context.Background(), g, Shell{Dir: t.TempDir()})
+	cand, ref := ratioShells(t, "BenchmarkA 5 200 ops/s\nBenchmarkB 5 40 ns/op\n", "BenchmarkA 5 100 ops/s\nBenchmarkB 5 20 ns/op\n")
+	res := GradeRatioAgainst(context.Background(), g, cand, ref)
 	if !res.Pass {
 		t.Fatalf("ratio grader failed: %s", res.Detail)
 	}
@@ -32,9 +40,10 @@ func TestGradeRatioScoresLog2AndLatency(t *testing.T) {
 }
 
 func TestGradeRatioMissingMetricFails(t *testing.T) {
-	g := Grader{Name: "perf", Kind: "ratio", Run: `echo nothing`,
-		Metrics: []RatioMetric{{Bench: `^BenchmarkA$`, Metric: "ops/s", Reference: 100, re: regexp.MustCompile(`^BenchmarkA$`)}}}
-	res := GradeRatio(context.Background(), g, Shell{Dir: t.TempDir()})
+	g := Grader{Name: "perf", Kind: "ratio", Run: "cat result.txt",
+		Metrics: []RatioMetric{{Bench: `^BenchmarkA$`, Metric: "ops/s", Mode: "throughput", re: regexp.MustCompile(`^BenchmarkA$`)}}}
+	cand, ref := ratioShells(t, "nothing\n", "BenchmarkA 5 100 ops/s\n")
+	res := GradeRatioAgainst(context.Background(), g, cand, ref)
 	if res.Pass || res.Score != -4 {
 		t.Fatalf("missing metric: pass=%v score=%v", res.Pass, res.Score)
 	}
@@ -75,10 +84,11 @@ func TestComputeTaskOutcomeModes(t *testing.T) {
 }
 
 func TestGradeRatioRejectsAmbiguousBenchMatch(t *testing.T) {
-	re := regexp.MustCompile(`Benchmark`)
-	g := Grader{Name: "perf", Kind: "ratio", Run: `printf 'BenchmarkA 5 10 ns/op 200 ops/s\nBenchmarkB 5 10 ns/op 400 ops/s\n'`,
-		Metrics: []RatioMetric{{Bench: `Benchmark`, Metric: "ops/s", Reference: 100, re: re}}}
-	res := GradeRatio(context.Background(), g, Shell{Dir: t.TempDir()})
+	g := Grader{Name: "perf", Kind: "ratio", Run: "cat result.txt",
+		Metrics: []RatioMetric{{Bench: `Benchmark`, Metric: "ops/s", Mode: "throughput", re: regexp.MustCompile(`Benchmark`)}}}
+	both := "BenchmarkA 5 200 ops/s\nBenchmarkB 5 400 ops/s\n"
+	cand, ref := ratioShells(t, both, both)
+	res := GradeRatioAgainst(context.Background(), g, cand, ref)
 	if res.Pass || !strings.Contains(res.Detail, "AMBIGUOUS") {
 		t.Fatalf("ambiguous match: pass=%v detail=%s", res.Pass, res.Detail)
 	}
@@ -119,7 +129,7 @@ func TestGradeUsesInRunReference(t *testing.T) {
 			Name: "perf", Kind: "ratio", Required: true,
 			Run: "sh print.sh",
 			Metrics: []RatioMetric{{
-				Bench: `^BenchmarkA$`, Metric: "ops/s", Reference: 1e9, re: regexp.MustCompile(`^BenchmarkA$`),
+				Bench: `^BenchmarkA$`, Metric: "ops/s", re: regexp.MustCompile(`^BenchmarkA$`),
 			}},
 		}},
 	}

@@ -54,7 +54,6 @@ graders:
       - bench: ^BenchmarkDeslop$
         metric: nodes
         mode: latency
-        reference: 895
         weight: 1
     required: true
     weight: 1

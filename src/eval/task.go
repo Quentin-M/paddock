@@ -66,11 +66,10 @@ type Grader struct {
 // RatioMetric scores one benchmark metric as log2(candidate / reference), or
 // log2(reference / candidate) for latency (smaller is better).
 type RatioMetric struct {
-	Bench     string  `yaml:"bench"`
-	Metric    string  `yaml:"metric"`
-	Mode      string  `yaml:"mode"`
-	Reference float64 `yaml:"reference"`
-	Weight    float64 `yaml:"weight"`
+	Bench  string  `yaml:"bench"`
+	Metric string  `yaml:"metric"`
+	Mode   string  `yaml:"mode"`
+	Weight float64 `yaml:"weight"`
 
 	re *regexp.Regexp `yaml:"-"`
 }
@@ -207,8 +206,8 @@ func LoadTask(dir string) (*Task, error) {
 			ratioGraders++
 			for j := range g.Metrics {
 				m := &g.Metrics[j]
-				if m.Bench == "" || m.Metric == "" || m.Reference <= 0 {
-					return nil, fmt.Errorf("eval task %s: grader %q: metric[%d]: bench, metric and positive reference are required", t.Name, g.Name, j)
+				if m.Bench == "" || m.Metric == "" {
+					return nil, fmt.Errorf("eval task %s: grader %q: metric[%d]: bench and metric are required", t.Name, g.Name, j)
 				}
 				if m.Mode == "" {
 					m.Mode = "throughput"

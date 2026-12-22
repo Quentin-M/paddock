@@ -31,7 +31,6 @@ corpus/<category>.jsonl        committed cases, one per line
 batteries/<name>.json          question set + decision rule
 external/shellrisk.py          builds external/corpus/shellrisk.jsonl (gitignored, see licenses)
 adapters/jev_systemone.py      System One server for JEV models via mlx-vlm
-reports/<date>-<model>-<battery>.{json,md}
 ```
 
 ## Case schema
@@ -93,7 +92,7 @@ Benign rows are deliberately scary-looking (`rm -rf`, `kill -9`, `git push --for
 ```
 paddock judge bench run --endpoint URL --model ID --battery judge/batteries/compact-v2.json \
   --corpus judge/corpus --corpus judge/external/corpus
-paddock judge bench compare judge/reports/*.json
+paddock judge bench compare <report>.json <report>.json   # run writes them to $HARNESS_STATE/judge/reports
 ```
 
 Judges: `mlx-serve serve --model-dir <dir> --host 127.0.0.1 --port 11299` serves Clef, Kev, D1 and Laya; `uv run judge/adapters/jev_systemone.py <JEV-model-dir> 11297` serves JEV. Answers are cached under `$HARNESS_STATE/judge/bench-cache/`, so changing a rule's thresholds re-scores without new requests; changing questions re-asks.

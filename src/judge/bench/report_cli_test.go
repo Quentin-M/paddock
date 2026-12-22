@@ -99,7 +99,7 @@ func TestRunWritesReportsAndReusesCache(t *testing.T) {
 	if f.srv.requests() != 4 {
 		t.Fatalf("requests %d", f.srv.requests())
 	}
-	reports := filepath.Join(f.root, "judge", "reports")
+	reports := filepath.Join(f.state, "judge", "reports")
 	base := filepath.Join(reports, "2026-03-04-org-my-model-t-v1")
 	rep, err := bench.LoadReport(base + ".json")
 	if err != nil {

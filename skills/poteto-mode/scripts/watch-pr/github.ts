@@ -687,17 +687,13 @@ export function orderStack(
   const start = byNumber.get(context.number);
   if (start === undefined) return [context];
   const down: T.OpenPullRequest[] = [];
-  let current = start;
-  while (byHead.has(current.baseRefName)) {
-    const parent = byHead.get(current.baseRefName);
-    if (parent === undefined) break;
+  const seen = new Set<T.PrNumber>([start.number]);
+  let parent = byHead.get(start.baseRefName);
+  while (parent !== undefined && !seen.has(parent.number)) {
+    seen.add(parent.number);
     down.push(parent);
-    current = parent;
+    parent = byHead.get(parent.baseRefName);
   }
-  const seen = new Set<T.PrNumber>([
-    ...down.map((pr) => pr.number),
-    start.number,
-  ]);
   const up: T.OpenPullRequest[] = [];
   const visit = (parent: T.OpenPullRequest): void => {
     if (parent.isCrossRepository) return;

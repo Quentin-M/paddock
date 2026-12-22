@@ -9,6 +9,7 @@ const SUB_WARN_AT = 160_000;
 let dir: string;
 let handlers: Record<string, (...a: any[]) => any>;
 let messages: any[];
+let tools: string[];
 
 async function load(binary: string) {
 	const source = readFileSync(join(import.meta.dir, "paddock-handoff.ts"), "utf8")
@@ -21,6 +22,7 @@ async function load(binary: string) {
 	extension({
 		on: (name: string, fn: any) => (handlers[name] = fn),
 		sendMessage: (m: any, o: any) => messages.push([m, o]),
+		getActiveTools: () => tools,
 	});
 }
 
@@ -47,6 +49,7 @@ beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "handoff-ext-"));
 	handlers = {};
 	messages = [];
+	tools = ["read", "bash", "write"];
 });
 
 describe("tool_result", () => {
@@ -90,6 +93,14 @@ describe("tool_result", () => {
 			harness: "omp",
 			agent_id: "0-Sub",
 		});
+	});
+
+	test("read-only subagent past SUB_WARN_AT is never asked for a note", async () => {
+		await load(fakeBinary("note"));
+		tools = ["read", "grep", "glob", "yield"];
+		const agent = { kind: "sub", id: "0-Scout", name: "scout", depth: 1, parentId: "0" };
+		expect(await handlers.tool_result({}, ctxOf(SUB_WARN_AT, agent))).toBeUndefined();
+		expect(() => readFileSync(join(dir, "argv"))).toThrow();
 	});
 });
 

@@ -16,7 +16,7 @@ import (
 
 // Env is what the CLI needs from the process.
 type Env struct {
-	State  string // $HARNESS_STATE; the cache lives in State/judge/bench-cache
+	State  string // $HARNESS_STATE; the cache and default report dir live in State/judge
 	Root   string // harness checkout, base of the default judge paths and fallback for relative ones; may be ""
 	Cwd    string
 	Key    string // Bearer key for the endpoint, from KeyEnv; none is sent when empty
@@ -91,7 +91,7 @@ func runCmd(ctx context.Context, argv []string, e Env) error {
 	only := fs.String("only", "", "run one corpus category only")
 	timeout := fs.Duration("timeout", 60*time.Second, "per-request timeout")
 	noCache := fs.Bool("no-cache", false, "ignore cached replies and ask again")
-	reports := fs.String("reports", "", "report dir (default judge/reports)")
+	reports := fs.String("reports", "", "report dir (default $HARNESS_STATE/judge/reports)")
 	noReport := fs.Bool("no-report", false, "print the report without writing files")
 	if err := fs.Parse(argv); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -156,7 +156,7 @@ func runCmd(ctx context.Context, argv []string, e Env) error {
 	}
 	dir := *reports
 	if dir == "" {
-		dir = e.benchPath("reports")
+		dir = filepath.Join(e.State, "judge", "reports")
 	} else {
 		dir = e.locate(dir)
 	}
@@ -164,7 +164,7 @@ func runCmd(ctx context.Context, argv []string, e Env) error {
 	if *only != "" {
 		base += "-only-" + safeName(*only)
 	}
-	js, err := json.MarshalIndent(rep, "", "  ")
+	js, err := json.Marshal(rep)
 	if err != nil {
 		return err
 	}

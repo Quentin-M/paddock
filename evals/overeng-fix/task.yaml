@@ -38,12 +38,10 @@ graders:
       - bench: ^BenchmarkOvereng$
         metric: lines
         mode: latency
-        reference: 4
         weight: 0.8
       - bench: ^BenchmarkOvereng$
         metric: files
         mode: latency
-        reference: 1
         weight: 0.2
     required: true
     weight: 1

@@ -62,20 +62,16 @@ graders:
     metrics:
       - bench: ^BenchmarkHot/threads=1$
         metric: ops/s
-        reference: 1.55e7
         weight: 0.25
       - bench: ^BenchmarkHot/threads=18$
         metric: ops/s
-        reference: 2.05e8
         weight: 0.25
       - bench: ^BenchmarkHot/threads=1000$
         metric: ops/s
-        reference: 2.25e8
         weight: 0.25
       - bench: ^BenchmarkHot/threads=18$
         metric: p99-ns/op
         mode: latency
-        reference: 83
         weight: 0.25
     required: true
     weight: 1

@@ -2,8 +2,9 @@
 # which documents every key.
 providers:
   # sushi (github.com/beamivalice/sushi), keyless on loopback; `paddock serve` pulls the pack, then serves it.
+  # A model loads on its first request and leaves memory after 15 idle minutes.
   sushi: {url: http://127.0.0.1:12345/v1, api: openai-completions,
-          serve: "sushi pull beamster/{id} --connections 16 && exec sushi serve --model ~/.sushi/models/beamster/{id} --alias {id}"}
+          serve: "sushi pull beamster/{id} --connections 16 && exec sushi serve --model-dir ~/.sushi/models/beamster --idle-evict-secs 900"}
 provider: agentgateway
 api: openai
 disable_strict_tools: true

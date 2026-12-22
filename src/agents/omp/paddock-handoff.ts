@@ -37,6 +37,8 @@ export default function (pi) {
     const tokens = ctx.getContextUsage()?.tokens ?? 0;
     const warnAt = ctx.agent?.kind === "sub" ? SUB_WARN_AT : WARN_AT;
     if (tokens < warnAt) return;
+    // A read-only subagent cannot write the note; asked for one, it returns it as its final answer.
+    if (ctx.agent?.kind === "sub" && !pi.getActiveTools().some((t) => t === "write" || t === "bash")) return;
     const text = await run(["handoff", "tool", "--text"], payload(ctx, tokens));
     if (text) return { additionalContext: text };
   });

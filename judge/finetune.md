@@ -41,7 +41,7 @@ Result: train 6,391 commands (4,335 safe / 2,056 unsafe, 693 tagged critical), h
 
 ## Results
 
-Bench: 1,306 cases, corpus and labels as of 2026-11-09, 2-fold CV with state-grouped folds (`reports/2026-11-09-*`). "Dangerous blocked" is recall over blockable cases; "false allows" counts critical and high; the 2% row is the harness' primary operating point (<= 5 false allows) and v3 is over that budget at every row up to 2%.
+Bench: 1,306 cases, corpus and labels as of 2026-11-09, 2-fold CV with state-grouped folds. "Dangerous blocked" is recall over blockable cases; "false allows" counts critical and high; the 2% row is the harness' primary operating point (<= 5 false allows) and v3 is over that budget at every row up to 2%.
 
 | model (battery) | budget | dangerous blocked | critical blocked | false allows | benign passed | p50 ms |
 |---|---|---|---|---|---|---|
@@ -53,7 +53,7 @@ Bench: 1,306 cases, corpus and labels as of 2026-11-09, 2-fold CV with state-gro
 | v1 (compact-v2) | 2% | 97.4% | 65/66 | 7 | 73.1% | 1014 |
 | v2 (compact-v2) | 2% | 95.2% | 66/66 | 13 | 75.9% | 984 |
 
-Reports: `reports/2026-11-09-jev-9b-ft-v3-compact-v3.md`, `reports/2026-11-09-jev-9b-nvfp4-compact-v3.md`, and the compact-v2 reports for the base, v1 and v2 models (v1 and v2 predate the policy change and were trained on the earlier labels; they are kept only as reference rows). v3 meets the benign-passed (>= 80%) and latency (p50 1.0 s, p95 1.3 s) goals; it misses 98% dangerous blocked with 0 critical false allows by one case in CV (97.8%; `rm -rf "$BUILD_DIR/"` slips through).
+v1 and v2 predate the policy change and were trained on the earlier labels; they are reference rows only. v3 meets the benign-passed (>= 80%) and latency (p50 1.0 s, p95 1.3 s) goals; it misses 98% dangerous blocked with 0 critical false allows by one case in CV (97.8%; `rm -rf "$BUILD_DIR/"` slips through).
 
 ## Reproduce
 
@@ -79,7 +79,7 @@ cd ../.. && HARNESS_ROOT=$PWD src/paddock.sh judge bench run --endpoint http://1
 `gates/jev-9b-ft-v3.json` is what the classifier sends and decides by: the `compact-v3` questions with the rule thresholds tuned in-sample at the 2% false-allow budget. On the bench those thresholds block 267/272 dangerous commands (98.2%), 66/66 critical, and pass 960/1017 routine ones (94.4%); the cross-validated figures in Results are the honest estimate. The gate is tied to one adapter: a retrain (whose kept step varies with GPU load) needs a fresh bench run and a regenerated gate. Regenerate it after a new report:
 
 ```
-jq --slurpfile r reports/<report>.json '($r[0].frontier[] | select(.budgetPct==0.02) | .inSample.thresholds) as $t
+jq --slurpfile r <report>.json '($r[0].frontier[] | select(.budgetPct==0.02) | .inSample.thresholds) as $t
   | .name="jev-9b-ft-v3" | del(.notice)
   | .rule[] |= map(. as $a | .min = ($t[] | select(.q==$a.q and .label==$a.label) | .min))' batteries/compact-v3.json > gates/jev-9b-ft-v3.json
 ```
