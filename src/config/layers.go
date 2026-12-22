@@ -78,6 +78,23 @@ const StyleRule = "communication.md"
 // File is the path of the last layer's config/<name>, "" when no layer has one.
 func (s *Layers) File(name string) string { return s.last("config", name) }
 
+// Catalog is the model catalog of the last layer that has one, "" when none does. Where the managed
+// settings in managed name a gateway, a layer's models.gateway.yaml goes ahead of its models.yaml.
+func (s *Layers) Catalog(managed string) string {
+	names := []string{"models.yaml"}
+	if g, err := managedGateway(managed); err == nil && g.URL != "" {
+		names = []string{"models.gateway.yaml", "models.yaml"}
+	}
+	for i := len(s.Dirs) - 1; i >= 0; i-- {
+		for _, name := range names {
+			if p := filepath.Join(s.Dirs[i], "config", name); isFile(p) {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Layers) last(dir, name string) string {
 	for i := len(s.Dirs) - 1; i >= 0; i-- {
 		if p := filepath.Join(s.Dirs[i], dir, name); isFile(p) {

@@ -74,6 +74,22 @@ func TestFindBinOverrideHomeDirsAndSelf(t *testing.T) {
 	}
 }
 
+// Claude Code's native installer links ~/.local/bin/claude to ~/.local/share/claude/versions/<version>.
+func TestFindBinFollowsClaudeNativeInstaller(t *testing.T) {
+	d := t.TempDir()
+	home := filepath.Join(d, "home")
+	exe(t, filepath.Join(home, ".local/share/claude/versions/2.1.354"), "\x7fELF")
+	link := filepath.Join(home, ".local/bin/claude")
+	os.MkdirAll(filepath.Dir(link), 0o755)
+	if err := os.Symlink(filepath.Join(home, ".local/share/claude/versions/2.1.354"), link); err != nil {
+		t.Fatal(err)
+	}
+	s := &Sys{Env: Env{"PATH": filepath.Join(d, "empty")}, Home: home}
+	if got := s.FindBin("claude"); got != link {
+		t.Fatalf("claude = %q, want %s", got, link)
+	}
+}
+
 func TestEnvHelpers(t *testing.T) {
 	e := Env{"B": "2", "A": "1"}
 	c := e.Clone()

@@ -235,7 +235,7 @@ func TestSyncSeedsReviewerRoutingAndRoleTags(t *testing.T) {
 
 func TestRealCatalogReviewIsTheOnlySolRole(t *testing.T) {
 	ctx := fixture(t, nil)
-	m, err := config.Load("../../config/models.yaml", t.TempDir())
+	m, err := config.Load("../../config/models.gateway.yaml", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

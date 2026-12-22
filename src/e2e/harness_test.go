@@ -615,6 +615,7 @@ func TestNothingWrittenOutsideNativeHomes(t *testing.T) {
 func TestStandaloneWithTheRepoCatalog(t *testing.T) {
 	f := newFixture(t)
 	must(t, os.RemoveAll(f.home+"/.paddock"))
+	must(t, os.RemoveAll(f.managed))
 	write(t, f.root+"/config/models.yaml", read(t, filepath.Join(code, "config", "models.yaml")))
 	f.run("sync")
 	eq(t, names(t, f.claude("skills")), []string{"only-base", "tdd", "trace"}, "skills")
@@ -1106,7 +1107,7 @@ echo '{"type":"message_end","message":{"role":"assistant","provider":"gw","model
 
 func TestOmpCostProgramRendering(t *testing.T) {
 	f := newFixture(t)
-	write(t, f.root+"/config/models.yaml", read(t, filepath.Join(code, "config", "models.yaml")))
+	write(t, f.root+"/config/models.gateway.yaml", read(t, filepath.Join(code, "config", "models.gateway.yaml")))
 	write(t, f.root+"/rules/communication.md", read(t, filepath.Join(code, "rules", "communication.md")))
 	f.run("sync")
 	eq(t, strings.Count(read(t, f.omp("AGENTS.md")), "# Communication"), 0, "omp AGENTS.md style copies")
@@ -1127,7 +1128,7 @@ func TestOmpCostProgramRendering(t *testing.T) {
 	eq(t, len(get(cfg, "task", "agentCompactionThresholdOverrides").(map[string]any)), 11, "compaction overrides")
 	roles := get(cfg, "modelRoles").(map[string]any)
 	eq(t, roles["router"], "agentgateway/amazon-ergo-1.0", "router role")
-	eq(t, roles["task"], "agentgateway/gemini-helium", "task role")
+	eq(t, roles["task"], "agentgateway/claude-sonnet-5-6:low", "task role")
 	for _, rel := range []string{
 		"extensions/paddock-guard.ts", "extensions/paddock-route.ts", "extensions/paddock-handoff.ts",
 		"paddock/paddock-reload.ts", "paddock/guard.impl.ts", "paddock/route.impl.ts",

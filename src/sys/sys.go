@@ -78,12 +78,17 @@ func (s *Sys) self() string {
 	return p
 }
 
-// runs reports whether path runs the program called name: it resolves to a file of that name
-// and is not paddock. A version manager's shim resolves to the manager, which picks the program
-// from config a sandbox cannot read.
+// runs reports whether path runs the program called name: it resolves to a file of that name, or
+// to a release in a `<name>/versions` dir (Claude Code's native installer), and is not paddock. A
+// version manager's shim resolves to the manager, which picks the program from config a sandbox
+// cannot read.
 func (s *Sys) runs(path, name string) bool {
 	r, err := filepath.EvalSymlinks(path)
-	return err == nil && filepath.Base(r) == name && r != s.self()
+	if err != nil || r == s.self() {
+		return false
+	}
+	versions := filepath.Dir(r)
+	return filepath.Base(r) == name || filepath.Base(versions) == "versions" && filepath.Base(filepath.Dir(versions)) == name
 }
 
 // FindBin finds the real `name` binary: HARNESS_<NAME>_BIN, then PATH and the usual install dirs,

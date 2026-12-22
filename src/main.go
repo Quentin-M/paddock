@@ -198,7 +198,7 @@ func newCtx(env sys.Env) (*agents.Ctx, error) {
 	if managed == "" {
 		managed = config.ManagedSettings
 	}
-	if ctx.Models, err = config.Load(ctx.Layers.File("models.yaml"), managed); err != nil {
+	if ctx.Models, err = config.Load(ctx.Layers.Catalog(managed), managed); err != nil {
 		return nil, err
 	}
 	// A nested paddock (inside a sandbox, or a hook) must find the same state dir whatever its XDG.

@@ -108,14 +108,17 @@ func TestBadManagedSettings(t *testing.T) {
 	}
 }
 
-const realCatalog = "../../config/models.yaml"
+const (
+	realCatalog        = "../../config/models.yaml"
+	realGatewayCatalog = "../../config/models.gateway.yaml"
+)
 
 // The repo's catalog, whatever models it names today: every role of every agent lands on a model
 // the catalog defines, omp's behind the gateway provider. TestResolution covers how roles resolve.
 func TestRealCatalog(t *testing.T) {
 	managed := t.TempDir()
 	write(t, filepath.Join(managed, "a.json"), `{"env": {"ANTHROPIC_BASE_URL": "https://gw.example"}}`)
-	c, err := Load(realCatalog, managed)
+	c, err := Load(realGatewayCatalog, managed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,18 +135,28 @@ func TestRealCatalog(t *testing.T) {
 	}
 }
 
-// On subscription logins every role must land on a provider that harness can sign in to.
-func TestRealCatalogOnSubscriptions(t *testing.T) {
+// Without a gateway every role runs on Sonnet through the Claude login, slow on Opus, and the
+// catalog holds nothing a Claude login can't serve.
+func TestRealCatalogOnClaudeSubscription(t *testing.T) {
 	c, err := Load(realCatalog, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range []string{"default", "review", "fast", "smol", "advisor", "vision", "tiny", "slow"} {
-		if got := c.Resolve("omp", role); !strings.HasPrefix(got, "anthropic/") && !strings.HasPrefix(got, "openai-codex/") {
-			t.Errorf("omp %s = %s, want an anthropic/ or openai-codex/ ref", role, got)
+	for _, role := range []string{"default", "review", "fast", "smol", "advisor", "vision", "tiny", "router", "slow"} {
+		want := "claude-sonnet-5-6"
+		if role == "slow" {
+			want = "claude-opus-5-6"
 		}
-		if got := c.RoleModel("claude", role); c.subscription(got) != "anthropic" {
-			t.Errorf("claude %s = %s, which no claude login serves", role, got)
+		if got := c.Resolve("omp", role); got != "anthropic/"+want {
+			t.Errorf("omp %s = %s, want anthropic/%s", role, got, want)
+		}
+		if got := c.RoleModel("claude", role); got != want {
+			t.Errorf("claude %s = %s, want %s", role, got, want)
+		}
+	}
+	for _, m := range c.Models() {
+		if c.subscription(m.ID) != "anthropic" {
+			t.Errorf("%s is out of a Claude login's reach", m.ID)
 		}
 	}
 }
@@ -277,4 +290,31 @@ func TestServeCommandFillsTheModelID(t *testing.T) {
 			t.Errorf("ServeCommand(%s) err = %v, want %q", ref, err, msg)
 		}
 	}
+}
+
+// The gateway catalog applies only where Claude Code's managed settings name a gateway, and a
+// machine's own models.yaml beats the checkout's catalogs either way.
+func TestCatalogFollowsTheManagedGateway(t *testing.T) {
+	d := t.TempDir()
+	root, home := filepath.Join(d, "root"), filepath.Join(d, "home")
+	none, managed := filepath.Join(d, "none"), filepath.Join(d, "managed")
+	write(t, filepath.Join(managed, "10-env.json"), `{"env": {"ANTHROPIC_BASE_URL": "https://gw.example"}}`)
+	l := &Layers{Dirs: []string{root, home}}
+	check := func(when, managed, want string) {
+		t.Helper()
+		if got := l.Catalog(managed); got != want {
+			t.Errorf("%s: %q, want %q", when, got, want)
+		}
+	}
+	check("no catalog", managed, "")
+	sub, gw := filepath.Join(root, "config/models.yaml"), filepath.Join(root, "config/models.gateway.yaml")
+	write(t, sub, models)
+	check("gateway without its catalog", managed, sub)
+	write(t, gw, models)
+	check("no gateway", none, sub)
+	check("gateway", managed, gw)
+	own := filepath.Join(home, "config/models.yaml")
+	write(t, own, models)
+	check("home models.yaml, no gateway", none, own)
+	check("home models.yaml, gateway", managed, own)
 }
