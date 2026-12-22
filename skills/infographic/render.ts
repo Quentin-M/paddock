@@ -2,7 +2,7 @@
 // with scripts off and every network request blocked, so the PNG shows exactly the static page.
 // A copy goes to ~/Downloads/Infographics/<session name> - <headline>.png.
 import { spawn } from "bun";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -58,11 +58,21 @@ function text(node: DomNode): string {
   return node.nodeName === "#text" ? node.nodeValue : (node.children ?? []).map(text).join("");
 }
 
+function firstLine(file: string): string {
+  const head = Buffer.alloc(64 * 1024);
+  const fd = openSync(file, "r");
+  try {
+    return head.toString("utf8", 0, readSync(fd, head)).split("\n", 1)[0];
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // omp keeps a session's current title on the first line of its file. A subagent's file sits in a
 // folder named after its parent's file and may have no title of its own.
 function sessionName(): string {
   for (let file = process.env.PI_SESSION_FILE; file && existsSync(file); file = `${dirname(file)}.jsonl`) {
-    const first = JSON.parse(readFileSync(file, "utf8").split("\n", 1)[0]) as { type: string; title?: string };
+    const first = JSON.parse(firstLine(file)) as { type: string; title?: string };
     if (first.type === "title" && first.title) return first.title;
   }
   return "Untitled session";
