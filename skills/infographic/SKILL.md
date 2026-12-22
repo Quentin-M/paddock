@@ -53,8 +53,10 @@ bun <this skill's dir>/render.ts $TMPDIR/infographic/<slug>.html
 ```
 
 It renders at 1600px wide, 2× scale, full height, scripts off and network blocked, and writes
-the `.png` beside the HTML. Read the PNG. Fix any wrapped title, overflowing cell, empty half
-panel or misaligned row in the HTML, then render again.
+the `.png` beside the HTML. It also saves a copy for Q as
+`~/Downloads/Infographics/<session name> - <h1 without its pill>.png`; a render with the same
+headline replaces it, so keep the headline while you fix the layout. Read the PNG. Fix any wrapped
+title, overflowing cell, empty half panel or misaligned row in the HTML, then render again.
 
 ## Reply
 
