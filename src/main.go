@@ -154,6 +154,9 @@ func run(argv []string) (int, error) {
 			return 0, herdrHook(env, a.rest)
 		}
 	}
+	if err := rebuildIfStale(env, argv); err != nil {
+		return 1, err
+	}
 	ctx, err := newCtx(env)
 	if err != nil {
 		return 1, err
