@@ -1,6 +1,6 @@
 ---
 name: infographic
-description: Use when explaining dense work (a branch, PR stack, initiative or incident with architecture, findings, verification, performance or next steps) or for /infographic. Draws one dense dashboard infographic of the work on the current branch, a set of branches or PRs, or an initiative - architecture, bugs fixed, verification, performance before/after, next steps - rendered to PNG and shown inline. Use for /infographic.
+description: Use in omp for every card, infographic or dashboard, and any picture past about 15 lines of ASCII, and for /infographic. Renders HTML to a PNG shown inline, from a light status card to a dense dashboard of a branch, PR stack, initiative or incident - architecture, bugs fixed, verification, performance before/after, next steps.
 argument-hint: "[<branch | pr | initiative | topic>]"
 ---
 Draw the work as one ops dashboard and show it inline in the omp stream. Concise and dense:
@@ -20,8 +20,9 @@ draw, render, change nothing else.
 Read the diff, commits, PR bodies, CI, deploy state (`kubectl`, pods, images), and every
 benchmark, profile, `top` or test output the work produced. Every number on the dashboard is one
 you read in an artifact. A figure you lack reads `not measured`, never a guess. Names, shas, PR
-numbers and envs appear exactly as Q knows them. Aim for 60-150 facts. Below 40 facts and fewer than three of architecture, findings,
-verification, performance and next steps, send the compact svg card or prose instead.
+numbers and envs appear exactly as Q knows them. Dense work (40+ facts, or three or more of
+architecture, findings, verification, performance and next steps) aims for 60-150 facts. Lighter
+work uses the same template with the header and only the one or two panels it has facts for.
 
 ## Build
 

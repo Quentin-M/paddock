@@ -47,14 +47,14 @@ state** cover every text a human reads: chat, code comments, commit messages, do
 | Quantities, ratios | Horizontal bars, numbers right-aligned |
 | Where a failure sits | Flow with `✗` on the broken hop, callout below |
 
-In omp, draw the picture as an inline ` ```svg ` infographic: omp renders it in the stream, so Q
-never opens a file. When the answer is dense (40+ facts, or three or more of architecture,
-findings, verification, performance, next steps, such as a branch, PR stack, initiative or
-incident explained), follow skill `infographic` instead: one HTML dashboard rendered to a PNG
-and shown inline with `<img>`, with a caption of at most 3 sentences under it. Claude Code,
-Codex, files, commits and PR text keep the ASCII forms above. Tables of numbers stay markdown
-tables, since the UI charts them. Infographic rules, ASCII rules, the glyph kit, Nerd Font icons
-and examples: skill `diagrams`.
+In omp, a form from the table that fits in about 15 lines goes in the reply as text. Every larger
+picture, and every card, infographic or dashboard, follows skill `infographic`: HTML rendered to a
+PNG and shown inline with `<img>`, with a caption of at most 3 sentences under it. Never write an
+` ```svg ` fence in a reply. A dense answer (40+ facts, or three or more of architecture, findings,
+verification, performance, next steps, such as a branch, PR stack, initiative or incident
+explained) always gets the PNG. Claude Code, Codex, files, commits and PR text keep the ASCII forms
+above. Tables of numbers stay markdown tables, since the UI charts them. ASCII rules, the glyph
+kit, Nerd Font icons and examples: skill `diagrams`.
 
 ## Prose
 

@@ -28,6 +28,7 @@ var ompOwned = [][]string{
 	{"skills", "manualSkills"},
 	{"task", "agentCompactionThresholdOverrides"},
 	{"tools", "outputMaxColumns"},
+	{"tui", "renderSvg"},
 }
 
 func dig(m map[string]any, path ...string) (any, bool) {

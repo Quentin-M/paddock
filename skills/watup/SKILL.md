@@ -13,13 +13,13 @@ alone: what changed for Q, not how you did it.
 
 1. **Line 1:** the one thing that needs Q now, or "Nothing needs you." if nothing does. If nothing
    happened and nothing waits on Q, say so and stop.
-2. **Infographic:** a dense catch-up (40+ facts, or three or more of architecture, bugs fixed,
-   verification, performance, next steps) gets the skill `infographic` dashboard as one inline
-   PNG under line 1; sections 3-5 then keep only what the picture cannot show. A lighter one
-   gets one inline ` ```svg ` card (skill `diagrams`, Infographics): the headline win or
-   failure, a progress bar over the whole task, and one card per item, colored by status (done,
-   doing, open, failed, needs Q). Either replaces the ASCII progress bar and task list. Outside
-   omp, draw the bar `██████░░░░ N/M` and the task list with status glyphs (`✓ ◐ ○ ✗ ⚠ ⏸`).
+2. **Infographic:** in omp, one inline PNG from skill `infographic` under line 1. A dense catch-up
+   (40+ facts, or three or more of architecture, bugs fixed, verification, performance, next
+   steps) gets the full dashboard; sections 3-5 then keep only what the picture cannot show. A
+   lighter one gets the header, with the headline win or failure and `N/M done` as a KPI tile,
+   and one step card per item, colored by status (done, doing, open, failed, needs Q). Either
+   replaces the ASCII progress bar and task list. Outside omp, draw the bar `██████░░░░ N/M` and
+   the task list with status glyphs (`✓ ◐ ○ ✗ ⚠ ⏸`).
 3. **Done:** what now works, concretely. Name commands to try, files changed (tree with
    `+ ~ -`), PRs, verdicts. Show failures and skips too, ahead of the wins. Skip steps that
    changed nothing. Embed the screenshots and videos the work produced inline, not as links; a

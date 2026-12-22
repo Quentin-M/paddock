@@ -13,6 +13,9 @@ display:
   showTurnTime: true
   # A compaction rebuilds the transcript and clears the terminal's scrollback; collapsed, only the kept tail comes back.
   collapseCompacted: false
+tui:
+  # Pictures are PNGs from skill infographic. On, omp's own prompt tells agents to draw ```svg fences.
+  renderSvg: false
 compaction:
   experimentalContextManagement: false
   methodOrder:

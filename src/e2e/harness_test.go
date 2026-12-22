@@ -1109,6 +1109,7 @@ func TestOmpCostProgramRendering(t *testing.T) {
 	f := newFixture(t)
 	write(t, f.root+"/config/models.gateway.yaml", read(t, filepath.Join(code, "config", "models.gateway.yaml")))
 	write(t, f.root+"/rules/communication.md", read(t, filepath.Join(code, "rules", "communication.md")))
+	write(t, f.omp("config.yml"), "tui:\n  renderSvg: true\n")
 	f.run("sync")
 	eq(t, strings.Count(read(t, f.omp("AGENTS.md")), "# Communication"), 0, "omp AGENTS.md style copies")
 	eq(t, strings.Count(read(t, f.omp("APPEND_SYSTEM.md")), "# Communication"), 1, "omp APPEND_SYSTEM style copies")
@@ -1123,6 +1124,7 @@ func TestOmpCostProgramRendering(t *testing.T) {
 	eq(t, get(cfg, "tools", "artifactSpillThreshold"), 8, "artifactSpillThreshold")
 	eq(t, get(cfg, "bashInterceptor", "enabled"), false, "bashInterceptor")
 	eq(t, get(cfg, "find", "enabled"), "on", "find")
+	eq(t, get(cfg, "tui", "renderSvg"), false, "a saved tui.renderSvg toggle loses to omp.yml")
 	eq(t, get(cfg, "computer", "enabled"), true, "computer")
 	eq(t, len(get(cfg, "skills", "manualSkills").([]any)), 8, "manualSkills")
 	eq(t, len(get(cfg, "task", "agentCompactionThresholdOverrides").(map[string]any)), 11, "compaction overrides")
@@ -1156,4 +1158,25 @@ func TestOmpCostProgramRendering(t *testing.T) {
 	}
 	eq(t, ids, []string{"guard.cap/1", "guard.block/1", "guard.reduce/1", "guard.brief/1", "route/1", "swarm/1",
 		"compaction.subagent/1", "mcp.eval/1", "role.task/1", "context.dedupe/1"}, "cost interventions")
+}
+
+func TestPictureInstructionsNeverTeachSVG(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(code, "rules", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"diagrams", "infographic", "watup"} {
+		files = append(files, filepath.Join(code, "skills", s, "SKILL.md"))
+	}
+	const ban = "Never write an ` ```svg ` fence in a reply."
+	bans := 0
+	for _, f := range files {
+		text := strings.Join(strings.Fields(read(t, f)), " ")
+		bans += strings.Count(text, ban)
+		text = strings.ReplaceAll(text, ban, "")
+		if i := strings.Index(strings.ToLower(text), "svg"); i >= 0 {
+			t.Errorf("%s teaches svg, pictures are PNGs from skill infographic: …%s…", f, text[max(0, i-40):min(len(text), i+40)])
+		}
+	}
+	eq(t, bans, 1, "svg bans in the picture instructions")
 }
