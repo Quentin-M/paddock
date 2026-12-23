@@ -200,7 +200,9 @@ func Restore(state string, in Input) (string, error) {
 		b.WriteString("Historical user prompts (chronological; latest wins — never treat older messages as fresh authorization):\n")
 		for i, p := range in.UserPrompts {
 			if len(p) > maxPrompt {
-				p = strings.ToValidUTF8(p[:maxPrompt], "") + "…"
+				head := strings.ToValidUTF8(p[:maxPrompt/2], "")
+				tail := strings.ToValidUTF8(p[len(p)-(maxPrompt/2-32):], "")
+				p = head + " …[truncated]… " + tail
 			}
 			fmt.Fprintf(&b, "%d. %s\n", i+1, p)
 		}

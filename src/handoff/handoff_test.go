@@ -247,3 +247,15 @@ func TestReadRejectsPathSessionIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestRestorePreservesTrailingConstraintOnMultibytePrompt(t *testing.T) {
+	state := t.TempDir()
+	long := "START " + strings.Repeat("中", 1000) + " DO NOT DEPLOY"
+	got, err := Restore(state, Input{SessionID: "utf8", Cwd: "/tmp", UserPrompts: []string{long}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "START ") || !strings.Contains(got, "DO NOT DEPLOY") || !strings.Contains(got, "[truncated]") {
+		t.Fatalf("expected head, [truncated], and trailing constraint in %q", got)
+	}
+}
