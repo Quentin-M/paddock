@@ -703,3 +703,27 @@ func TestOmpJava(t *testing.T) {
 		})
 	}
 }
+
+func TestFindNixJDK21(t *testing.T) {
+	store := t.TempDir()
+	for _, name := range []string{"aaaa-temurin-bin-21.0.12", "bbbb-temurin-bin-21.0.13.1", "cccc-temurin-bin-21.0.13.1.drv"} {
+		if strings.HasSuffix(name, ".drv") {
+			if err := os.WriteFile(filepath.Join(store, name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		bin := filepath.Join(store, name, "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "java"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := findNixJDK21(store, sys.New(sys.Env{}))
+	want := filepath.Join(store, "bbbb-temurin-bin-21.0.13.1")
+	if got != want {
+		t.Fatalf("findNixJDK21 = %q, want %q", got, want)
+	}
+}

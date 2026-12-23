@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -346,6 +347,29 @@ func findJDK21(s *sys.Sys) string {
 		cancel()
 		if home := strings.TrimSpace(string(out)); err == nil && home != "" {
 			return home
+		}
+	}
+	return findNixJDK21("/nix/store", s)
+}
+
+func findNixJDK21(storeDir string, s *sys.Sys) string {
+	for _, pat := range []string{"*-temurin-bin-21*", "*-zulu-ca-jdk-21*", "*-openjdk-21*"} {
+		matches, err := filepath.Glob(filepath.Join(storeDir, pat))
+		if err != nil || len(matches) == 0 {
+			continue
+		}
+		slices.SortFunc(matches, func(a, b string) int {
+			_, na, _ := strings.Cut(filepath.Base(a), "-")
+			_, nb, _ := strings.Cut(filepath.Base(b), "-")
+			return strings.Compare(nb, na)
+		})
+		for _, home := range matches {
+			if strings.HasSuffix(home, ".drv") {
+				continue
+			}
+			if s.Which(filepath.Join(home, "bin", "java")) != "" {
+				return home
+			}
 		}
 	}
 	return ""
