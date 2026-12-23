@@ -44,7 +44,7 @@ func herdrCore(s *sys.Sys) (herdr.CLI, error) {
 // herdrHook runs claude's SessionStart and SessionEnd hooks, which outside herdr-core do nothing.
 func herdrHook(env sys.Env, argv []string) error {
 	if len(argv) != 1 || (argv[0] != "start" && argv[0] != "end") {
-		return errors.New("usage: herdr start|end|resume")
+		return errors.New("usage: herdr start|end|resume|omp")
 	}
 	if env.Get("HC_TERMINAL_ID") == "" {
 		return nil
@@ -81,6 +81,30 @@ func herdrResume(ctx *agents.Ctx) (int, error) {
 	ctx.Env.Set("PWD", r.Cwd)
 	claude, _ := agents.Named("claude")
 	return launch(ctx, args{agent: claude, sandbox: true, rest: []string{"--resume", r.Session}})
+}
+
+// herdrOmp is what sandbox.OmpLauncher runs: omp in the environment of the project here, when there
+// is one, under the launcher's name so the next crash brings it back the same way.
+func herdrOmp(ctx *agents.Ctx, argv []string) (int, error) {
+	sb, err := newSandbox(ctx.Sys.Env)
+	if err != nil {
+		return 1, err
+	}
+	argv = append([]string{sb.OmpLauncher()}, argv...)
+	if ctx.Sys.Env.Get("SBX_SESSION") == "" {
+		_, ok, err := sandbox.Locate(ctx.Cwd)
+		if err != nil {
+			return 1, err
+		}
+		if ok {
+			return enter(ctx, argv)
+		}
+	}
+	bin := ctx.Sys.FindBin("omp")
+	if bin == "" {
+		return 1, errors.New("herdr: omp not found")
+	}
+	return 1, syscall.Exec(bin, argv, ctx.Sys.Env.Environ())
 }
 
 // ── judge ────────────────────────────────────────────────────────────────────

@@ -151,11 +151,15 @@ func (s *Sandbox) Hook() string {
 	if os.Getenv("SBX_SESSION") != "" {
 		return ""
 	}
-	entry := s.shim
-	if entry == "" {
-		entry = s.self
+	return strings.NewReplacer("@SELF@", shq(s.entry()), "@FOLLOW@", shq(filepath.Join(s.root, "follow"))).Replace(zshHook)
+}
+
+// entry is the paddock a shell outside a session runs: paddock.sh, which rebuilds a stale binary.
+func (s *Sandbox) entry() string {
+	if s.shim != "" {
+		return s.shim
 	}
-	return strings.NewReplacer("@SELF@", shq(entry), "@FOLLOW@", shq(filepath.Join(s.root, "follow"))).Replace(zshHook)
+	return s.self
 }
 
 func (s *Sandbox) followFile() string {

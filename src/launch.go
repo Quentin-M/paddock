@@ -129,7 +129,15 @@ func host(ctx *agents.Ctx, d agents.Driver, l agents.Launch, sync bool) (int, er
 		return 0, printDryRun(pl, "")
 	}
 	spawnSync(ctx.Env, ctx.State, true)
-	return 1, syscall.Exec(pl.Argv[0], pl.Argv, pl.Env.Environ())
+	bin := pl.Argv[0]
+	if d.Spec().Name == "omp" && ctx.Sys.Env.Get("SBX_SESSION") != "" && ctx.Sys.Env.Get("SBX_SANDBOXED") == "" {
+		sb, err := newSandbox(ctx.Sys.Env)
+		if err != nil {
+			return 1, err
+		}
+		pl.Argv[0] = sb.OmpLauncher()
+	}
+	return 1, syscall.Exec(bin, pl.Argv, pl.Env.Environ())
 }
 
 func plan(ctx *agents.Ctx, d agents.Driver, l agents.Launch, sync bool) (agents.Plan, error) {

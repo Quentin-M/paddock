@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -721,5 +722,40 @@ func TestTerminalFilter(t *testing.T) {
 				t.Errorf("%s: arch %#x nr %#x arg %#x: %#x, want %#x", goarch, c.arch, c.nr, c.arg1, got, c.want)
 			}
 		}
+	}
+}
+
+// omp reports its argv[0] as the command that restarts it after a crash, so a project's shell on
+// the host starts it under the launcher's name. A sandboxed shell must not: that command runs on
+// the host.
+func TestShellStartsOmpUnderTheLauncher(t *testing.T) {
+	d := tmp(t)
+	for _, p := range []string{"/bin", "/s/zdot", "/z"} {
+		must(t, os.MkdirAll(d+p, 0o755))
+	}
+	must(t, os.Symlink("/bin/sh", d+"/bin/omp"))
+	t.Setenv("ZDOTDIR", d+"/z")
+	s := &Sandbox{home: d, root: d, self: "/bin/echo"}
+	if _, err := s.zsh(d+"/s", false); err != nil {
+		t.Fatal(err)
+	}
+	shell := func(sandboxed string) string {
+		cmd := exec.Command("zsh", "-i", "-c", `omp -c 'echo "$0"'`)
+		cmd.Env = []string{"HOME=" + d, "ZDOTDIR=" + d + "/s/zdot", "SBX_PATH=" + d + "/bin:/usr/bin:/bin", "SBX_SANDBOXED=" + sandboxed}
+		out, err := cmd.Output()
+		must(t, err)
+		return strings.TrimSpace(string(out))
+	}
+	if got := shell(""); got != s.OmpLauncher() {
+		t.Errorf("omp on the host starts as %q, want %q", got, s.OmpLauncher())
+	}
+	if got := shell("1"); got != "omp" {
+		t.Errorf("omp in a sandbox starts as %q, want omp", got)
+	}
+	must(t, s.writeOmpLauncher(d+"/s"))
+	out, err := exec.Command(s.OmpLauncher(), "--restore", "a b").Output()
+	must(t, err)
+	if got := string(out); got != "herdr omp --restore a b\n" {
+		t.Errorf("launcher ran paddock with %q", got)
 	}
 }

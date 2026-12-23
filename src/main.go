@@ -18,7 +18,7 @@
 //	paddock handoff tool|restore     (agent hooks: ask for the handoff near compaction, restore it after)
 //	paddock warm stop|prompt|end     (claude hooks: keep an idle session's prompt cache warm, then compact it)
 //	paddock resume [QUERY]           (pick a past session of any agent, restore it, resume it)
-//	paddock herdr start|end|resume
+//	paddock herdr start|end|resume|omp
 //	paddock judge fetch | train [--force] | gate [--status on|off] | bench run|compare ...
 //	paddock eval run|validate|report ...
 //
@@ -150,7 +150,7 @@ func run(argv []string) (int, error) {
 		}
 		return sb.Nono(append([]string{a.cmd}, a.rest...))
 	case "herdr":
-		if len(a.rest) != 1 || a.rest[0] != "resume" {
+		if len(a.rest) == 0 || a.rest[0] != "omp" && (len(a.rest) != 1 || a.rest[0] != "resume") {
 			return 0, herdrHook(env, a.rest)
 		}
 	}
@@ -182,6 +182,9 @@ func run(argv []string) (int, error) {
 	case "approve":
 		return 0, approve(ctx)
 	case "herdr":
+		if a.rest[0] == "omp" {
+			return herdrOmp(ctx, a.rest[1:])
+		}
 		return herdrResume(ctx)
 	case "resume":
 		return resume(ctx, a)

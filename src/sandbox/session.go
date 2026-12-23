@@ -116,6 +116,11 @@ func (s *Sandbox) Run(p Project, e *Env, sess Session) (int, error) {
 	if err := os.Symlink(s.self, filepath.Join(dir, "bin", "paddock")); err != nil {
 		return 1, err
 	}
+	if !sandboxed {
+		if err := s.writeOmpLauncher(dir); err != nil {
+			return 1, err
+		}
+	}
 	if up != "" {
 		if err := os.WriteFile(filepath.Join(dir, "bin", "up"), []byte(up), 0o700); err != nil {
 			return 1, err
@@ -282,6 +287,21 @@ func (s *Sandbox) Run(p Project, e *Env, sess Session) (int, error) {
 	return code, nil
 }
 
+// OmpLauncher is the name omp starts under in a project's shell on the host. omp tells the terminal
+// to restart it by that name (OSC 7577), so after a crash it comes back inside the project's
+// environment. A sandboxed omp gets no OSC 7577 token: what it reports would run on the host.
+func (s *Sandbox) OmpLauncher() string { return filepath.Join(s.root, "omp") }
+
+// writeOmpLauncher goes through the session's own dir: sessions start at once after a reboot.
+func (s *Sandbox) writeOmpLauncher(dir string) error {
+	tmp := filepath.Join(dir, "omp-launcher")
+	script := "#!/bin/sh\nexec " + shq(s.entry()) + " herdr omp \"$@\"\n"
+	if err := os.WriteFile(tmp, []byte(script), 0o700); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.OmpLauncher())
+}
+
 // zsh makes the session's ZDOTDIR, a writable view of the user's: each of their zsh files linked
 // in, so their config finds what it expects and what it creates (a completion dump, say) lands in
 // the session. Their config loads only where the policy lets it be read; zsh startup rebuilds
@@ -306,6 +326,7 @@ func (s *Sandbox) zsh(dir string, hook bool) (zdot string, err error) {
 		return "[[ -r " + shq(zdot+"/"+file) + " ]] && source " + shq(zdot+"/"+file) + "; ZDOTDIR=" + shq(zs) + "\n"
 	}
 	zshrc := rc(".zshrc") + "path=(${(s.:.)SBX_PATH} $path); typeset -U path; HISTFILE=" + shq(zs+"/.zsh_history") + "\n"
+	zshrc += `[[ -n ${SBX_SANDBOXED:-} ]] || function omp { ARGV0=` + shq(s.OmpLauncher()) + ` command omp "$@" }` + "\n"
 	if hook {
 		zshrc += leaveHook
 	}
