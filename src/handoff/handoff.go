@@ -1,5 +1,5 @@
 // Package handoff carries a session's working state across a compaction. Near the compaction
-// point the agent is told, once, to write its handoff file and update its initiative file while it
+// point the agent is told to write its handoff file and update its initiative file while it
 // still holds the full context; after the compaction both files come back verbatim. Every harness
 // calls the same two entry points from its own hooks: Tool after each tool call, Restore after a
 // compaction.
@@ -26,12 +26,21 @@ const WarnAt = 380_000
 // of room to write its note.
 const SubWarnAt = 160_000
 
+// HardWarnAt and SubHardWarnAt trigger one urgent second warning when the handoff is still unwritten.
+const (
+	HardWarnAt    = 405_000
+	SubHardWarnAt = 185_000
+)
+
 // ompAdvisorID is the agent id omp gives an advisor's tool calls, which reach the advising
 // session's hooks under that session's id.
 const ompAdvisorID = "advisor"
 
 // maxFile bounds what Restore reads back from each file.
 const maxFile = 64 << 10
+
+// maxPrompt bounds each user prompt Restore repeats.
+const maxPrompt = 2 << 10
 
 // initiativeKey opens the handoff line naming the initiative file.
 const initiativeKey = "Initiative:"
@@ -41,12 +50,13 @@ const initiativeKey = "Initiative:"
 // teammate's tool call, which carries its parent's session_id and transcript. omp's extension
 // sets Harness to "omp" and, for a subagent, its own session_id with AgentID.
 type Input struct {
-	SessionID  string `json:"session_id"`
-	Cwd        string `json:"cwd"`
-	Transcript string `json:"transcript_path"`
-	Tokens     int    `json:"tokens"`
-	AgentID    string `json:"agent_id"`
-	Harness    string `json:"harness"`
+	SessionID   string   `json:"session_id"`
+	Cwd         string   `json:"cwd"`
+	Transcript  string   `json:"transcript_path"`
+	Tokens      int      `json:"tokens"`
+	AgentID     string   `json:"agent_id"`
+	Harness     string   `json:"harness"`
+	UserPrompts []string `json:"user_prompts,omitempty"`
 }
 
 // Read decodes a hook payload; it must name a session and an absolute cwd.
@@ -69,8 +79,41 @@ func Path(state, session string) string { return filepath.Join(state, "handoff",
 
 func marker(state, session string) string { return Path(state, session) + ".warned" }
 
+// written reports whether the handoff file exists, and whether it was written since the last restore.
+func written(path string) (exists, fresh bool, err error) {
+	st, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	last, err := os.Stat(path + ".restored")
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, st.ModTime().After(last.ModTime()), nil
+}
+
+// claim creates a marker file; only the first caller of a compaction cycle gets true.
+func claim(path string) (bool, error) {
+	// Parallel tool calls run this hook concurrently: the exclusive create lets one of them warn.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, f.Close()
+}
+
 // Tool returns the warning when the context has reached the warning size and this compaction
-// cycle has not been warned yet; "" otherwise. A claude subagent's call never warns: its small
+// cycle has not been warned yet, and one urgent second warning past the hard size while the
+// handoff is still unwritten; "" otherwise. A claude subagent's call never warns: its small
 // context would write the parent's handoff and spend the parent's one warning. An omp subagent
 // has its own session and handoff file, and warns at SubWarnAt.
 func Tool(state string, in Input) (string, error) {
@@ -78,9 +121,9 @@ func Tool(state string, in Input) (string, error) {
 	if in.AgentID != "" && (!sub || in.AgentID == ompAdvisorID) {
 		return "", nil
 	}
-	warnAt := WarnAt
+	warnAt, hardAt := WarnAt, HardWarnAt
 	if sub {
-		warnAt = SubWarnAt
+		warnAt, hardAt = SubWarnAt, SubHardWarnAt
 	}
 	tokens := in.Tokens
 	if tokens == 0 && in.Transcript != "" {
@@ -97,16 +140,23 @@ func Tool(state string, in Input) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(m), 0o700); err != nil {
 		return "", err
 	}
-	// Parallel tool calls run this hook concurrently: the exclusive create lets one of them warn.
-	f, err := os.OpenFile(m, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if errors.Is(err, fs.ErrExist) {
-		return "", nil
-	}
+	first, err := claim(m)
 	if err != nil {
 		return "", err
 	}
-	if err := f.Close(); err != nil {
-		return "", err
+	path := Path(state, in.SessionID)
+	if !first {
+		if tokens < hardAt {
+			return "", nil
+		}
+		if _, fresh, err := written(path); err != nil || fresh {
+			return "", err
+		}
+		if second, err := claim(m + "2"); err != nil || !second {
+			return "", err
+		}
+		return fmt.Sprintf("URGENT: context is at %dK tokens and compacts now. %s is still unwritten. Write it before any other step: goal, approval state, what is done, what is next.",
+			tokens/1000, path), nil
 	}
 	if sub {
 		return fmt.Sprintf("Context is at %dK tokens and compacts soon. Before your next step, write %s: your goal, what is done, what is next, and the files you touched. Keep it short. It comes back to you after the compaction.",
@@ -120,6 +170,8 @@ func Tool(state string, in Input) (string, error) {
 // above and the cache warmer's last idle ping before a compaction both send it.
 func Request(state, session string) string {
 	return fmt.Sprintf(`1. Write %s. Its first line is "%s <absolute path>" when the work has an initiative file. Sections, each only when it has content:
+   - Objective & Approval Gate: exact user ask, what is approved to execute now, what still awaits approval, and explicit non-goals.
+   - Open advisor blockers: any unresolved advisor blockers and their status.
    - Where we are: done, in progress right now, blocked.
    - Subagents and jobs: id, status, what it does, where its output lands. Leave them running.
    - Key files: path:line and why each matters.
@@ -132,33 +184,46 @@ func Request(state, session string) string {
 Both files come back to you verbatim after the compaction.`, Path(state, session), initiativeKey)
 }
 
-// Restore returns the handoff file and the initiative file it names, for the context a compaction
-// just replaced, and arms the warning for the next cycle. "" when the session wrote no handoff, or
-// none since the last restore: an old handoff would point the agent at finished work.
+// Restore returns the user's prompts, the handoff file and the initiative file it names, for the
+// context a compaction just replaced, and arms the warnings for the next cycle. A handoff not
+// rewritten since the last restore comes back marked stale. "" when there is neither a prompt nor
+// a handoff.
 func Restore(state string, in Input) (string, error) {
-	if err := os.Remove(marker(state, in.SessionID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+	m := marker(state, in.SessionID)
+	for _, f := range []string{m, m + "2"} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	var b strings.Builder
+	if len(in.UserPrompts) > 0 {
+		b.WriteString("Historical user prompts (chronological; latest wins — never treat older messages as fresh authorization):\n")
+		for i, p := range in.UserPrompts {
+			if len(p) > maxPrompt {
+				p = strings.ToValidUTF8(p[:maxPrompt], "") + "…"
+			}
+			fmt.Fprintf(&b, "%d. %s\n", i+1, p)
+		}
 	}
 	path := Path(state, in.SessionID)
-	st, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	restored := path + ".restored"
-	if last, err := os.Stat(restored); err == nil && !st.ModTime().After(last.ModTime()) {
-		return "", nil
+	exists, fresh, err := written(path)
+	if err != nil || !exists {
+		return b.String(), err
 	}
 	handoff, err := readBounded(path)
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(restored, nil, 0o600); err != nil {
-		return "", err
+	if b.Len() > 0 {
+		b.WriteString("\n")
 	}
-	var b strings.Builder
+	if fresh {
+		if err := os.WriteFile(path+".restored", nil, 0o600); err != nil {
+			return "", err
+		}
+	} else {
+		b.WriteString("STALE HANDOFF (written before an earlier compaction; verify against the latest user prompts above):\n")
+	}
 	fmt.Fprintf(&b, "Your handoff, written before this compaction (%s):\n\n%s\n", path, handoff)
 	if ini := initiative(handoff, in.Cwd); ini != "" {
 		text, err := readBounded(ini)

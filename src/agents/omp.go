@@ -2,6 +2,7 @@
 package agents
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -11,11 +12,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/fsx"
 	"github.com/Quentin-M/paddock/handoff"
+	"github.com/Quentin-M/paddock/sys"
 )
 
 // omp is oh-my-pi.
@@ -295,7 +298,57 @@ func (omp) Env(ctx *Ctx) error {
 	if ctx.Env["HC_TERMINAL_ID"] != "" {
 		ctx.Env.SetDefault("PI_TUI_RESIZE_IN_PLACE", "0")
 	}
+	ompJava(ctx.Env, func() string { return findJDK21(ctx.Sys) })
 	return nil
+}
+
+// ompJava points an omp without a JAVA_HOME at the JDK probe finds, "" leaving env alone.
+func ompJava(env sys.Env, probe func() string) {
+	if env["JAVA_HOME"] != "" {
+		return
+	}
+	home := probe()
+	if home == "" {
+		return
+	}
+	env.Set("JAVA_HOME", home)
+	path := filepath.Join(home, "bin")
+	if p := env["PATH"]; p != "" {
+		path += string(os.PathListSeparator) + p
+	}
+	env.Set("PATH", path)
+}
+
+// findJDK21 is a JDK 21 home, "" without one: the well-known install paths, which cost a stat,
+// before asking mise and macOS.
+func findJDK21(s *sys.Sys) string {
+	for _, home := range []string{
+		"/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home",
+		"/usr/local/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home",
+		"/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home",
+	} {
+		if s.Which(filepath.Join(home, "bin", "java")) != "" {
+			return home
+		}
+	}
+	for _, probe := range [][]string{
+		{s.Which("mise"), "where", "java@21"},
+		{s.Which("/usr/libexec/java_home"), "-v", "21"},
+	} {
+		if probe[0] == "" {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cmd := exec.CommandContext(ctx, probe[0], probe[1:]...)
+		cmd.Env = s.Env.Environ()
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		cancel()
+		if home := strings.TrimSpace(string(out)); err == nil && home != "" {
+			return home
+		}
+	}
+	return ""
 }
 
 func (o omp) Args(ctx *Ctx, args []string) ([]string, error) {

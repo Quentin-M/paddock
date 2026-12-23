@@ -2,8 +2,10 @@ package swarm
 
 import (
 	"context"
-	"database/sql"
 	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Quentin-M/paddock/fsx"
 )
 
 var (
@@ -288,8 +292,45 @@ func (s *Store) RunRelay(ctx context.Context, launcherPID int, policy SpawnPolic
 	}
 }
 
-// StartWorker launches a detached `paddock swarm _worker` process on the host.
+// laneFDEnv tells a worker that fd 3 is its workspace lane lock.
+const laneFDEnv = "PADDOCK_SWARM_LANE_FD"
+
+// The worker keeps the lane lock to itself: a turn's leftover daemon must not hold it past the
+// worker's exit.
+func init() {
+	if os.Getenv(laneFDEnv) != "" {
+		syscall.CloseOnExec(3)
+		_ = os.Unsetenv(laneFDEnv)
+	}
+}
+
+// lockLane takes the one-worker-per-workspace lock. It lives in stateDir so the workspace's git
+// tree stays clean, and the kernel drops it when its last holder exits.
+func lockLane(stateDir, workspace string) (*os.File, error) {
+	ws, err := canonicalPath(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("swarm spawn: workspace %q: %w", workspace, err)
+	}
+	sum := sha256.Sum256([]byte(ws))
+	f, err := fsx.TryLock(filepath.Join(stateDir, "lane-locks", hex.EncodeToString(sum[:])+".lock"))
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, fmt.Errorf("swarm spawn: workspace %s already locked by an active worker", ws)
+	}
+	return f, err
+}
+
+// StartWorker launches a detached `paddock swarm _worker` process on the host. The worker owns its
+// workspace until it exits; a verifier reads another member's workspace, so it takes no lane.
 func StartWorker(paddockBin, stateDir string, env []string, req SpawnRequest) (SpawnResult, error) {
+	var lane *os.File
+	if req.Role != "verifier" {
+		var err error
+		if lane, err = lockLane(stateDir, req.Workspace); err != nil {
+			return SpawnResult{}, err
+		}
+		defer lane.Close()
+	}
+
 	logPath := LogPath(stateDir, req.Room, req.Agent)
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return SpawnResult{}, err
@@ -332,6 +373,10 @@ func StartWorker(paddockBin, stateDir string, env []string, req SpawnRequest) (S
 	cmd := exec.Command(paddockBin, argv...)
 	cmd.Dir = req.Workspace
 	cmd.Env = workerEnv(env, req.Room, req.Agent)
+	if lane != nil {
+		cmd.Env = append(cmd.Env, laneFDEnv+"=3")
+		cmd.ExtraFiles = []*os.File{lane}
+	}
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

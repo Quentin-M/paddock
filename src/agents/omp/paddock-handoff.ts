@@ -21,13 +21,35 @@ function run(args, input) {
   return promise;
 }
 
-function payload(ctx, tokens) {
+const clip = (text) => (text.length > 400 ? `${text.slice(0, 400)}…` : text);
+
+// The human's own words: the first prompt and the last five, so a compaction cannot widen what was approved.
+function userPrompts(ctx) {
+  let entries = [];
+  try {
+    entries = ctx.sessionManager.getBranch?.() ?? [];
+  } catch {}
+  const prompts = [];
+  for (const entry of entries) {
+    const message = entry.type === "message" ? entry.message : undefined;
+    if (message?.role !== "user" || message.synthetic || message.attribution === "agent") continue;
+    const content = message.content;
+    const text = (
+      typeof content === "string" ? content : (content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("")
+    ).trim();
+    if (text && !text.startsWith("[cache-warmer]")) prompts.push(clip(text));
+  }
+  return prompts.length > 6 ? [prompts[0], ...prompts.slice(-5)] : prompts;
+}
+
+function payload(ctx, tokens, prompts) {
   let session = "";
   try {
     session = ctx.sessionManager.getSessionId() ?? "";
   } catch {}
   const body = { session_id: session, cwd: ctx.cwd, tokens, harness: "omp" };
   if (ctx.agent?.kind === "sub" && ctx.agent.id) body.agent_id = ctx.agent.id;
+  if (prompts?.length) body.user_prompts = prompts;
   return JSON.stringify(body);
 }
 
@@ -44,7 +66,7 @@ export default function (pi) {
   });
   pi.on("session_compact", async (_event, ctx) => {
     if (!PADDOCK) return;
-    const text = await run(["handoff", "restore", "--text"], payload(ctx, 0));
+    const text = await run(["handoff", "restore", "--text"], payload(ctx, 0, userPrompts(ctx)));
     if (text) pi.sendMessage({ customType: "paddock-handoff", content: text, display: false }, { deliverAs: "aside" });
   });
 }

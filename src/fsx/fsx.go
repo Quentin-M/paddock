@@ -46,6 +46,20 @@ func Write(path string, data []byte) error {
 
 // Lock blocks until it holds an exclusive flock on path; the kernel drops it if the process dies.
 func Lock(path string) (unlock func(), err error) {
+	f, err := flock(path, syscall.LOCK_EX)
+	if err != nil {
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// TryLock is Lock without waiting: a held lock fails with syscall.EWOULDBLOCK. The lock lives as
+// long as the returned file or any descriptor duplicated from it, so a child given it holds it.
+func TryLock(path string) (*os.File, error) {
+	return flock(path, syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+func flock(path string, how int) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
@@ -53,11 +67,11 @@ func Lock(path string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
-	return func() { f.Close() }, nil
+	return f, nil
 }
 
 // ReadYAML parses a YAML mapping; a missing file or empty document is an empty map.

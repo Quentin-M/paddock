@@ -40,6 +40,11 @@ export function createGuardState() {
     jobs: new Map(),
     nudged: false,
     bang: null,
+    waitStreak: 0,
+    blockers: [],
+    blockerSeq: 0,
+    gradleStale: false,
+    agentsHashes: null,
   };
 }
 
@@ -66,7 +71,7 @@ const CD_LIKE = new Set(["cd", "pushd", "popd", "export", "set", "unset"]);
 const WRAPPERS = new Set(["make", "just", "tox", "nox"]);
 const PASS_THROUGH = new Set(["time", "env", "nice", "nohup", "exec", "command"]);
 
-function shellSegments(command) {
+export function shellSegments(command) {
   const segments = [];
   let words = [];
   let word = "";
@@ -108,7 +113,7 @@ function shellSegments(command) {
   return segments;
 }
 
-function programOf(words) {
+export function programOf(words) {
   let i = 0;
   for (; i < words.length; i++) {
     if (/^[A-Za-z_]\w*=/.test(words[i]) || PASS_THROUGH.has(words[i])) continue;

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/route"
+	"github.com/Quentin-M/paddock/sys"
 )
 
 func readYAML(t *testing.T, path string) map[string]any {
@@ -679,5 +680,26 @@ func TestMainABPicksOneModelAndRecordsIt(t *testing.T) {
 		if _, set := p.Env[MainDecisionEnv]; set || !slices.Equal(p.Argv[len(p.Argv)-len(args):], args) || slices.Contains(p.Argv, "gw/rev") {
 			t.Errorf("%v: A/B must stay off, got argv %v, decision %q", args, p.Argv, p.Env[MainDecisionEnv])
 		}
+	}
+}
+
+func TestOmpJava(t *testing.T) {
+	for _, c := range []struct {
+		name, have, found, home, path string
+	}{
+		{name: "keeps JAVA_HOME", have: "/mine", found: "/jdk21", home: "/mine", path: "/usr/bin"},
+		{name: "sets the probed JDK", found: "/jdk21", home: "/jdk21", path: "/jdk21/bin:/usr/bin"},
+		{name: "no JDK", path: "/usr/bin"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := sys.Env{"PATH": "/usr/bin"}
+			if c.have != "" {
+				env["JAVA_HOME"] = c.have
+			}
+			ompJava(env, func() string { return c.found })
+			if env["JAVA_HOME"] != c.home || env["PATH"] != c.path {
+				t.Fatalf("JAVA_HOME=%q PATH=%q", env["JAVA_HOME"], env["PATH"])
+			}
+		})
 	}
 }

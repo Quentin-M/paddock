@@ -142,16 +142,82 @@ func TestRestoreBringsBackBothFiles(t *testing.T) {
 			t.Errorf("restore lacks %q:\n%s", want, got)
 		}
 	}
-	// A second compaction with no handoff written since must not bring back the finished one.
-	if again, err := Restore(state, in); err != nil || again != "" {
-		t.Fatalf("stale handoff restored again: %q, %v", again, err)
+	// A second compaction with no handoff written since brings it back marked stale.
+	again, err := Restore(state, in)
+	if err != nil || !strings.HasPrefix(again, "STALE HANDOFF (") || !strings.Contains(again, "rerun gate 3") || !strings.Contains(again, "- port the bridge") {
+		t.Fatalf("second restore: %q, %v; want the handoff and initiative marked stale", again, err)
 	}
 	later := time.Now().Add(time.Second)
 	if err := os.Chtimes(Path(state, "s2"), later, later); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := Restore(state, in); !strings.Contains(again, "rerun gate 3") {
-		t.Fatalf("handoff rewritten after the last restore not restored: %q", again)
+	if again, _ := Restore(state, in); !strings.Contains(again, "rerun gate 3") || strings.Contains(again, "STALE") {
+		t.Fatalf("handoff rewritten after the last restore not restored as fresh: %q", again)
+	}
+}
+
+// The user's prompts come back verbatim even when the agent wrote no handoff.
+func TestRestoreRepeatsUserPromptsWithoutHandoff(t *testing.T) {
+	in, err := Read(strings.NewReader(`{"session_id":"s4","cwd":"/tmp","user_prompts":["plan only,\ndo not deploy","ok go"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Historical user prompts (chronological; latest wins — never treat older messages as fresh authorization):\n1. plan only,\ndo not deploy\n2. ok go\n"
+	if got, err := Restore(t.TempDir(), in); err != nil || got != want {
+		t.Fatalf("restore: %q, %v; want %q", got, err, want)
+	}
+}
+
+// Past the hard size an unwritten handoff draws one urgent warning; a written one draws none.
+func TestToolUrgentSecondWarning(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		agent      string
+		warn, hard int
+	}{{"main", "", WarnAt, HardWarnAt}, {"sub", "0-Sub", SubWarnAt, SubHardWarnAt}} {
+		t.Run(c.name, func(t *testing.T) {
+			state := t.TempDir()
+			tool := func(session string, tokens int) string {
+				got, err := Tool(state, Input{SessionID: session, Cwd: "/tmp", Tokens: tokens, AgentID: c.agent, Harness: "omp"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			tool("a", c.warn)
+			if got := tool("a", c.hard-1); got != "" {
+				t.Fatalf("below the hard size: %q", got)
+			}
+			if got := tool("a", c.hard); !strings.HasPrefix(got, "URGENT") || !strings.Contains(got, Path(state, "a")) {
+				t.Fatalf("at the hard size: %q", got)
+			}
+			if got := tool("a", c.hard+1); got != "" {
+				t.Fatalf("third warning: %q", got)
+			}
+
+			tool("b", c.warn)
+			if err := os.WriteFile(Path(state, "b"), []byte("note"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := tool("b", c.hard); got != "" {
+				t.Fatalf("written handoff still nudged: %q", got)
+			}
+
+			// Next cycle: the restored handoff counts as unwritten until rewritten.
+			if _, err := Restore(state, Input{SessionID: "a", Cwd: "/tmp"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(Path(state, "a"), []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Restore(state, Input{SessionID: "a", Cwd: "/tmp"}); err != nil {
+				t.Fatal(err)
+			}
+			tool("a", c.warn)
+			if got := tool("a", c.hard); !strings.HasPrefix(got, "URGENT") {
+				t.Fatalf("handoff from an earlier cycle: %q", got)
+			}
+		})
 	}
 }
 

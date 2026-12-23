@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -724,5 +724,222 @@ describe("timeouts of backgrounded bash runs", () => {
       },
     ]);
     expect(await handlers.tool_call(bashCall(command, "t4"), ctxOf())).toEqual({ block: true, reason: sent[0].message.content });
+  });
+});
+
+describe("guardrails", () => {
+  let sent: { message: any; options: any }[];
+  let home: string | undefined;
+
+  function mount(config: any = BASE) {
+    sent = [];
+    handlers = createGuard(
+      {
+        appendEntry: (type: string, data: any) => entries.push({ type, data }),
+        sendMessage: (message: any, options: any) => sent.push({ message, options }),
+      },
+      config,
+      createGuardState(),
+    ).hooks;
+  }
+
+  const main = () => ctxOf();
+  const sub = () => ctxOf({ kind: "sub", id: "S", name: "task", depth: 1 });
+  const wait = (ctx = main(), id = "w") => handlers.tool_call({ toolName: "wait", toolCallId: id, input: {} }, ctx);
+  const waited = (body = "## Still Running (1)\n- `a`", ctx = main()) => handlers.tool_result(resultOf("wait", "w", body), ctx);
+  const advisor = (severity = "blocker", ctx = main()) =>
+    handlers.message_end({ message: { role: "custom", customType: "advisor", details: { notes: [{ note: "n", severity }] } } }, ctx);
+  const says = (body: string, extra: any[] = [], ctx = main()) =>
+    handlers.message_end({ message: { role: "assistant", content: [...text(body), ...extra] } }, ctx);
+  const call = { type: "toolCall" };
+
+  beforeEach(() => {
+    home = process.env.HOME;
+    process.env.HOME = dir;
+    mount();
+  });
+  afterEach(() => {
+    process.env.HOME = home;
+  });
+
+  describe("wait strikes", () => {
+    const strikeOut = async () => {
+      await waited();
+      await waited();
+    };
+
+    test("blocks the wait after two still-running results and logs it", async () => {
+      await waited();
+      expect(await wait()).toBeUndefined();
+      await waited();
+      expect(await wait()).toEqual({ block: true, reason: expect.stringContaining("End your turn now") });
+      expect(decisions("guard.wait")).toHaveLength(1);
+    });
+
+    const resets: [string, () => any][] = [
+      ["another tool call", () => handlers.tool_call(bashCall("ls"), main())],
+      ["a completed job", () => waited("## Completed (1)\n## Still Running (1)")],
+      ["user input", () => handlers.input({ text: "hi" }, main())],
+      ["a delivered job result", () => handlers.message_end({ message: { role: "custom", customType: "async-result", content: "" } }, main())],
+    ];
+    for (const [name, reset] of resets) {
+      test(`${name} resets the streak`, async () => {
+        await strikeOut();
+        await reset();
+        expect(await wait()).toBeUndefined();
+      });
+    }
+
+    test("subagents, headless runs and a disabled guard are exempt", async () => {
+      await strikeOut();
+      expect(await wait(sub())).toBeUndefined();
+      expect(await wait(ctxOf(undefined, { hasUI: false }))).toBeUndefined();
+      mount({ ...BASE, waitGuard: false });
+      await strikeOut();
+      expect(await wait()).toBeUndefined();
+    });
+  });
+
+  describe("advisor blocker ack", () => {
+    test("takes precedence over the wait guard and refuses only once per blocker", async () => {
+      await waited();
+      await waited();
+      await advisor();
+      expect((await wait()).reason).toContain("B1");
+      expect((await wait()).reason).toContain("End your turn");
+      await says("Done.");
+      expect(sent).toEqual([]);
+      expect(decisions("guard.blocker_ack")).toHaveLength(1);
+    });
+
+    test("an unanswered final answer is nudged once", async () => {
+      await advisor();
+      await says("Done.");
+      await says("Done.");
+      expect(sent).toHaveLength(1);
+      expect(sent[0].options).toEqual({ deliverAs: "followUp", triggerTurn: true });
+      expect(await wait()).toBeUndefined();
+    });
+
+    for (const ack of ["B1: fixed now.", "Rebutting: the path is unused."]) {
+      test(`"${ack}" clears it`, async () => {
+        await advisor();
+        await says(ack, [call]);
+        expect(await wait()).toBeUndefined();
+      });
+    }
+
+    test("thinking is not an answer; input, lower severity and subagents never block", async () => {
+      await advisor();
+      await handlers.message_end({ message: { role: "assistant", content: [{ type: "thinking", thinking: "B1 accept" }, call] } }, main());
+      expect((await wait()).block).toBe(true);
+      await advisor();
+      await handlers.input({ text: "stop" }, main());
+      expect(await wait()).toBeUndefined();
+      await advisor("concern");
+      await advisor("blocker", sub());
+      expect(await wait()).toBeUndefined();
+    });
+  });
+
+  describe("gradlew redirect", () => {
+    const run = "./gradlew :app:test --tests com.x.FooTest";
+    const gradle = (command = run) => handlers.tool_call(bashCall(command), main());
+    const fastTest = () => {
+      mkdirSync(join(cwd, "gradle"), { recursive: true });
+      writeFileSync(join(cwd, "gradle/fast-test.sh"), "");
+    };
+
+    test("redirects a single-target test only where fast-test.sh exists", async () => {
+      expect(await gradle()).toBeUndefined();
+      fastTest();
+      for (const command of [run, `${run} 2>&1`, "./gradlew test --tests=a.B.c --offline"]) {
+        expect((await gradle(command)).reason).toContain("gradle/fast-test.sh <Target>");
+      }
+      for (const command of [`${run} && ls`, `${run} | tail`, `${run} build`, "./gradlew :a:cucumberTest --tests X", "./gradlew :a:test", `${run} --tests Other`]) {
+        expect(await gradle(command)).toBeUndefined();
+      }
+      expect(decisions("guard.gradle")).toHaveLength(3);
+    });
+
+    test("an override runs and is logged", async () => {
+      fastTest();
+      expect(await gradle(`ALLOW_GRADLE_TEST=1 ${run}`)).toBeUndefined();
+      expect(decisions("guard.gradle")).toMatchObject([{ variant: "override" }]);
+    });
+
+    test("STALE_CLASSES lets exactly the next gradlew call through", async () => {
+      fastTest();
+      await handlers.tool_result(resultOf("bash", "f", "STALE_CLASSES", { command: "gradle/fast-test.sh FooTest" }), main());
+      expect(await gradle()).toBeUndefined();
+      expect((await gradle()).block).toBe(true);
+    });
+  });
+
+  describe("read-only kubectl guard", () => {
+    let kubeconfig: string | undefined;
+    beforeEach(() => {
+      kubeconfig = process.env.KUBECONFIG;
+      delete process.env.KUBECONFIG;
+      load({ ...BASE, kubectlReadOnly: { contexts: ["prod-cluster"], safeKubeconfigSuffix: "dev-only.yaml" } });
+    });
+    afterEach(() => {
+      if (kubeconfig === undefined) delete process.env.KUBECONFIG;
+      else process.env.KUBECONFIG = kubeconfig;
+    });
+
+    const blocked = [
+      "kubectl --context=prod-cluster delete pod x",
+      "kubectl -n ns apply -f a.yaml --context prod-cluster",
+      "kubectl -n get rollout restart deploy/x",
+      "kubectl get pods && kubectl --context prod-cluster exec p -- ls",
+      "KUBECONFIG=/k/all.yaml kubectl scale deploy x --replicas=0",
+      "echo x | xargs kubectl --context prod-cluster delete pod",
+      "kubectl config use-context prod-cluster",
+      "kubectl config set-context prod-cluster --namespace=engine",
+      "bash -c 'kubectl --context prod-cluster delete pod x'",
+    ];
+    for (const command of blocked) {
+      test(`blocks ${command}`, async () => {
+        expect((await handlers.tool_call(bashCall(command), main())).reason).toContain("read-only kubectl");
+        expect(decisions("guard.kubectl_readonly")).toHaveLength(1);
+      });
+    }
+
+    const allowed = [
+      "kubectl --context prod-cluster get pods -o yaml",
+      "kubectl logs -n ns p --context=prod-cluster",
+      "kubectl config get-contexts",
+      "kubectl config current-context",
+      "bash -c 'kubectl --context prod-cluster get pods'",
+      "kubectl --context dev-cluster delete pod x",
+      "KUBECONFIG=~/.kube/dev-only.yaml kubectl delete pod x",
+      "export KUBECONFIG=/k/dev-only.yaml; kubectl apply -f a.yaml",
+      "echo kubectl delete",
+    ];
+    for (const command of allowed) {
+      test(`allows ${command}`, async () => {
+        expect(await handlers.tool_call(bashCall(command), sub())).toBeUndefined();
+      });
+    }
+  });
+
+  describe("AGENTS.md reload", () => {
+    test("announces each changed file once, as an aside", async () => {
+      mkdirSync(join(dir, ".omp/agent"), { recursive: true });
+      writeFileSync(join(cwd, "AGENTS.md"), "a");
+      writeFileSync(join(dir, ".omp/agent/AGENTS.md"), "g");
+      await handlers.session_start({}, main());
+      await handlers.turn_start({}, main());
+      expect(sent).toEqual([]);
+      writeFileSync(join(cwd, "AGENTS.md"), "b");
+      await handlers.turn_start({}, main());
+      await handlers.turn_start({}, main());
+      expect(sent).toHaveLength(1);
+      expect(sent[0].message.customType).toBe("paddock-agents-reload");
+      expect(sent[0].message.content).toContain(join(cwd, "AGENTS.md"));
+      expect(sent[0].message.content).not.toContain(".omp");
+      expect(sent[0].options).toEqual({ deliverAs: "aside" });
+    });
   });
 });

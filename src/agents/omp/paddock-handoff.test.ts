@@ -115,4 +115,26 @@ describe("session_compact", () => {
 			[{ customType: "paddock-handoff", content: "back", display: false }, { deliverAs: "aside" }],
 		]);
 	});
+
+	test("passes the first and last five human prompts, without injected messages", async () => {
+		await load(fakeBinary("back"));
+		const user = (content: any, extra = {}) => ({ type: "message", message: { role: "user", content, ...extra } });
+		const branch = [
+			user("p1"),
+			user("auto-continue", { synthetic: true }),
+			user("advisor says", { attribution: "agent" }),
+			user("[cache-warmer] Idle handoff"),
+			{ type: "custom_message", customType: "paddock-handoff", content: "old" },
+			{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "reply" }] } },
+			user("p2"),
+			user("p3"),
+			user("p4"),
+			user([{ type: "text", text: "p5" }, { type: "image", data: "x" }]),
+			user("p6"),
+			user("x".repeat(500), { attribution: "user" }),
+		];
+		const ctx = ctxOf(0);
+		await handlers.session_compact({}, { ...ctx, sessionManager: { ...ctx.sessionManager, getBranch: () => branch } });
+		expect(sent().user_prompts).toEqual(["p1", "p3", "p4", "p5", "p6", `${"x".repeat(400)}…`]);
+	});
 });

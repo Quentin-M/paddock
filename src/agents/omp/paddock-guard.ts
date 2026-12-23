@@ -3,14 +3,16 @@
 // reduced, test-runner subagents get a narrow brief. Every decision and its outcome is appended to
 // the session transcript for `paddock cost`. A `!` handoff to Q is sent back to the agent to run with
 // pty, a `!` run that fails (or that the agent asked for) starts a turn, and a bash command that
-// times out 3 times in a row is blocked until Q writes again.
+// times out 3 times in a row is blocked until Q writes again. Also: the main agent stops polling
+// `wait` and answers advisor blockers, single-target gradlew tests go to fast-test.sh, configured
+// prod kubectl contexts stay read-only, and a changed AGENTS.md is announced mid-session.
 // @ts-nocheck
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { GUARD_HOOKS, bindHooks, commandRunner, createGuardState } from "./paddock-reload.ts";
+import { GUARD_HOOKS, bindHooks, commandRunner, createGuardState, programOf, shellSegments } from "./paddock-reload.ts";
 
 const REFETCH_WINDOW_TURNS = 10;
 const REDUCE_MIN_BYTES = 4096;
@@ -30,6 +32,126 @@ const RUN_IT =
 
 const strikeNote = (command, n) =>
   `[paddock: \`${command}\` timed out ${n} times in a row. Stop retrying it: it is likely waiting on a browser, a prompt or a login nobody is answering. Tell Q what it needs and move on to other work. Reruns stay blocked until Q writes again.]`;
+
+const WAIT_STRIKES = 2;
+const WAIT_REASON = "Background job(s) are still running. End your turn now — their results will auto-deliver when done.";
+const ACKNOWLEDGES = /\b(blockers?|advisor|advisory|accept(s|ed|ing)?|rebut\w*|agree[sd]?|disagree\w*)\b/i;
+const GRADLE_REASON = "Use `gradle/fast-test.sh <Target>` (no Gradle daemon). Pass ALLOW_GRADLE_TEST=1 if you must force Gradle.";
+const GRADLE_HEAVY = /(^|:)(cucumberTest|integrationTest|build|generateSBECodec|buildAndMergeSwaggerDocs.*|installDist)$/;
+const KUBECTL_READ = new Set(["get", "describe", "logs", "top", "explain", "api-resources", "api-versions", "version"]);
+const KUBECTL_CONFIG_READ = new Set(["view", "get-contexts", "get-clusters", "get-users", "current-context"]);
+const NESTED_SHELLS = new Set(["sh", "bash", "zsh"]);
+const KUBECTL_VALUE_FLAGS = new Set(
+  "--context -n --namespace --kubeconfig -o --output -l --selector --cluster --user -s --server --as --as-group --as-uid --request-timeout --token -v --v --cache-dir --certificate-authority --client-certificate --client-key --tls-server-name --profile --profile-output".split(" "),
+);
+const SHELL_KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "!", "{", "("]);
+
+/** The `./gradlew` single-target test run a command is, with whether it opts out of the redirect; null otherwise. */
+function gradleTest(command) {
+  const tokens = tokenize(command.replace(/\s2>&1(?=\s|$)/g, ""))?.map((t) => t.text);
+  if (!tokens) return null;
+  let i = 0;
+  while (/^[A-Za-z_]\w*=/.test(tokens[i] ?? "")) i++;
+  if (tokens[i] !== "./gradlew") return null;
+  const args = tokens.slice(i + 1);
+  let targets = 0;
+  let tasks = 0;
+  for (let j = 0; j < args.length; j++) {
+    if (GRADLE_HEAVY.test(args[j])) return null;
+    if (args[j] === "--tests") {
+      targets++;
+      j++;
+    } else if (args[j].startsWith("--tests=")) targets++;
+    else if (/(^|:)test$/.test(args[j])) tasks++;
+  }
+  return targets === 1 && tasks === 1 ? { forced: tokens.slice(0, i).includes("ALLOW_GRADLE_TEST=1") } : null;
+}
+
+function kubectlVerb(args) {
+  let verb;
+  let subverb;
+  let context;
+  let kubeconfig;
+  for (let i = 0; i < args.length && args[i] !== "--"; i++) {
+    const arg = args[i];
+    if (arg.startsWith("-")) {
+      const eq = arg.indexOf("=");
+      const flag = eq < 0 ? arg : arg.slice(0, eq);
+      const value = eq >= 0 ? arg.slice(eq + 1) : KUBECTL_VALUE_FLAGS.has(flag) ? args[++i] : undefined;
+      if (flag === "--context") context = value;
+      else if (flag === "--kubeconfig") kubeconfig = value;
+    } else if (verb === undefined) {
+      verb = arg.replace(/\)+$/, "");
+    } else if (subverb === undefined) {
+      subverb = arg.replace(/\)+$/, "");
+    }
+  }
+  return { verb, subverb, context, kubeconfig };
+}
+
+function readLocalKubectlPolicy(config) {
+  if (config.kubectlReadOnly === false) return null;
+  if (config.kubectlReadOnly && typeof config.kubectlReadOnly === "object") return config.kubectlReadOnly;
+  try {
+    const raw = readFileSync(join(process.env.HOME || homedir(), ".paddock", "guard.local.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed?.kubectlReadOnly && typeof parsed.kubectlReadOnly === "object" ? parsed.kubectlReadOnly : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The first mutating kubectl verb a command runs against a read-only context, explicitly or through an unpinned context. */
+function readOnlyKubectlMutation(command, env, policy, depth = 0) {
+  if (depth > 3 || !policy?.contexts?.length) return null;
+  const contexts = new Set(policy.contexts);
+  const safeSuffix = policy.safeKubeconfigSuffix;
+  let exported = env;
+  for (const words of shellSegments(command) ?? []) {
+    if (words[0] === "export") {
+      exported = words.find((w) => w.startsWith("KUBECONFIG="))?.slice(11) ?? exported;
+      continue;
+    }
+    let start = 0;
+    while (SHELL_KEYWORDS.has(words[start])) start++;
+    const segment = words.slice(start).map((w, i) => (i === 0 ? w.replace(/^[$(`]+/, "") : w));
+    let run = programOf(segment);
+    const inline = segment.slice(0, segment.length - run.length).find((w) => w.startsWith("KUBECONFIG="))?.slice(11);
+    const bin = run[0]?.split("/").pop();
+    if (bin && NESTED_SHELLS.has(bin)) {
+      const ci = run.findIndex((w, i) => i > 0 && (w === "-c" || /^-[a-z]*c[a-z]*$/.test(w)));
+      if (ci >= 0 && run[ci + 1]) {
+        const inner = readOnlyKubectlMutation(run[ci + 1], inline ?? exported, policy, depth + 1);
+        if (inner) return inner;
+      }
+      continue;
+    }
+    if (run[0] === "sudo" || run[0] === "xargs") run = run.slice(run.findIndex((w) => w.split("/").pop() === "kubectl"));
+    if (run[0]?.split("/").pop() !== "kubectl") continue;
+    const { verb, subverb, context, kubeconfig } = kubectlVerb(run.slice(1));
+    if (!verb || KUBECTL_READ.has(verb)) continue;
+    if (verb === "config" && subverb && KUBECTL_CONFIG_READ.has(subverb)) continue;
+    const cfg = kubeconfig ?? inline ?? exported;
+    const hitsUnpinned = context === undefined && safeSuffix && !cfg?.endsWith(safeSuffix);
+    if ((context && contexts.has(context)) || hitsUnpinned) {
+      return { verb: verb === "config" && subverb ? `config ${subverb}` : verb, context: context ?? policy.contexts[0] };
+    }
+  }
+  return null;
+}
+
+function agentsHashes(cwd) {
+  const paths = [join(cwd, "AGENTS.md"), join(process.env.HOME || homedir(), ".omp", "agent", "AGENTS.md")];
+  return new Map(
+    paths.map((path) => {
+      try {
+        return [path, createHash("sha256").update(readFileSync(path)).digest("hex")];
+      } catch {
+        return [path, null];
+      }
+    }),
+  );
+}
 
 /** The `!` commands a final assistant message (one with no tool calls) hands to Q. */
 function handoffsIn(message) {
@@ -248,6 +370,9 @@ function callSummary(event) {
 }
 
 export function create(pi, config, state = createGuardState()) {
+  state.waitStreak ??= 0;
+  state.blockers ??= [];
+  state.blockerSeq ??= 0;
   const { watches, pendingBlocks, warned, timeouts, handoffs } = state;
 
   const failOpen = (hook) => (handler) => async (event, ctx) => {
@@ -432,6 +557,108 @@ export function create(pi, config, state = createGuardState()) {
     return { block: true, reason };
   }
 
+  const isMain = (ctx) => identity(ctx).kind === "main";
+
+  function refuse(ctx, kind, input, reason, links) {
+    decision(ctx, kind, { intervention: `${kind}/1`, version: config.block?.version }, "block", input, { blocked: true, reason }, links);
+    return { block: true, reason };
+  }
+
+  /** Refuses once for every pending blocker and settles them, so the gate can never deadlock. */
+  function settleBlockers(ctx, tool, links) {
+    const ids = state.blockers.splice(0);
+    const reason = `Advisor blocker ${ids.join(", ")} is unanswered. Reply with one visible line accepting or rebutting it, then carry on.`;
+    return refuse(ctx, "guard.blocker_ack", { tool, blockers: ids }, reason, links);
+  }
+
+  function guardWait(event, ctx) {
+    if (!isMain(ctx)) return null;
+    const links = { tool_call_id: event.toolCallId };
+    if (config.blockerAck !== false && state.blockers.length > 0) return settleBlockers(ctx, "wait", links);
+    if (config.waitGuard === false || ctx.hasUI === false || state.waitStreak < WAIT_STRIKES) return null;
+    return refuse(ctx, "guard.wait", { tool: "wait", streak: state.waitStreak }, WAIT_REASON, links);
+  }
+
+  function trackWait(event, text) {
+    if (event.toolName !== "wait" || event.isError) return;
+    const running = text !== null && text.includes("## Still Running") && !text.includes("## Completed");
+    state.waitStreak = running ? state.waitStreak + 1 : 0;
+  }
+
+  function trackBlockers(message, ctx) {
+    if (config.blockerAck === false || !isMain(ctx)) return;
+    if (message?.role === "custom" && message.customType === "advisor") {
+      const items = message.details?.notes ?? message.details?.advisories;
+      if (Array.isArray(items) && items.length > 0) {
+        for (const note of items) {
+          if (note?.severity === "blocker") state.blockers.push(`B${++state.blockerSeq}`);
+        }
+      } else if (typeof message.content === "string") {
+        for (const _ of message.content.matchAll(/severity="blocker"/g)) {
+          state.blockers.push(`B${++state.blockerSeq}`);
+        }
+      }
+      return;
+    }
+    if (message?.role !== "assistant" || !Array.isArray(message.content) || state.blockers.length === 0) return;
+    const text = message.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n");
+    state.blockers = ACKNOWLEDGES.test(text) ? [] : state.blockers.filter((id) => !new RegExp(`\\b${id}\\b`).test(text));
+    if (state.blockers.length === 0 || message.stopReason === "aborted" || message.stopReason === "error") return;
+    if (message.content.some((c) => c?.type === "toolCall")) return;
+    const { reason } = settleBlockers(ctx, "turn_end");
+    pi.sendMessage({ customType: "paddock-blocker-ack", content: reason, display: true }, { deliverAs: "followUp", triggerTurn: true });
+  }
+
+  function redirectGradle(event, ctx) {
+    const command = event.input?.command;
+    if (config.gradleRedirect === false || typeof command !== "string" || !command.includes("./gradlew")) return null;
+    if (state.gradleStale) {
+      state.gradleStale = false;
+      return null;
+    }
+    const run = gradleTest(command);
+    if (!run || !statSync(join(ctx.cwd, "gradle/fast-test.sh"), { throwIfNoEntry: false })) return null;
+    const links = { tool_call_id: event.toolCallId };
+    if (run.forced || event.input.env?.ALLOW_GRADLE_TEST === "1") {
+      const section = { intervention: "guard.gradle/1", version: config.block?.version };
+      decision(ctx, "guard.gradle", section, "override", { tool: "bash", command }, { blocked: false }, links);
+      return null;
+    }
+    return refuse(ctx, "guard.gradle", { tool: "bash", command }, GRADLE_REASON, links);
+  }
+
+  function guardReadOnlyKubectl(event, ctx) {
+    const command = event.input?.command;
+    if (typeof command !== "string" || !command.includes("kubectl")) return null;
+    const policy = readLocalKubectlPolicy(config);
+    if (!policy) return null;
+    const hit = readOnlyKubectlMutation(command, event.input.env?.KUBECONFIG ?? process.env.KUBECONFIG, policy);
+    if (!hit) return null;
+    const reason = `Only read-only kubectl (${[...KUBECTL_READ].join(", ")}) is permitted on ${hit.context}; \`kubectl ${hit.verb}\` is blocked. Name another cluster with --context if you did not mean ${hit.context}.`;
+    return refuse(ctx, "guard.kubectl_readonly", { tool: "bash", command, verb: hit.verb, context: hit.context }, reason, { tool_call_id: event.toolCallId });
+  }
+
+  function checkAgents(ctx) {
+    if (config.agentsReload === false) return;
+    const current = agentsHashes(ctx.cwd);
+    const known = state.agentsHashes;
+    if (!known) {
+      state.agentsHashes = current;
+      return;
+    }
+    const changed = [];
+    for (const [path, hash] of current) {
+      if (hash === null || hash === known.get(path)) continue;
+      known.set(path, hash);
+      changed.push(path);
+    }
+    if (changed.length === 0) return;
+    pi.sendMessage(
+      { customType: "paddock-agents-reload", content: `[paddock: ${changed.join(", ")} changed since you last saw it. Re-read it before going on.]`, display: true },
+      { deliverAs: "aside" },
+    );
+  }
+
   function trackNextCall(event) {
     for (let i = pendingBlocks.length - 1; i >= 0; i--) {
       if (pendingBlocks[i].toolCallId === event.toolCallId) continue;
@@ -525,7 +752,11 @@ export function create(pi, config, state = createGuardState()) {
   }
 
   const hooks = bindHooks(GUARD_HOOKS, {
-    session_start: failOpen("session_start")((_event, ctx) => {
+    session_start: failOpen("session_start")(async (_event, ctx) => {
+      await failOpen("session_start.agents")(() => {
+        state.agentsHashes = null;
+        checkAgents(ctx);
+      })();
       if (state.decided || identity(ctx).kind !== "main" || !process.env.PADDOCK_MAIN_DECISION) return;
       const entry = JSON.parse(process.env.PADDOCK_MAIN_DECISION);
       const valid =
@@ -539,9 +770,10 @@ export function create(pi, config, state = createGuardState()) {
       state.decided = true;
       pi.appendEntry("paddock.decision", entry);
     }),
-    turn_start: failOpen("turn_start")(() => {
+    turn_start: failOpen("turn_start")((_event, ctx) => {
       state.turn++;
       settleWatches(false);
+      checkAgents(ctx);
     }),
     session_shutdown: failOpen("session_shutdown")(() => {
       stopBang();
@@ -552,13 +784,23 @@ export function create(pi, config, state = createGuardState()) {
         trackNextCall(event);
         trackRefetch(event);
       })(event, ctx);
+      if (event.toolName === "wait") return failOpen("tool_call.wait")((e, c) => guardWait(e, c) ?? undefined)(event, ctx);
+      state.waitStreak = 0;
       if (event.toolName === "bash") {
-        return failOpen("tool_call.block")((e, c) => blockRetry(e) ?? blockRead(e, c) ?? undefined)(event, ctx);
+        return (
+          (await failOpen("tool_call.kubectl_readonly")((e, c) => guardReadOnlyKubectl(e, c) ?? undefined)(event, ctx)) ??
+          (await failOpen("tool_call.gradle")((e, c) => blockRetry(e) ?? redirectGradle(e, c) ?? undefined)(event, ctx)) ??
+          failOpen("tool_call.block")((e, c) => blockRead(e, c) ?? undefined)(event, ctx)
+        );
       }
       if (event.toolName === "task") return failOpen("tool_call.brief")((e, c) => briefTask(e, c) ?? undefined)(event, ctx);
     },
     tool_result: failOpen("tool_result")(async (event, ctx) => {
       const text = textOf(event.content);
+      trackWait(event, text);
+      if (event.toolName === "bash" && String(event.input?.command ?? "").includes("gradle/fast-test.sh") && text?.includes("STALE_CLASSES")) {
+        state.gradleStale = true;
+      }
       const strikes = event.toolName === "bash" ? resultStrikes(event, text) : 0;
       const reduced = text === null ? null : await reduceResult(event, ctx, text);
       if (strikes >= TIMEOUT_STRIKES) {
@@ -568,6 +810,12 @@ export function create(pi, config, state = createGuardState()) {
     }),
     message_end: failOpen("message_end")((event, ctx) => {
       jobStrikes(event.message);
+      if (event.message?.role === "custom" && event.message.customType === "async-result") {
+        state.waitStreak = 0;
+        const content = event.message.content;
+        if (typeof content === "string" && content.includes("STALE_CLASSES")) state.gradleStale = true;
+      }
+      trackBlockers(event.message, ctx);
       if (identity(ctx).kind !== "main") return;
       const found = handoffsIn(event.message);
       if (found.length === 0) return;
@@ -579,6 +827,8 @@ export function create(pi, config, state = createGuardState()) {
     input: failOpen("input")(() => {
       timeouts.clear();
       state.nudged = false;
+      state.waitStreak = 0;
+      state.blockers = [];
     }),
     user_bash: failOpen("user_bash")((event, ctx) => {
       if (event.excludeFromContext || identity(ctx).kind !== "main" || !ctx.isIdle()) return;

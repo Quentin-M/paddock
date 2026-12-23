@@ -36,9 +36,9 @@ hideThinkingBlock: true
 personality: pragmatic
 advisor:
   enabled: true
-  # config/watchdog.yml holds the roster; a roster-less session falls back to the advisor role every 5th turn.
+  # config/watchdog.yml holds the roster; a roster-less session falls back to the advisor role every 2nd turn.
   reviewMode: turn
-  reviewInterval: 5
+  reviewInterval: 2
   continueSeverity: blocker
   syncBacklog: 'off'
   immuneTurns: 5
