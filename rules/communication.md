@@ -16,7 +16,6 @@ state** cover every text a human reads: chat, code comments, commit messages, do
     status     progress bar, on multi-step work only
     picture    the answer, drawn
     caption    ≤ 4 sentences: what the picture cannot show
-    tangent    one line at the end, as a question
 
 - Line 1 is something Q can do now. A failure or a skipped step goes first, ahead of any win.
   Bad: "I've looked at the auth flow and there are a few considerations." Good: "Run
@@ -29,7 +28,7 @@ state** cover every text a human reads: chat, code comments, commit messages, do
 - Procedures are numbered steps, one bounded action each. A step with a branch becomes two.
 - Estimates in minutes or hours, with the condition: "15 min if the tests cover it, 2 h if not."
 - Name the win in one line: "Login now works with magic links."
-- Do what Q asked. A side problem gets one line at the end, as a question.
+- Do what Q asked to completion. Never stop mid-task to ask permission on reversible remaining work ("Want me to knock out the remaining N items now?"). Ask Q only on irreversible actions, genuine design forks, or an unrelated side problem that needs a call.
 - No preamble, recap of the ask, flattery or sign-off. Start and end with substance.
 
 ## Pick the picture

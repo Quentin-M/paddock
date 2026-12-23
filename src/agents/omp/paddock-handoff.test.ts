@@ -131,10 +131,22 @@ describe("session_compact", () => {
 			user("p4"),
 			user([{ type: "text", text: "p5" }, { type: "image", data: "x" }]),
 			user("p6"),
-			user("x".repeat(500), { attribution: "user" }),
+			user(`${"x".repeat(450)} do not deploy yet`, { attribution: "user" }),
 		];
 		const ctx = ctxOf(0);
 		await handlers.session_compact({}, { ...ctx, sessionManager: { ...ctx.sessionManager, getBranch: () => branch } });
-		expect(sent().user_prompts).toEqual(["p1", "p3", "p4", "p5", "p6", `${"x".repeat(400)}…`]);
+		expect(sent().user_prompts).toEqual(["p1", "p3", "p4", "p5", "p6", `${"x".repeat(450)} do not deploy yet`]);
+	});
+
+	test("preserves both head and trailing constraint on oversized prompts", async () => {
+		await load(fakeBinary("back"));
+		const longPrompt = `START ${"a".repeat(2500)} AWAIT_APPROVAL`;
+		const branch = [{ type: "message", message: { role: "user", content: longPrompt } }];
+		const ctx = ctxOf(0);
+		await handlers.session_compact({}, { ...ctx, sessionManager: { ...ctx.sessionManager, getBranch: () => branch } });
+		const [restored] = sent().user_prompts;
+		expect(restored.startsWith("START ")).toBe(true);
+		expect(restored.endsWith("AWAIT_APPROVAL")).toBe(true);
+		expect(restored).toContain("[truncated]");
 	});
 });

@@ -21,7 +21,9 @@ function run(args, input) {
   return promise;
 }
 
-const clip = (text) => (text.length > 400 ? `${text.slice(0, 400)}…` : text);
+const MAX_PROMPT_CHARS = 2000;
+const clip = (text) =>
+  text.length > MAX_PROMPT_CHARS ? `${text.slice(0, 1000)} …[truncated]… ${text.slice(-900)}` : text;
 
 // The human's own words: the first prompt and the last five, so a compaction cannot widen what was approved.
 function userPrompts(ctx) {
