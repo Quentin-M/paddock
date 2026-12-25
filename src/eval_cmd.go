@@ -221,8 +221,8 @@ func evalSandbox(ac *agents.Ctx, sb *sandbox.Sandbox, start string) (sandbox.Pro
 	if err != nil {
 		return p, nil, fmt.Errorf("eval sandbox: %w (paddock eval approve)", err)
 	}
-	if !e.Sandboxed() {
-		return p, nil, errors.New("eval sandbox: the trial project enables no sandbox")
+	if !e.Enforced() {
+		return p, nil, errors.New("eval sandbox: the trial project does not set sandbox.enforce")
 	}
 	return p, e, nil
 }

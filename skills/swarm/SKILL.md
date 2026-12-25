@@ -42,10 +42,10 @@ and end the swarm once every track is verified.
 plan ─▶ room + title ─▶ worktrees ─▶ spawn ─▶ watch + answer ─▶ verify ─▶ done
 ```
 
-Workers always run sandboxed. A spawn from inside your sandbox goes to the paddock launcher that
-started you, which runs on the host. It starts the worker only in a workspace your sandbox can
-write, with a brief your sandbox can read, on a harness paddock drives and a model or role from
-`config/models.yaml`.
+Workers run on the host (coordinators run on the host; spawning from inside a sandbox is refused).
+Each worker runs in its own git worktree on a harness paddock drives and a model or role from
+`config/models.yaml` (and if a target worktree's `devenv.nix` sets `sandbox.enforce = true`,
+paddock sandboxes that worker automatically).
 
 ## 1. Plan
 
@@ -109,9 +109,8 @@ Spawn every track with `paddock swarm spawn` (never `task`/`Agent`). If a spawn 
 cause or stop and tell the user; never substitute in-process subagents.
 
 Each call prints JSON with `agent`, `harness`, `model`, `pid` and `log`. Give workers on one track
-the same `--track`. A spawn that fails names the reason: a workspace outside your sandbox, a brief
-it cannot read, a model models.yaml lacks. A worker whose devenv project has no `sandbox.enable`
-refuses to start.
+the same `--track`. A spawn that fails names the reason: a bad workspace path, a missing brief, or a
+model `models.yaml` lacks.
 
 Each worker runs one headless turn on its brief, then sleeps until a message wakes it. Its log is
 `paddock swarm logs <agent>`.

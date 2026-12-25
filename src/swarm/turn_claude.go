@@ -22,11 +22,11 @@ type claudeFrame struct {
 }
 
 func runClaudeTurn(ctx context.Context, paddockBin string, env []string, req SpawnRequest, t Turn) error {
-	argv := []string{"--claude", "--sandbox"}
+	argv := []string{"--claude"}
 	if req.Model != "" {
 		argv = append(argv, "--model", req.Model)
 	}
-	argv = append(argv, "--")
+	argv = append(argv, "--", "--dangerously-skip-permissions")
 	if t.Resume {
 		argv = append(argv, "--resume", t.SessionID)
 	} else if t.SessionID != "" {

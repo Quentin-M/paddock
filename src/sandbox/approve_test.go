@@ -328,3 +328,14 @@ func TestWorktreeAttackRegressionsFailClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestNeedsSandboxDetectsEnforce(t *testing.T) {
+	f := newWorktreeFixture(t, false)
+	if f.sb.NeedsSandbox(Project{Dir: f.main, Start: f.main}) {
+		t.Fatal("NeedsSandbox true for repo without sandbox.enforce")
+	}
+	must(t, os.WriteFile(filepath.Join(f.main, "devenv.nix"), []byte("{ ... }: { sandbox.enforce = true; }\n"), 0o644))
+	if !f.sb.NeedsSandbox(Project{Dir: f.main, Start: f.main}) {
+		t.Fatal("NeedsSandbox false for repo with sandbox.enforce = true")
+	}
+}

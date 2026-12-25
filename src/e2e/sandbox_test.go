@@ -39,7 +39,7 @@ func TestSandboxOnThisMachine(t *testing.T) {
   packages = [ pkgs.curl ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.netcat-openbsd pkgs.openssh pkgs.perl ]
     ++ lib.optionals pkgs.stdenv.isDarwin [ pkgs.python3 ];
   sandbox = {
-    enable = true;
+    enforce = true;
     network.allow = [ "example.com" "github.com" ];
     filesystem.deny = [ "./secret" ];
     filesystem.read = [ "~/dotlink" ];

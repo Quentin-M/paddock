@@ -328,28 +328,16 @@ func TestPresenceGoesGoneAfterTTL(t *testing.T) {
 	}
 }
 
-func TestSpawnPolicyDeniesWhatTheSandboxCannotReach(t *testing.T) {
+func TestSpawnPolicyValidatesRequests(t *testing.T) {
 	root := t.TempDir()
-	allowed := filepath.Join(root, "ws")
-	outside := filepath.Join(root, "outside")
-	for _, d := range []string{allowed, outside} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	brief := filepath.Join(allowed, "brief.md")
-	secret := filepath.Join(outside, "secret.md")
-	os.WriteFile(brief, []byte("do it"), 0o600)
-	os.WriteFile(secret, []byte("key"), 0o600)
-	escape := filepath.Join(allowed, "escape")
-	if err := os.Symlink(outside, escape); err != nil {
+	allowed := filepath.Join(root, "allowed")
+	if err := os.MkdirAll(allowed, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	canon, _ := filepath.EvalSymlinks(allowed)
+	brief := filepath.Join(allowed, "brief.md")
+	os.WriteFile(brief, []byte("do it"), 0o600)
 	policy := SpawnPolicy{
 		AllowedHarnesses: []string{"claude", "omp"},
-		AllowWorkspace:   func(p string) bool { return under(p, canon) },
-		AllowBrief:       func(p string) bool { return under(p, canon) },
 		AllowModel:       func(m string) bool { return m == "claude-sonnet-5-5" },
 	}
 	ok := SpawnRequest{Room: "r", Agent: "a", Harness: "claude", Model: "claude-sonnet-5-5", Workspace: allowed, Brief: "brief.md"}
@@ -360,10 +348,6 @@ func TestSpawnPolicyDeniesWhatTheSandboxCannotReach(t *testing.T) {
 		t.Fatalf("brief %q, want canonical %q", ok.Brief, want)
 	}
 	for name, mut := range map[string]func(*SpawnRequest){
-		"workspace outside":      func(r *SpawnRequest) { r.Workspace = outside },
-		"workspace via symlink":  func(r *SpawnRequest) { r.Workspace = escape },
-		"brief outside":          func(r *SpawnRequest) { r.Brief = secret },
-		"brief via symlink":      func(r *SpawnRequest) { r.Brief = filepath.Join(escape, "secret.md") },
 		"brief is a directory":   func(r *SpawnRequest) { r.Brief = allowed },
 		"unknown harness":        func(r *SpawnRequest) { r.Harness = "bash" },
 		"model not in config":    func(r *SpawnRequest) { r.Model = "evil-model" },
@@ -380,44 +364,6 @@ func TestSpawnPolicyDeniesWhatTheSandboxCannotReach(t *testing.T) {
 		}
 	}
 }
-
-func TestRelayStartsOnlyItsOwnValidatedRequests(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	state := t.TempDir()
-	inside, host := open(t, state), open(t, state)
-	ws := t.TempDir()
-	canon, _ := filepath.EvalSymlinks(ws)
-	policy := SpawnPolicy{AllowWorkspace: func(p string) bool { return under(p, canon) }}
-	var mu sync.Mutex
-	var started []string
-	go host.RunRelay(ctx, 4242, policy, func(r SpawnRequest) (SpawnResult, error) {
-		mu.Lock()
-		started = append(started, r.Agent)
-		mu.Unlock()
-		return SpawnResult{Agent: r.Agent, Harness: "omp", Model: "agentgateway/gemini-4-neon", PID: 99, Log: "/l"}, nil
-	})
-	good, _ := inside.EnqueueSpawn(ctx, SpawnRequest{Room: "r", Agent: "a", Workspace: ws, LauncherPID: 4242})
-	bad, _ := inside.EnqueueSpawn(ctx, SpawnRequest{Room: "r", Agent: "b", Workspace: os.TempDir(), LauncherPID: 4242})
-	other, _ := inside.EnqueueSpawn(ctx, SpawnRequest{Room: "r", Agent: "c", Workspace: ws, LauncherPID: 1})
-
-	r, err := inside.WaitSpawn(ctx, good, 3*time.Second)
-	if err != nil || r.Status != "running" || r.WorkerPID != 99 || r.Model != "agentgateway/gemini-4-neon" || r.Harness != "omp" {
-		t.Fatalf("good: %+v %v", r, err)
-	}
-	if _, err := inside.WaitSpawn(ctx, bad, 3*time.Second); err == nil || !strings.Contains(err.Error(), "outside") {
-		t.Fatalf("bad: %v, want a denial", err)
-	}
-	if _, err := inside.WaitSpawn(ctx, other, 300*time.Millisecond); err == nil {
-		t.Fatal("another launcher's request was started")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !reflect.DeepEqual(started, []string{"a"}) {
-		t.Fatalf("started %v, want [a]", started)
-	}
-}
-
 type journalEntry struct {
 	CustomType string         `json:"customType"`
 	Data       map[string]any `json:"data"`
@@ -593,8 +539,9 @@ func TestWorkerLoopRunsBriefThenWakesThenRetires(t *testing.T) {
 }
 
 func TestWorkerEnvPinsIdentityAndDropsSessionMarkers(t *testing.T) {
-	got := workerEnv([]string{"PATH=/bin", "SBX_SESSION=x", "SBX_SANDBOXED=1", RelayEnv + "=7", "HC_TERMINAL_ID=t", "SWARM_AGENT=coordinator", "HOME=/h"}, "r", "w")
-	want := []string{"PATH=/bin", "HOME=/h", "SWARM_ROOM=r", "SWARM_AGENT=w", RequireSandboxEnv + "=1"}
+	base := []string{"PATH=/bin", "SBX_SESSION=x", "SBX_SANDBOXED=1", "HC_TERMINAL_ID=t", "SWARM_AGENT=coordinator", "HOME=/h"}
+	got := workerEnv(base, "r", "w")
+	want := []string{"PATH=/bin", "HOME=/h", "SWARM_ROOM=r", "SWARM_AGENT=w"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v\nwant %v", got, want)
 	}

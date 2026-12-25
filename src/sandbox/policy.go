@@ -15,6 +15,7 @@ import (
 // Policy is what module.nix renders. A project could forge the file, so every value is checked
 // again here before it reaches the profile.
 type Policy struct {
+	Enforce    bool
 	Filesystem struct{ Read, Write, List, Deny []string }
 	Network    struct {
 		Allow   []string

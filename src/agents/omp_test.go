@@ -344,6 +344,10 @@ func prepare(t *testing.T, ctx *Ctx, l Launch) []string {
 }
 
 func TestOmpArgv(t *testing.T) {
+	origTTY := stdinIsTerminal
+	stdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = origTTY })
+
 	ctx := fixture(t, gateway())
 	bin := filepath.Join(ctx.Cwd, "bin", "omp")
 	got := prepare(t, ctx, Launch{Model: "review", Args: []string{"hello"}})
@@ -359,6 +363,19 @@ func TestOmpArgv(t *testing.T) {
 	got = prepare(t, ctx, Launch{Mode: Judged, Judge: "/ext.ts", Args: []string{"hi"}})
 	if !slices.Equal(got, []string{bin, "-e", "/ext.ts", "hi"}) {
 		t.Errorf("judged argv = %v", got)
+	}
+	if got := prepare(t, ctx, Launch{Mode: Prompted, Args: []string{"-p", "hi"}}); !slices.Equal(got, []string{bin, "--approval-mode=yolo", "-p", "hi"}) {
+		t.Errorf("non-interactive -p argv = %v", got)
+	}
+	if got := prepare(t, ctx, Launch{Mode: Prompted, Args: []string{"--mode", "rpc", "--no-ui"}}); !slices.Equal(got, []string{bin, "--approval-mode=yolo", "--mode", "rpc", "--no-ui"}) {
+		t.Errorf("non-interactive rpc argv = %v", got)
+	}
+	if got := prepare(t, ctx, Launch{Mode: Prompted, Args: []string{"-p", "--approval-mode=ask", "hi"}}); !slices.Equal(got, []string{bin, "-p", "--approval-mode=ask", "hi"}) {
+		t.Errorf("non-interactive explicit approval mode overridden: %v", got)
+	}
+	stdinIsTerminal = func() bool { return false }
+	if got := prepare(t, ctx, Launch{Mode: Prompted, Args: []string{"hi"}}); !slices.Equal(got, []string{bin, "--approval-mode=yolo", "hi"}) {
+		t.Errorf("piped-stdin argv = %v", got)
 	}
 }
 

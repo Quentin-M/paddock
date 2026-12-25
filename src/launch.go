@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/Quentin-M/paddock/judge"
 	"github.com/Quentin-M/paddock/memory"
 	"github.com/Quentin-M/paddock/sandbox"
-	"github.com/Quentin-M/paddock/swarm"
 	"github.com/Quentin-M/paddock/sys"
 )
 
@@ -57,8 +55,11 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 	case a.sandbox && !sandbox.Supported:
 		return 2, errors.New("--sandbox: this OS has no sandbox")
 	case !a.sandbox:
-		if env.Get(swarm.RequireSandboxEnv) == "1" {
-			return 2, errors.New("a swarm worker only runs sandboxed: this launch would run on the host")
+		if p, ok, err := sandbox.Locate(ctx.Cwd); err == nil && ok {
+			if sb, err := newSandbox(env); err == nil && sb.NeedsSandbox(p) {
+				a.sandbox = true
+				break
+			}
 		}
 		l.Mode = agents.Prompted
 	}
@@ -88,8 +89,8 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if !e.Sandboxed() {
-		return 1, fmt.Errorf("%s has no sandbox.enable: set it, or launch without --sandbox", p.Dir)
+	if !e.HasPolicy() {
+		return 1, fmt.Errorf("%s has no sandbox policy: import ./.devenv/sandbox.nix, or launch without --sandbox", p.Dir)
 	}
 	if err := agents.Sync(ctx, agents.All()...); err != nil {
 		return 1, err
@@ -110,13 +111,7 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		}
 	}
 	spawnSync(ctx.Env, ctx.State, true)
-	stop := startSwarmRelay(ctx, swarm.SpawnPolicy{
-		AllowWorkspace: func(path string) bool { return sandbox.Writes(p, pol, grants, ctx.Sys.Home, path) },
-		AllowBrief:     func(path string) bool { return sandbox.Covers(p, pol, grants, ctx.Sys.Home, path) },
-	})
-	defer stop()
-	pl.Env.Set(swarm.RelayEnv, strconv.Itoa(os.Getpid()))
-	return sb.Run(p, e, sandbox.Session{Argv: pl.Argv, Env: pl.Env.Environ(), Grants: grants})
+	return sb.Run(p, e, sandbox.Session{Argv: pl.Argv, Env: pl.Env.Environ(), Grants: grants, Sandbox: true})
 }
 
 // host runs the agent on the host: exec, so the agent owns the terminal and its signals.

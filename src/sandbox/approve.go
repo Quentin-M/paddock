@@ -34,12 +34,18 @@ type input struct {
 // Env is an approved project: devenv's environment script, and its policy when sandboxed.
 type Env struct {
 	script string
-	policy *Policy // nil: the project does not set sandbox.enable
+	policy *Policy // nil: the project has no sandbox policy
 	path   string  // the policy file in the nix store
 }
 
-// Sandboxed is whether the project runs inside a sandbox, on an OS that can enforce one.
-func (e *Env) Sandboxed() bool { return e.policy != nil && Supported }
+// HasPolicy is whether the project defines a sandbox policy and this OS can enforce one.
+func (e *Env) HasPolicy() bool { return e.policy != nil && Supported }
+
+// Enforced is whether the project enforces sandboxing by default (sandbox.enforce = true).
+func (e *Env) Enforced() bool { return e.policy != nil && e.policy.Enforce && Supported }
+
+// Sandboxed is an alias for Enforced.
+func (e *Env) Sandboxed() bool { return e.Enforced() }
 
 // Policy is the project's sandbox policy; nil when it has none.
 func (e *Env) Policy() *Policy { return e.policy }
@@ -89,6 +95,29 @@ var ErrDeclined = errors.New("sandbox: not approved")
 func (s *Sandbox) Approve(p Project, out io.Writer) error {
 	_, err := s.approve(p, out)
 	return err
+}
+
+// NeedsSandbox reports whether p requires sandboxing even without --sandbox: true when its
+// approved policy sets sandbox.enforce = true, or when an unapproved project's nix sources
+// reference enforce (or its approved worktree parent enforces sandboxing).
+func (s *Sandbox) NeedsSandbox(p Project) bool {
+	if !Supported {
+		return false
+	}
+	if _, env, ok, _ := s.checkDirect(p); ok {
+		return env.Enforced()
+	}
+	for _, name := range []string{"devenv.nix", "devenv.local.nix"} {
+		if b, err := os.ReadFile(filepath.Join(p.Dir, name)); err == nil && bytes.Contains(b, []byte("enforce")) {
+			return true
+		}
+	}
+	if wt, ok := worktreeOrigin(p.Dir); ok {
+		if _, env, parentOK, _ := s.checkDirect(Project{Dir: wt.parentDir, Start: wt.parentDir}); parentOK && env.Enforced() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Sandbox) context() (string, error) {
@@ -631,7 +660,7 @@ func (s *Sandbox) approve(p Project, out io.Writer) (*Env, error) {
 	switch {
 	case out == nil:
 	case policy == "":
-		fmt.Fprintln(out, "sbx: no sandbox.enable: the environment runs on the host")
+		fmt.Fprintln(out, "sbx: no sandbox policy: the environment runs on the host")
 	case old != nil && old.Policy == policy:
 		fmt.Fprintln(out, "sbx: policy unchanged")
 	case old != nil && exists(old.Policy):

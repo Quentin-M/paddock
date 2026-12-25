@@ -20,8 +20,6 @@
   ] ++ lib.optionals stdenv.isDarwin [ _1password-cli ]; # op for isolation."1password"
 
   sandbox = {
-    enable = true;
-
     network = {
       # What the agents reach beyond their gateway, logins and GitHub, which paddock and
       # isolation.github add.

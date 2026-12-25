@@ -201,23 +201,6 @@ func (s *Store) LoadSnapshot(ctx context.Context, opts SnapshotOpts, meter Meter
 			}
 		}
 
-		spRows, err := tx.QueryContext(ctx, `
-			SELECT id, room, agent, role, grp, track, harness, model, workspace, brief, base_ref, launcher_pid, status, worker_pid, log_path, error
-			FROM spawn_requests WHERE room = ? ORDER BY id DESC LIMIT 50`, r.Name)
-		if err != nil {
-			return Snapshot{}, err
-		}
-		for spRows.Next() {
-			var sp SpawnRequest
-			if err := spRows.Scan(&sp.ID, &sp.Room, &sp.Agent, &sp.Role, &sp.Group, &sp.Track, &sp.Harness, &sp.Model,
-				&sp.Workspace, &sp.Brief, &sp.BaseRef, &sp.LauncherPID, &sp.Status, &sp.WorkerPID, &sp.LogPath, &sp.Error); err != nil {
-				spRows.Close()
-				return Snapshot{}, err
-			}
-			b.Spawns = append(b.Spawns, sp)
-		}
-		spRows.Close()
-
 		uplinks, err := queryUplinksTx(ctx, tx, `WHERE local_room = ? ORDER BY hub ASC`, r.Name)
 		if err != nil {
 			return Snapshot{}, err

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -37,7 +36,6 @@ type SpawnRequest struct {
 	Workspace   string `json:"workspace"`
 	Brief       string `json:"brief,omitempty"`
 	BaseRef     string `json:"base_ref,omitempty"`
-	LauncherPID int    `json:"launcher_pid,omitempty"`
 	Status      string `json:"status"`
 	WorkerPID   int    `json:"worker_pid,omitempty"`
 	LogPath     string `json:"log,omitempty"`
@@ -53,18 +51,13 @@ type SpawnResult struct {
 	Log     string `json:"log"`
 }
 
-// SpawnPolicy is what a spawn request may name. A nil predicate allows any path: the host CLI,
-// where the user is the one asking. The relay for a sandboxed coordinator sets both, so it can
-// only start workers in places that coordinator could already reach.
+// SpawnPolicy is what a spawn request may name.
 type SpawnPolicy struct {
 	AllowedHarnesses []string
-	AllowWorkspace   func(path string) bool
-	AllowBrief       func(path string) bool
 	AllowModel       func(model string) bool
 }
 
-// ValidateSpawnRequest enforces the security boundary on spawn requests, especially those
-// submitted from inside a sandbox via spawn_requests.
+// ValidateSpawnRequest validates a spawn request's identifiers, model, workspace, and brief.
 func ValidateSpawnRequest(req *SpawnRequest, policy SpawnPolicy) error {
 	if req.Room == "" {
 		req.Room = DefaultRoom
@@ -111,9 +104,6 @@ func ValidateSpawnRequest(req *SpawnRequest, policy SpawnPolicy) error {
 	if err != nil || !st.IsDir() {
 		return fmt.Errorf("swarm spawn: workspace %q is not a directory", req.Workspace)
 	}
-	if policy.AllowWorkspace != nil && !policy.AllowWorkspace(ws) {
-		return fmt.Errorf("swarm spawn: workspace %q is outside what the coordinator's sandbox may write", ws)
-	}
 	req.Workspace = ws
 
 	if req.Brief != "" {
@@ -129,9 +119,6 @@ func ValidateSpawnRequest(req *SpawnRequest, policy SpawnPolicy) error {
 		if err != nil || !bst.Mode().IsRegular() {
 			return fmt.Errorf("swarm spawn: brief %q is not a regular file", req.Brief)
 		}
-		if policy.AllowBrief != nil && !under(bp, ws) && !policy.AllowBrief(bp) {
-			return fmt.Errorf("swarm spawn: brief %q is outside what the coordinator's sandbox may read", bp)
-		}
 		req.Brief = bp
 	}
 	return nil
@@ -145,152 +132,6 @@ func canonicalPath(p string) (string, error) {
 	return filepath.EvalSymlinks(abs)
 }
 
-func under(path, root string) bool {
-	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
-}
-
-// EnqueueSpawn inserts a pending spawn request for a host-side launcher relay.
-func (s *Store) EnqueueSpawn(ctx context.Context, req SpawnRequest) (int64, error) {
-	if req.Room == "" {
-		req.Room = DefaultRoom
-	}
-	now := s.nowMs()
-	var id int64
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := s.ensureRoomTx(ctx, tx, req.Room); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO spawn_requests(room, agent, role, grp, track, harness, model, workspace, brief, base_ref, launcher_pid, status, created_at, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-			req.Room, req.Agent, req.Role, req.Group, req.Track, req.Harness, req.Model,
-			req.Workspace, req.Brief, req.BaseRef, req.LauncherPID, now, now)
-		if err != nil {
-			return err
-		}
-		id, err = res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		req.ID = id
-		req.Status = "pending"
-		_, err = s.appendEventTx(ctx, tx, "local", req.Room, "spawn", req)
-		return err
-	})
-	return id, err
-}
-
-// WaitSpawn blocks until spawn request id transitions out of pending.
-func (s *Store) WaitSpawn(ctx context.Context, id int64, timeout time.Duration) (SpawnRequest, error) {
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	interval := s.pollInterval
-	if interval <= 0 {
-		interval = 200 * time.Millisecond
-	}
-	for {
-		var r SpawnRequest
-		err := s.db.QueryRowContext(ctx, `
-			SELECT id, room, agent, role, grp, track, harness, model, workspace, brief, base_ref, launcher_pid, status, worker_pid, log_path, error
-			FROM spawn_requests WHERE id = ?`, id).Scan(
-			&r.ID, &r.Room, &r.Agent, &r.Role, &r.Group, &r.Track, &r.Harness, &r.Model,
-			&r.Workspace, &r.Brief, &r.BaseRef, &r.LauncherPID, &r.Status, &r.WorkerPID, &r.LogPath, &r.Error)
-		if err != nil {
-			return SpawnRequest{}, err
-		}
-		if r.Status != "pending" {
-			if r.Status == "failed" {
-				return r, errors.New(r.Error)
-			}
-			return r, nil
-		}
-		select {
-		case <-ctx.Done():
-			_ = s.CompleteSpawn(context.Background(), id, "failed", SpawnResult{}, "host relay did not answer")
-			return SpawnRequest{}, fmt.Errorf("swarm spawn: timed out waiting for host launcher relay (pid %d)", r.LauncherPID)
-		case <-time.After(interval):
-		}
-	}
-}
-
-// ClaimPendingSpawns fetches pending spawn requests targeting launcherPID (or 0).
-func (s *Store) ClaimPendingSpawns(ctx context.Context, launcherPID int) ([]SpawnRequest, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, room, agent, role, grp, track, harness, model, workspace, brief, base_ref, launcher_pid, status, worker_pid, log_path, error
-		FROM spawn_requests
-		WHERE status = 'pending' AND launcher_pid = ?
-		ORDER BY id ASC`, launcherPID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []SpawnRequest
-	for rows.Next() {
-		var r SpawnRequest
-		if err := rows.Scan(
-			&r.ID, &r.Room, &r.Agent, &r.Role, &r.Group, &r.Track, &r.Harness, &r.Model,
-			&r.Workspace, &r.Brief, &r.BaseRef, &r.LauncherPID, &r.Status, &r.WorkerPID, &r.LogPath, &r.Error); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) CompleteSpawn(ctx context.Context, id int64, status string, res SpawnResult, errMsg string) error {
-	now := s.nowMs()
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE spawn_requests SET status = ?, harness = COALESCE(NULLIF(?, ''), harness), model = COALESCE(NULLIF(?, ''), model),
-				worker_pid = ?, log_path = ?, error = ?, updated_at = ?
-			WHERE id = ?`, status, res.Harness, res.Model, res.PID, res.Log, errMsg, now, id); err != nil {
-			return err
-		}
-		var room, agent string
-		_ = tx.QueryRowContext(ctx, `SELECT room, agent FROM spawn_requests WHERE id = ?`, id).Scan(&room, &agent)
-		_, err := s.appendEventTx(ctx, tx, "local", room, "spawn", map[string]any{
-			"id": id, "room": room, "agent": agent, "status": status, "worker_pid": res.PID, "error": errMsg,
-		})
-		return err
-	})
-}
-
-// RunRelay watches spawn_requests for launcherPID until ctx is cancelled, validating each
-// request against policy and launching it with starter.
-func (s *Store) RunRelay(ctx context.Context, launcherPID int, policy SpawnPolicy, starter func(SpawnRequest) (SpawnResult, error)) {
-	interval := s.pollInterval
-	if interval <= 0 {
-		interval = 200 * time.Millisecond
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			reqs, err := s.ClaimPendingSpawns(ctx, launcherPID)
-			if err != nil {
-				continue
-			}
-			for _, req := range reqs {
-				if err := ValidateSpawnRequest(&req, policy); err != nil {
-					_ = s.CompleteSpawn(ctx, req.ID, "failed", SpawnResult{}, err.Error())
-					continue
-				}
-				res, err := starter(req)
-				if err != nil {
-					_ = s.CompleteSpawn(ctx, req.ID, "failed", SpawnResult{}, err.Error())
-					continue
-				}
-				_ = s.CompleteSpawn(ctx, req.ID, "running", res, "")
-			}
-		}
-	}
-}
 
 // laneFDEnv tells a worker that fd 3 is its workspace lane lock.
 const laneFDEnv = "PADDOCK_SWARM_LANE_FD"
@@ -394,27 +235,18 @@ func StartWorker(paddockBin, stateDir string, env []string, req SpawnRequest) (S
 	}, nil
 }
 
-// RelayEnv carries the host launcher's pid into its sandbox: `paddock swarm spawn` there queues
-// its request for that launcher. RequireSandboxEnv makes every launch a worker starts refuse to
-// run outside a sandbox.
-const (
-	RelayEnv          = "PADDOCK_SWARM_RELAY_PID"
-	RequireSandboxEnv = "PADDOCK_SWARM_REQUIRE_SANDBOX"
-)
-
 // workerEnv is the coordinator's environment for a worker on the host: without the markers of
-// the session it came from (sandbox, relay, herdr pane), with its own identity, and pinned to
-// sandboxed launches.
+// the session it came from (sandbox, herdr pane), and with its own swarm identity.
 func workerEnv(env []string, room, agent string) []string {
-	drop := []string{"SBX_SESSION", "SBX_SANDBOXED", RelayEnv, RequireSandboxEnv, TurnTokenEnv, "SWARM_ROOM", "SWARM_AGENT", "HC_TERMINAL_ID"}
-	out := make([]string, 0, len(env)+3)
+	drop := []string{"SBX_SESSION", "SBX_SANDBOXED", TurnTokenEnv, "SWARM_ROOM", "SWARM_AGENT", "HC_TERMINAL_ID"}
+	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
 		if !slices.Contains(drop, k) {
 			out = append(out, kv)
 		}
 	}
-	return append(out, "SWARM_ROOM="+room, "SWARM_AGENT="+agent, RequireSandboxEnv+"=1")
+	return append(out, "SWARM_ROOM="+room, "SWARM_AGENT="+agent)
 }
 
 // Steer delivers an urgent message or an abort signal to a running turn.

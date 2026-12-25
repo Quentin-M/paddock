@@ -380,7 +380,30 @@ func (o omp) Args(ctx *Ctx, args []string) ([]string, error) {
 	if id, _ := resumeArg(args); id != "" {
 		revive(ctx, "omp", id, filepath.Join(o.Home(ctx), "sessions", "*", "*_"+strings.ToLower(id)+"*.jsonl"))
 	}
+	if ompNonInteractive(args) && !gives(args, []string{"--approval-mode"}) {
+		args = append([]string{"--approval-mode=yolo"}, args...)
+	}
 	return args, nil
+}
+
+var stdinIsTerminal = func() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
+}
+
+func ompNonInteractive(args []string) bool {
+	if !stdinIsTerminal() {
+		return true
+	}
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-p" || a == "--print" || a == "--no-ui" || a == "--mode" || strings.HasPrefix(a, "--mode=") {
+			return true
+		}
+	}
+	return false
 }
 
 //go:embed omp/paddock-memory.ts

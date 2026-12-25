@@ -405,9 +405,6 @@ func swarmDoctor(env sys.Env, state string) (int, error) {
 	s := sys.New(env)
 	fmt.Printf("store:    %s (SQLite WAL)\n", swarm.DBPath(state))
 	fmt.Printf("sandbox:  supported=%v inside=%v\n", sandbox.Supported, env.Get("SBX_SANDBOXED") == "1")
-	if pid := env.Get(swarm.RelayEnv); pid != "" {
-		fmt.Printf("relay:    host launcher pid %s\n", pid)
-	}
 	for _, d := range agents.All() {
 		sp := d.Spec()
 		bin := s.FindBin(sp.Bin)
@@ -903,40 +900,8 @@ func swarmSpawn(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGlo
 		return 2, errors.New("usage: paddock swarm spawn --as <id> --workspace <dir> [--role R] [--group G] [--track T] [--harness H] [--model M] [--brief F] [--base REF]")
 	}
 
-	// Inside a sandbox: enqueue a spawn_request for our parent host paddock launcher relay.
 	if env.Get("SBX_SANDBOXED") == "1" {
-		relayPID, _ := strconv.Atoi(env.Get(swarm.RelayEnv))
-		if relayPID <= 0 {
-			return 4, errors.New("swarm spawn: inside a sandbox without a host relay (restart coordinator with paddock)")
-		}
-		// Resolve relative workspace/brief paths against cwd before sending to host.
-		if !filepath.IsAbs(req.Workspace) {
-			if abs, err := filepath.Abs(req.Workspace); err == nil {
-				req.Workspace = abs
-			}
-		}
-		if req.Brief != "" && !filepath.IsAbs(req.Brief) {
-			if abs, err := filepath.Abs(req.Brief); err == nil {
-				req.Brief = abs
-			}
-		}
-		req.LauncherPID, req.Decision = relayPID, ""
-		id, err := store.EnqueueSpawn(ctx, req)
-		if err != nil {
-			return 1, err
-		}
-		done, err := store.WaitSpawn(ctx, id, 30*time.Second)
-		if err != nil {
-			return 1, err
-		}
-		res := swarm.SpawnResult{
-			Agent:   done.Agent,
-			Harness: done.Harness,
-			Model:   done.Model,
-			PID:     done.WorkerPID,
-			Log:     done.LogPath,
-		}
-		return 0, writeJSON(os.Stdout, res)
+		return 2, errors.New("swarm spawn: cannot spawn from inside a sandbox; run the coordinator on the host")
 	}
 
 	// On the host: resolve harness/model from models.yaml and start the worker directly.
@@ -1007,34 +972,6 @@ func swarmPolicy(ctx *agents.Ctx, p swarm.SpawnPolicy) swarm.SpawnPolicy {
 
 // startSwarmRelay runs on the host beside a sandboxed session: it starts the workers that
 // session's `paddock swarm spawn` asks for, within what policy lets the session reach.
-func startSwarmRelay(ctx *agents.Ctx, policy swarm.SpawnPolicy) func() {
-	store, err := swarm.Open(ctx.State)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "paddock: swarm relay off:", err)
-		return func() {}
-	}
-	j := openJournal(ctx.State)
-	relayCtx, cancel := context.WithCancel(context.Background())
-	policy = swarmPolicy(ctx, policy)
-	done := make(chan struct{})
-	overmindCfg := loadOvermindConfig(ctx.Env)
-	uplinkDone := make(chan struct{})
-	go func() {
-		defer close(uplinkDone)
-		swarm.RunUplinks(relayCtx, store, overmindCfg)
-	}()
-	go func() {
-		defer close(done)
-		defer store.Close()
-		defer j.Close()
-		store.RunRelay(relayCtx, os.Getpid(), policy, func(req swarm.SpawnRequest) (swarm.SpawnResult, error) {
-			routeSwarmSeat(ctx, j, &req)
-			return swarm.StartWorker(ctx.Self(), ctx.State, ctx.Env.Environ(), req)
-		})
-		<-uplinkDone
-	}()
-	return func() { cancel(); <-done }
-}
 
 // openJournal is the host's journal writer, nil (route without grading) when it cannot open.
 func openJournal(state string) *swarm.Journal {

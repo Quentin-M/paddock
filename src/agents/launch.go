@@ -198,7 +198,7 @@ func Prepare(ctx *Ctx, d Driver, l Launch) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	if !gives(args, mode) {
+	if !gives(args, mode) && !(l.Mode == Prompted && gives(args, []string{"--dangerously-skip-permissions"})) {
 		argv = append(argv, mode...)
 	}
 	return Plan{Argv: append(argv, args...), Env: ctx.Env}, nil
@@ -262,7 +262,7 @@ func Grants(ctx *Ctx) sandbox.Grants {
 		Write: []string{memory.IndexDir(ctx.State), swarm.Dir(ctx.State)},
 		Hosts: ctx.Models.Gateway.Hosts(),
 		Env: append([]string{"HARNESS_ROOT", "HARNESS_STATE", "HARNESS_DEFAULT", "REVIEW_AUTHOR_MODEL",
-			"SWARM_ROOM", "SWARM_AGENT", swarm.TurnTokenEnv, swarm.RelayEnv, swarm.RequireSandboxEnv}, config.GatewayVars...),
+			"SWARM_ROOM", "SWARM_AGENT", swarm.TurnTokenEnv}, config.GatewayVars...),
 	}
 	for _, d := range drivers {
 		sp := d.Spec()

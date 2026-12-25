@@ -18,8 +18,8 @@ var (
 	errTurnClosing = errors.New("turn closing")
 )
 
-// DefaultTurnRunner executes one headless turn through `paddock`, so the worker runs inside
-// its worktree's sandbox.
+// DefaultTurnRunner executes one headless turn through `paddock` on the host (or inside a
+// sandbox if the worker's project sets sandbox.enforce = true).
 func DefaultTurnRunner(paddockBin string, env []string, req SpawnRequest) TurnRunner {
 	return func(ctx context.Context, t Turn) error {
 		harness := req.Harness

@@ -13,7 +13,7 @@
   env.GOTOOLCHAIN = "local";
 
   sandbox = {
-    enable = true;
+    enforce = true;
     isolation.keychain = true;
   };
 }

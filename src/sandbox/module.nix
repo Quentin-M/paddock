@@ -17,11 +17,11 @@ let
   envName = types.strMatching "^[A-Za-z_][A-Za-z0-9_]*$";
   opRef = types.strMatching ''^op://[A-Za-z0-9 ._/-]+$'';
 
-  policy = (pkgs.formats.json { }).generate "sbx-policy.json" (removeAttrs cfg [ "enable" "policy" ]);
+  policy = (pkgs.formats.json { }).generate "sbx-policy.json" (removeAttrs cfg [ "policy" ]);
 in
 {
   options.sandbox = {
-    enable = lib.mkEnableOption "a fresh sandbox around every shell of this project";
+    enforce = lib.mkEnableOption "always sandbox every shell and agent of this project (even without --sandbox)";
 
     filesystem = {
       read = mkOption {
@@ -170,7 +170,7 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = {
     env.SBX_POLICY = "${cfg.policy}";
   };
 }

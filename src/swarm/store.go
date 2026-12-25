@@ -91,28 +91,6 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room, id);
 CREATE INDEX IF NOT EXISTS idx_messages_room_reply ON messages(room, reply_to) WHERE reply_to > 0;
 
-CREATE TABLE IF NOT EXISTS spawn_requests (
-	id           INTEGER PRIMARY KEY AUTOINCREMENT,
-	room         TEXT NOT NULL,
-	agent        TEXT NOT NULL,
-	role         TEXT NOT NULL DEFAULT 'worker',
-	grp          TEXT NOT NULL DEFAULT '',
-	track        TEXT NOT NULL DEFAULT '',
-	harness      TEXT NOT NULL DEFAULT '',
-	model        TEXT NOT NULL DEFAULT '',
-	workspace    TEXT NOT NULL,
-	brief        TEXT NOT NULL DEFAULT '',
-	base_ref     TEXT NOT NULL DEFAULT '',
-	launcher_pid INTEGER NOT NULL DEFAULT 0,
-	status       TEXT NOT NULL DEFAULT 'pending',
-	worker_pid   INTEGER NOT NULL DEFAULT 0,
-	log_path     TEXT NOT NULL DEFAULT '',
-	error        TEXT NOT NULL DEFAULT '',
-	created_at   INTEGER NOT NULL,
-	updated_at   INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_spawn_pending ON spawn_requests(status, launcher_pid, id);
-
 CREATE TABLE IF NOT EXISTS events (
 	seq     INTEGER PRIMARY KEY AUTOINCREMENT,
 	ts      INTEGER NOT NULL,
@@ -488,7 +466,6 @@ func (s *Store) ClearRoom(ctx context.Context, room string) error {
 		for _, stmt := range []string{
 			`DELETE FROM messages WHERE room = ?`,
 			`DELETE FROM members WHERE room = ?`,
-			`DELETE FROM spawn_requests WHERE room = ?`,
 			`DELETE FROM uplinks WHERE local_room = ?`,
 			`DELETE FROM rooms WHERE name = ?`,
 		} {

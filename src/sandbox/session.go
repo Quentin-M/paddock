@@ -19,10 +19,11 @@ import (
 
 // Session is one command in a project's environment.
 type Session struct {
-	Argv   []string // nil: an interactive zsh
-	Env    []string // the command's environment, KEY=VALUE; nil is this process's
-	Grants Grants   // what the command needs beyond the project's policy
-	Hook   bool     // started by the cd hook: leaving the project ends the session
+	Argv    []string // nil: an interactive zsh
+	Env     []string // the command's environment, KEY=VALUE; nil is this process's
+	Grants  Grants   // what the command needs beyond the project's policy
+	Hook    bool     // started by the cd hook: leaving the project ends the session
+	Sandbox bool     // force sandbox even when the project does not set sandbox.enforce
 }
 
 // Run runs the session and tears it down: inside nono when e is sandboxed, on the host otherwise.
@@ -50,7 +51,7 @@ func (s *Sandbox) Run(p Project, e *Env, sess Session) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	sandboxed := e.Sandboxed()
+	sandboxed := (sess.Sandbox && e.HasPolicy()) || e.Enforced()
 
 	var records string
 	if sandboxed {
@@ -194,7 +195,7 @@ func (s *Sandbox) Run(p Project, e *Env, sess Session) (int, error) {
 		argv = []string{shell, "-i"}
 		// The one sign of where the shell is: a prompt prefix would upset zsh's own width
 		// arithmetic. $SBX_SESSION is set inside for a prompt that wants to show it.
-		where, mode := p.Dir, "devenv shell (no sandbox.enable)"
+		where, mode := p.Dir, "devenv shell (host)"
 		if strings.HasPrefix(where, s.home+"/") {
 			where = "~" + where[len(s.home):]
 		}
