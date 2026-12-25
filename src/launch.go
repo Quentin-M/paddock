@@ -56,7 +56,11 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 		return 2, errors.New("--sandbox: this OS has no sandbox")
 	case !a.sandbox:
 		if !dryRun(env) && sandbox.Supported {
-			if p, ok, err := sandbox.Locate(ctx.Cwd); err == nil && ok {
+			p, ok, err := sandbox.Locate(ctx.Cwd)
+			if err != nil {
+				return 1, err
+			}
+			if ok {
 				sb, err := newSandbox(env)
 				if err != nil {
 					return 1, err
