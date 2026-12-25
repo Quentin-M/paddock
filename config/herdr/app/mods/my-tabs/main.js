@@ -1,6 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, layout, settings, nextCommand, checking } from "herdr";
+
+const PANELS = ["github", "swarm"];
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -92,14 +94,14 @@ export default class Tabs extends View {
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
   }
 
-  syncPanel(space, panel, body, enabled) {
+  syncPanel(space, panel, body) {
     if (!space || !panel) return;
     const now = panel.hidden ? null : body?.active ?? null;
     if (space.id !== this.space) {
       const first = this.space === undefined;
       this.space = space.id; this.pending = null;
       if (!(first && !(space.id in this.panels))) {
-        const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
+        const stored = this.panels[space.id] ?? null, want = PANELS.includes(stored) ? stored : null;
         if (want !== now) {
           this.pending = { want, until: Date.now() + 1000 };
           if (want) this.openPanel(want, null);
@@ -164,12 +166,7 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const basePanels = shared("workspace.panels") ?? ["files", "changes"];
-    const enabled = [...basePanels];
-    for (const extra of ["github", "swarm"]) {
-      if (!enabled.includes(extra)) enabled.push(extra);
-    }
-    this.syncPanel(space, panel, body, enabled);
+    this.syncPanel(space, panel, body);
     const panelButton = (id, label, icon, shortcut) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
@@ -189,10 +186,8 @@ export default class Tabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
-      .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
-      .when(enabled.includes("github"), el => el.child(panelButton("github", "GitHub", "mods/my-github/github.svg", "⌘G")))
-      .when(enabled.includes("swarm"), el => el.child(panelButton("swarm", "Swarm", "mods/my-swarm/swarm.svg", "⇧⌘S")))
+      .child(panelButton("github", "GitHub", "mods/my-github/github.svg", "⌘G"))
+      .child(panelButton("swarm", "Swarm", "mods/my-swarm/swarm.svg", "⇧⌘S"))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
