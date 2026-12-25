@@ -97,28 +97,6 @@ func (s *Sandbox) Approve(p Project, out io.Writer) error {
 	return err
 }
 
-// NeedsSandbox reports whether p requires sandboxing even without --sandbox: true when its
-// approved policy sets sandbox.enforce = true, or when an unapproved project's nix sources
-// reference enforce (or its approved worktree parent enforces sandboxing).
-func (s *Sandbox) NeedsSandbox(p Project) bool {
-	if !Supported {
-		return false
-	}
-	if _, env, ok, _ := s.checkDirect(p); ok {
-		return env.Enforced()
-	}
-	for _, name := range []string{"devenv.nix", "devenv.local.nix"} {
-		if b, err := os.ReadFile(filepath.Join(p.Dir, name)); err == nil && bytes.Contains(b, []byte("enforce")) {
-			return true
-		}
-	}
-	if wt, ok := worktreeOrigin(p.Dir); ok {
-		if _, env, parentOK, _ := s.checkDirect(Project{Dir: wt.parentDir, Start: wt.parentDir}); parentOK && env.Enforced() {
-			return true
-		}
-	}
-	return false
-}
 
 func (s *Sandbox) context() (string, error) {
 	devenv, err := s.tool("devenv")
@@ -264,6 +242,10 @@ func (s *Sandbox) worktreeApproved(p Project) bool {
 	if err != nil || parentRec.Context != ctx {
 		return false
 	}
+	type localCopy struct {
+		src, dst, wantSum string
+	}
+	var toCopy []localCopy
 	covered := make(map[string]bool, len(parentRec.Inputs))
 	for _, in := range parentRec.Inputs {
 		if in.Path == "" || !filepath.IsAbs(in.Path) || in.Sum == "" || in.Sum == "unreadable" {
@@ -298,6 +280,10 @@ func (s *Sandbox) worktreeApproved(p Project) bool {
 			if inProj && isGeneratedInput(projRel) && containedAbsent(wt.childRepo, repoRel) {
 				continue
 			}
+			if inProj && filepath.ToSlash(filepath.Clean(projRel)) == "devenv.local.nix" && containedAbsent(wt.childRepo, repoRel) {
+				toCopy = append(toCopy, localCopy{src: cleanIn, dst: childPath, wantSum: in.Sum})
+				continue
+			}
 			if !containedRegularFile(wt.childRepo, repoRel) || snap(childPath).Sum != in.Sum {
 				return false
 			}
@@ -308,7 +294,26 @@ func (s *Sandbox) worktreeApproved(p Project) bool {
 			return false
 		}
 	}
-	return containedAbsent(wt.childDir, ".devenv")
+	if !containedAbsent(wt.childDir, ".devenv") {
+		return false
+	}
+	for _, c := range toCopy {
+		data, err := os.ReadFile(c.src)
+		if err != nil || sum(data) != c.wantSum {
+			return false
+		}
+		f, err := os.OpenFile(c.dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return false
+		}
+		_, werr := f.Write(data)
+		cerr := f.Close()
+		if werr != nil || cerr != nil {
+			_ = os.Remove(c.dst)
+			return false
+		}
+	}
+	return true
 }
 
 func worktreeOrigin(dir string) (worktree, bool) {

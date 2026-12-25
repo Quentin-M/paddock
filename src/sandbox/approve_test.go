@@ -329,13 +329,44 @@ func TestWorktreeAttackRegressionsFailClosed(t *testing.T) {
 	})
 }
 
-func TestNeedsSandboxDetectsEnforce(t *testing.T) {
-	f := newWorktreeFixture(t, false)
-	if f.sb.NeedsSandbox(Project{Dir: f.main, Start: f.main}) {
-		t.Fatal("NeedsSandbox true for repo without sandbox.enforce")
+func TestEnvEnforcedFromResolvedPolicy(t *testing.T) {
+	dir := tmp(t)
+	enforcedPath := filepath.Join(dir, "enforced.json")
+	must(t, os.WriteFile(enforcedPath, []byte(`{"enforce":true}`), 0o600))
+	e1, err := loadEnv(enforcedPath, "")
+	must(t, err)
+	if !e1.HasPolicy() || !e1.Enforced() {
+		t.Fatalf("enforced policy: HasPolicy=%v Enforced=%v, want true/true", e1.HasPolicy(), e1.Enforced())
 	}
-	must(t, os.WriteFile(filepath.Join(f.main, "devenv.nix"), []byte("{ ... }: { sandbox.enforce = true; }\n"), 0o644))
-	if !f.sb.NeedsSandbox(Project{Dir: f.main, Start: f.main}) {
-		t.Fatal("NeedsSandbox false for repo with sandbox.enforce = true")
+
+	optInPath := filepath.Join(dir, "optin.json")
+	must(t, os.WriteFile(optInPath, []byte(`{"enforce":false}`), 0o600))
+	e2, err := loadEnv(optInPath, "")
+	must(t, err)
+	if !e2.HasPolicy() || e2.Enforced() {
+		t.Fatalf("opt-in policy: HasPolicy=%v Enforced=%v, want true/false", e2.HasPolicy(), e2.Enforced())
+	}
+}
+
+func TestWorktreeInheritsApprovedParentLocalNixHeadlessly(t *testing.T) {
+	f := newWorktreeFixture(t, false)
+	localContent := "{ ... }: { env.LOCAL_ONLY = \"1\"; }\n"
+	must(t, os.WriteFile(filepath.Join(f.main, "devenv.local.nix"), []byte(localContent), 0o644))
+	f.writeParentApproval(t)
+
+	wtProj := Project{Dir: f.wt, Start: f.wt}
+	if _, err := f.sb.Prepare(wtProj); err != nil {
+		t.Fatalf("Prepare(worktree missing gitignored devenv.local.nix) failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(f.wt, "devenv.local.nix"))
+	if err != nil || string(got) != localContent {
+		t.Fatalf("worktree devenv.local.nix = %q (err %v), want %q", string(got), err, localContent)
+	}
+
+	wt2 := filepath.Join(f.base, "wt-tampered-local")
+	runGit(t, f.main, "worktree", "add", "-q", wt2, "-b", "feat-tampered-local")
+	must(t, os.WriteFile(filepath.Join(wt2, "devenv.local.nix"), []byte("{ ... }: { env.PWN = \"1\"; }\n"), 0o644))
+	if _, err := f.sb.Prepare(Project{Dir: wt2, Start: wt2}); err == nil {
+		t.Fatal("Prepare accepted worktree with tampered devenv.local.nix")
 	}
 }

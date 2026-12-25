@@ -55,10 +55,22 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 	case a.sandbox && !sandbox.Supported:
 		return 2, errors.New("--sandbox: this OS has no sandbox")
 	case !a.sandbox:
-		if p, ok, err := sandbox.Locate(ctx.Cwd); err == nil && ok {
-			if sb, err := newSandbox(env); err == nil && sb.NeedsSandbox(p) {
-				a.sandbox = true
-				break
+		if !dryRun(env) && sandbox.Supported {
+			if p, ok, err := sandbox.Locate(ctx.Cwd); err == nil && ok {
+				sb, err := newSandbox(env)
+				if err != nil {
+					return 1, err
+				}
+				e, err := sb.Prepare(p)
+				if errors.Is(err, sandbox.ErrDeclined) {
+					return 1, nil
+				}
+				if err != nil {
+					return 1, err
+				}
+				if e.Enforced() {
+					return runSandboxed(ctx, a, l, sb, p, e)
+				}
 			}
 		}
 		l.Mode = agents.Prompted
@@ -89,6 +101,10 @@ func launch(ctx *agents.Ctx, a args) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	return runSandboxed(ctx, a, l, sb, p, e)
+}
+
+func runSandboxed(ctx *agents.Ctx, a args, l agents.Launch, sb *sandbox.Sandbox, p sandbox.Project, e *sandbox.Env) (int, error) {
 	if !e.HasPolicy() {
 		return 1, fmt.Errorf("%s has no sandbox policy: import ./.devenv/sandbox.nix, or launch without --sandbox", p.Dir)
 	}
