@@ -1,11 +1,12 @@
 ---
 name: swarm
 description: >-
-  Run or join an agent swarm in a shared paddock room, and coordinate across engineers through
-  Overmind hubs (wire-compatible with hosted Queens): the coordinator spawns sandboxed drones
-  (worker, deep, verifier) in parallel git worktrees, attaches to Overmind hubs for low-frequency
-  cross-engineer coordination, and exposes JSON snapshot/NDJSON events for UIs like Herdr. Use
-  when asked: /swarm, "start a swarm", or to coordinate with peer sessions.
+  Run or join an agent swarm in a shared paddock room (`paddock swarm`), and coordinate across
+  engineers through Overmind hubs (wire-compatible with hosted Queens): the coordinator opens a
+  SQLite room, spawns sandboxed drones (worker, deep, verifier) in parallel git worktrees via
+  `paddock swarm spawn` (never harness `task`/`Agent` subagents), and exposes JSON snapshot/NDJSON
+  events for UIs like Herdr. Use when asked: /swarm, "swarm it", "start a swarm", or to coordinate
+  with peer sessions.
 ---
 
 # Swarms (`paddock swarm`)
@@ -13,6 +14,14 @@ description: >-
 A room is a durable message log in one SQLite file in paddock's state dir. Each member keeps its
 own read cursor, so a peer that was busy or offline catches up on its next read. There is no daemon
 and no network: every `paddock swarm` call opens the file, and every sandbox may write it.
+
+**Mandatory: `paddock swarm`, never `task`/`Agent` subagents.** When the user invokes `/swarm` or
+asks to swarm work, run every implementation, review, and verification track through a paddock room
+(`paddock swarm title` -> `join` -> git worktrees -> `paddock swarm spawn`). Harness subagents
+(`task`, `Agent`, `Task`) live inside your session, write nothing to the SQLite store, and are
+invisible to `paddock swarm` and Herdr. Read-only `scout` subagents are allowed only during Step 1
+discovery before spawning. If `paddock swarm spawn` fails, fix the error or report it to the user;
+never fall back to `task`/`Agent`.
 
 ```
 you ──send──▶ room (SQLite) ──poll / wait──▶ peer
@@ -95,6 +104,9 @@ paddock swarm spawn --as auth-db --group workers --track "Sessions schema" \
 paddock swarm spawn --as verifier --role verifier \
   --workspace ../repo-worktrees/auth-db --base main --brief briefs/verifier.md
 ```
+
+Spawn every track with `paddock swarm spawn` (never `task`/`Agent`). If a spawn errors, fix the
+cause or stop and tell the user; never substitute in-process subagents.
 
 Each call prints JSON with `agent`, `harness`, `model`, `pid` and `log`. Give workers on one track
 the same `--track`. A spawn that fails names the reason: a workspace outside your sandbox, a brief
