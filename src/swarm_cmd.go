@@ -48,7 +48,7 @@ Room & messaging:
   attach <hub> [--id ID] [--repo R] [--env E] [--branch B] [--watch ROOM]
   detach [hub]              deregister from hub and stop uplink
   hubs                      list configured Overmind hubs and live health
-  uplink run                run foreground uplink bridge
+  uplink run                run the uplink bridge in the foreground (swarm commands start it on demand)
   serve [--listen ADDR] [--db PATH] [--dev-owner EMAIL]  run local Overmind server
   room roll <old> <new>     move roster/notes to a fresh room
   archive | unarchive | clear --yes
@@ -134,6 +134,9 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 	}
 
 	defaultAgent := env.Get("SWARM_AGENT")
+	if !slices.Contains([]string{"uplink", "serve", "_worker"}, sub) {
+		defer keepUplink(ctx, env, store)()
+	}
 
 	switch sub {
 	case "doctor":

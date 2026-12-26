@@ -557,8 +557,10 @@ export default class MySwarm extends View {
     cx.notify();
     try {
       const args = ["swarm", "send", "--room", `@${hub.name}/${room}`, "--kind", "fyi"];
+      const owner = hub.health?.uplinks?.[0]?.queen_id?.split(":")[0];
+      if (owner) args.push("--from", `${owner}:herdr`);
       if (this.omSendTo && this.omSendTo !== "all") args.push("--to", this.omSendTo);
-      args.push(body);
+      args.push("--", body);
       const res = await exec("paddock", args, { timeout: FAST_TIMEOUT_MS });
       if (res.code !== 0) throw new Error((res.stderr || res.stdout || `exit ${res.code}`).trim());
       this.omComposerText = "";

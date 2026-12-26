@@ -72,7 +72,18 @@ func (e *OvermindHTTPError) Error() string {
 	return fmt.Sprintf("overmind HTTP %d: %s", e.Status, e.Body)
 }
 
+const (
+	hubMaxPage = 500 // the hub rejects a larger limit
+	// hubMaxResponse holds a full page of messages at the hub's size limits, JSON escaping included.
+	hubMaxResponse = 64 << 20
+	// hubStreamIdle is three missed SSE keepalives.
+	hubStreamIdle = 45 * time.Second
+)
+
+var errStreamIdle = errors.New("overmind stream: no keepalive, connection is dead")
+
 type OvermindClient struct {
+	streamIdle      time.Duration
 	hubName         string
 	baseURL         string
 	cfg             HubConfig
@@ -92,6 +103,8 @@ func NewOvermindClient(hubName string, cfg HubConfig) (*OvermindClient, error) {
 		return nil, fmt.Errorf("overmind %q: invalid url %q: %w", hubName, u, err)
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	// Without pings a connection cut by sleep or a VPN change stays pooled, and every retry reuses it.
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 10 * time.Second}
 	useKeychain := false
 	if cfg.Cert != "" {
 		if _, err := os.Stat(cfg.Cert); err == nil {
@@ -109,6 +122,7 @@ func NewOvermindClient(hubName string, cfg HubConfig) (*OvermindClient, error) {
 		}
 	}
 	return &OvermindClient{
+		streamIdle:      hubStreamIdle,
 		hubName:         hubName,
 		baseURL:         u,
 		cfg:             cfg,
@@ -201,10 +215,13 @@ func (c *OvermindClient) doJSON(ctx context.Context, method, path string, in any
 		if err != nil {
 			return err
 		}
-		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, hubMaxResponse+1))
 		resp.Body.Close()
 		if rerr != nil {
 			return rerr
+		}
+		if len(raw) > hubMaxResponse {
+			return fmt.Errorf("overmind: %s %s: response exceeds %d bytes", method, path, hubMaxResponse)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && c.cfg.TokenCommand != "" {
 			continue
@@ -256,6 +273,16 @@ func (c *OvermindClient) Health(ctx context.Context) (HubHealth, error) {
 	return h, err
 }
 
+// hubField fits free text to a queen card field: one line of at most limit characters. The hub
+// rejects the whole heartbeat otherwise.
+func hubField(s string, limit int) string {
+	s = strings.Join(strings.Fields(cleanText(s)), " ")
+	if r := []rune(s); len(r) > limit {
+		return string(r[:limit])
+	}
+	return s
+}
+
 func (c *OvermindClient) PutQueen(ctx context.Context, queenID string, q QueenPayload) (HubPeer, error) {
 	if q.Repos == nil {
 		q.Repos = []string{}
@@ -266,6 +293,11 @@ func (c *OvermindClient) PutQueen(ctx context.Context, queenID string, q QueenPa
 	if q.Status == "" {
 		q.Status = "working"
 	}
+	q.Branch = hubField(q.Branch, 120)
+	q.Env = hubField(q.Env, 64)
+	q.Summary = hubField(q.Summary, 500)
+	q.Harness = hubField(q.Harness, 32)
+	q.Model = hubField(q.Model, 64)
 	var p HubPeer
 	err := c.doJSON(ctx, http.MethodPut, "/v1/queens/"+url.PathEscape(queenID), q, &p)
 	p.Hub = c.hubName
@@ -373,7 +405,24 @@ func (c *OvermindClient) GetMessages(ctx context.Context, room string, after int
 	return resp.Messages, nil
 }
 
-// Stream consumes SSE events from /v1/rooms/{room}/stream until EOF, error, or ctx cancellation.
+// TailMessages returns the newest n messages of room, oldest first. The hub only pages forward from
+// `after`, so the start comes from the room's last id.
+func (c *OvermindClient) TailMessages(ctx context.Context, room string, n int) ([]HubMessage, error) {
+	n = min(n, hubMaxPage)
+	rooms, err := c.ListRooms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rooms {
+		if r.Room == room {
+			return c.GetMessages(ctx, room, max(0, r.LastID-int64(n)), "", n)
+		}
+	}
+	return []HubMessage{}, nil
+}
+
+// Stream consumes SSE events from /v1/rooms/{room}/stream until EOF, error, or ctx cancellation. The
+// hub sends a keepalive every 15s: a stream silent for streamIdle is dead and ends with an error.
 func (c *OvermindClient) Stream(ctx context.Context, room string, after int64, to string, onMsg func(HubMessage) error) error {
 	rp, err := encodeRoomPath(room)
 	if err != nil {
@@ -385,6 +434,10 @@ func (c *OvermindClient) Stream(ctx context.Context, room string, after int64, t
 		q.Set("to", to)
 	}
 	path := rp + "/stream?" + q.Encode()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := time.AfterFunc(c.streamIdle, func() { cancel(errStreamIdle) })
+	defer idle.Stop()
 
 	var streamBody io.ReadCloser
 	if c.useKeychainCurl {
@@ -420,6 +473,9 @@ func (c *OvermindClient) Stream(ctx context.Context, room string, after int64, t
 			}
 			resp, err = streamClient.Do(req)
 			if err != nil {
+				if errors.Is(context.Cause(ctx), errStreamIdle) {
+					return errStreamIdle
+				}
 				return err
 			}
 			if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && c.cfg.TokenCommand != "" {
@@ -444,6 +500,7 @@ func (c *OvermindClient) Stream(ctx context.Context, room string, after int64, t
 	sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
 	var dataLines []string
 	for sc.Scan() {
+		idle.Reset(c.streamIdle)
 		line := strings.TrimRight(sc.Text(), "\r")
 		if strings.HasPrefix(line, "data:") {
 			dataLines = append(dataLines, strings.TrimSpace(line[5:]))
@@ -460,6 +517,9 @@ func (c *OvermindClient) Stream(ctx context.Context, room string, after int64, t
 			}
 			dataLines = dataLines[:0]
 		}
+	}
+	if errors.Is(context.Cause(ctx), errStreamIdle) {
+		return errStreamIdle
 	}
 	return sc.Err()
 }

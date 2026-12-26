@@ -415,14 +415,33 @@ func (s *Store) SetHubCursor(ctx context.Context, hub, room, agent string, lastI
 	})
 }
 
+// hubSyncCursor is the hub_cursors agent of the room watcher. Every message up to its last_id that the
+// hub still had is stored; above it, ids may be missing until the stream catches up.
+const hubSyncCursor = ""
+
+// ReceiveHubMessage stores a message read from the room's stream, which arrives in id order, and
+// moves the sync cursor to it.
+func (s *Store) ReceiveHubMessage(ctx context.Context, m HubMessage) error {
+	if _, err := s.InsertHubMessage(ctx, m); err != nil {
+		return err
+	}
+	return s.SetHubCursor(ctx, m.Hub, m.Room, hubSyncCursor, m.ID)
+}
+
+// fetchUnreadHub reads up to the sync cursor only: a reader that moved past it would skip the
+// messages the stream has yet to fill in.
 func (s *Store) fetchUnreadHub(ctx context.Context, hub, room, agent, selfQueenID string, wakeKinds []string) (msgs []HubMessage, wake bool, maxID int64, err error) {
 	cursor, err := s.HubCursor(ctx, hub, room, agent)
 	if err != nil {
 		return nil, false, 0, err
 	}
+	synced, err := s.HubCursor(ctx, hub, room, hubSyncCursor)
+	if err != nil {
+		return nil, false, 0, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT hub, room, id, sender, owner, to_json, cc_json, kind, topic, refs_json, body, ts
-		FROM hub_messages WHERE hub = ? AND room = ? AND id > ? ORDER BY id ASC`, hub, room, cursor)
+		FROM hub_messages WHERE hub = ? AND room = ? AND id > ? AND id <= ? ORDER BY id ASC`, hub, room, cursor, synced)
 	if err != nil {
 		return nil, false, 0, err
 	}
@@ -452,22 +471,4 @@ func (s *Store) fetchUnreadHub(ctx context.Context, hub, room, agent, selfQueenI
 		}
 	}
 	return msgs, wake, maxID, nil
-}
-
-func (s *Store) PollHub(ctx context.Context, hub, room, agent string, wakeKinds []string) ([]HubMessage, error) {
-	msgs, _, maxID, err := s.fetchUnreadHub(ctx, hub, room, agent, "", wakeKinds)
-	if err != nil {
-		return nil, err
-	}
-	if maxID > 0 {
-		if err := s.SetHubCursor(ctx, hub, room, agent, maxID); err != nil {
-			return nil, err
-		}
-	}
-	return msgs, nil
-}
-
-func (s *Store) InboxHub(ctx context.Context, hub, room, agent string) ([]HubMessage, error) {
-	msgs, _, _, err := s.fetchUnreadHub(ctx, hub, room, agent, "", nil)
-	return msgs, err
 }

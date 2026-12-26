@@ -2,9 +2,10 @@ package swarm
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -27,41 +28,31 @@ func mapLocalStateToHub(state string) string {
 	}
 }
 
-// RunUplinks maintains live hub heartbeats, status sync, peer caching, and SSE room watchers for
-// every active uplink in store until ctx is cancelled.
-func acquireUplinkLock(ctx context.Context, stateDir string) (*os.File, bool) {
-	lockPath := filepath.Join(Dir(stateDir), "uplink.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+// LockUplinks takes the host's single uplink slot. It returns nil when another process holds it.
+func LockUplinks(stateDir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(Dir(stateDir), "uplink.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	for {
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-			return f, true
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, nil
 		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, false
-		case <-time.After(uplinkScanInterval):
-		}
+		return nil, err
 	}
+	return f, nil
 }
 
+// RunUplinks maintains live hub heartbeats, status sync, peer caching, and one SSE watcher per hub
+// room for every active uplink in store until ctx is cancelled. The caller holds LockUplinks.
 func RunUplinks(ctx context.Context, store *Store, cfg OvermindConfig) {
-	lockFile, ok := acquireUplinkLock(ctx, store.StateDir())
-	if !ok {
-		return
-	}
-	defer func() {
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
-		_ = lockFile.Close()
-	}()
 	type running struct {
 		cancel context.CancelFunc
 		done   chan struct{}
 	}
 	active := map[string]running{}
+	clients := map[string]*OvermindClient{}
 	defer func() {
 		for _, r := range active {
 			r.cancel()
@@ -76,9 +67,24 @@ func RunUplinks(ctx context.Context, store *Store, cfg OvermindConfig) {
 		if err != nil {
 			return
 		}
-		want := map[string]Uplink{}
+		want := map[string]func(context.Context){}
 		for _, u := range uplinks {
-			want[u.LocalRoom+"\x00"+u.Hub] = u
+			hcfg, ok := cfg.Hubs[u.Hub]
+			if !ok {
+				continue
+			}
+			client := clients[u.Hub]
+			if client == nil {
+				if client, err = NewOvermindClient(u.Hub, hcfg); err != nil {
+					_ = store.MarkUplinkHeartbeat(ctx, u.LocalRoom, u.Hub, u.Status, u.Summary, err.Error())
+					continue
+				}
+				clients[u.Hub] = client
+			}
+			want["uplink\x00"+u.LocalRoom+"\x00"+u.Hub] = func(ctx context.Context) { runOneUplink(ctx, store, client, u) }
+			for _, room := range u.WatchRooms {
+				want["room\x00"+u.Hub+"\x00"+room] = func(ctx context.Context) { watchHubRoom(ctx, store, client, u.Hub, room) }
+			}
 		}
 		for k, r := range active {
 			if _, ok := want[k]; !ok {
@@ -87,26 +93,17 @@ func RunUplinks(ctx context.Context, store *Store, cfg OvermindConfig) {
 				delete(active, k)
 			}
 		}
-		for k, u := range want {
+		for k, run := range want {
 			if _, ok := active[k]; ok {
-				continue
-			}
-			hcfg, ok := cfg.Hubs[u.Hub]
-			if !ok {
-				continue
-			}
-			client, err := NewOvermindClient(u.Hub, hcfg)
-			if err != nil {
-				_ = store.MarkUplinkHeartbeat(ctx, u.LocalRoom, u.Hub, u.Status, u.Summary, err.Error())
 				continue
 			}
 			uCtx, cancel := context.WithCancel(ctx)
 			done := make(chan struct{})
 			active[k] = running{cancel: cancel, done: done}
-			go func(u Uplink) {
+			go func() {
 				defer close(done)
-				runOneUplink(uCtx, store, client, u)
-			}(u)
+				run(uCtx)
+			}()
 		}
 	}
 
@@ -123,19 +120,7 @@ func RunUplinks(ctx context.Context, store *Store, cfg OvermindConfig) {
 	}
 }
 
-func runOneUplink(parentCtx context.Context, store *Store, client *OvermindClient, u Uplink) {
-	ctx, cancel := context.WithCancel(parentCtx)
-	var wg sync.WaitGroup
-	for _, rm := range u.WatchRooms {
-		room := rm
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			watchHubRoom(ctx, store, client, u.Hub, room)
-		}()
-	}
-	defer wg.Wait()
-	defer cancel()
+func runOneUplink(ctx context.Context, store *Store, client *OvermindClient, u Uplink) {
 	lastStatus := ""
 	lastSummary := ""
 	lastHB := time.Time{}
@@ -210,19 +195,18 @@ func runOneUplink(parentCtx context.Context, store *Store, client *OvermindClien
 func watchHubRoom(ctx context.Context, store *Store, client *OvermindClient, hub, room string) {
 	backoff := time.Second
 	for {
-		var after int64
-		if msgs, err := store.TailHubMessages(ctx, hub, room, 1); err == nil && len(msgs) > 0 {
-			after = msgs[len(msgs)-1].ID
+		after, err := store.HubCursor(ctx, hub, room, hubSyncCursor)
+		if err == nil {
+			err = client.Stream(ctx, room, after, "", func(m HubMessage) error {
+				backoff = time.Second
+				return store.ReceiveHubMessage(ctx, m)
+			})
 		}
-		err := client.Stream(ctx, room, after, "", func(m HubMessage) error {
-			backoff = time.Second
-			_, err := store.InsertHubMessage(ctx, m)
-			return err
-		})
 		if ctx.Err() != nil {
 			return
 		}
-		_ = err
+		fmt.Fprintf(os.Stderr, "%s uplink @%s/%s: stream ended, reconnecting in %s: %v\n",
+			time.Now().UTC().Format(time.RFC3339), hub, room, backoff, err)
 		select {
 		case <-ctx.Done():
 			return

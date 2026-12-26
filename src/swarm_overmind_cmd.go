@@ -9,15 +9,19 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Quentin-M/paddock/cost"
 	"github.com/Quentin-M/paddock/swarm"
 	"github.com/Quentin-M/paddock/sys"
 )
+
+const uplinkCheckInterval = 5 * time.Second
 
 func loadOvermindConfig(env sys.Env) swarm.OvermindConfig {
 	var paths []string
@@ -375,11 +379,117 @@ func swarmHubs(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGlob
 }
 
 func swarmUplinkRun(ctx context.Context, env sys.Env, store *swarm.Store) (int, error) {
-	cfg := loadOvermindConfig(env)
+	lock, err := swarm.LockUplinks(store.StateDir())
+	if err != nil {
+		return 1, err
+	}
+	if lock == nil {
+		fmt.Println("uplink already running")
+		return 0, nil
+	}
+	defer lock.Close()
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	swarm.RunUplinks(ctx, store, cfg)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		defer cancel()
+		waitRebuilt(ctx)
+	}()
+	swarm.RunUplinks(ctx, store, loadOvermindConfig(env))
 	return 0, nil
+}
+
+// waitRebuilt returns once this binary was replaced on disk, or ctx ends: the next swarm command
+// then starts the uplink from the new build.
+func waitRebuilt(ctx context.Context) {
+	exe, err := os.Executable()
+	if err != nil {
+		<-ctx.Done()
+		return
+	}
+	start, err := os.Stat(exe)
+	if err != nil {
+		<-ctx.Done()
+		return
+	}
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if now, err := os.Stat(exe); err == nil && !os.SameFile(start, now) {
+				return
+			}
+		}
+	}
+}
+
+// keepUplink ensures the uplink now, every uplinkCheckInterval while the command runs (wait and
+// events block on what the uplink stores), and when the returned stop is called: join and attach
+// create the uplink it starts.
+func keepUplink(ctx context.Context, env sys.Env, store *swarm.Store) (stop func()) {
+	ensure := func() {
+		if err := ensureUplink(ctx, env, store); err != nil {
+			fmt.Fprintln(os.Stderr, "paddock: swarm uplink:", err)
+		}
+	}
+	ensure()
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(uplinkCheckInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-tick.C:
+				ensure()
+			}
+		}
+	}()
+	return func() {
+		close(quit)
+		<-done
+		ensure()
+	}
+}
+
+// ensureUplink starts a detached `swarm uplink run` when this host has active uplinks and none is
+// running. Every swarm command calls it, so the uplink comes back after a crash, reboot or rebuild.
+func ensureUplink(ctx context.Context, env sys.Env, store *swarm.Store) error {
+	if env.Get("SBX_SANDBOXED") == "1" {
+		return nil
+	}
+	uplinks, err := store.ActiveUplinks(ctx)
+	if err != nil || len(uplinks) == 0 {
+		return err
+	}
+	lock, err := swarm.LockUplinks(store.StateDir())
+	if err != nil || lock == nil {
+		return err
+	}
+	lock.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	log, err := os.OpenFile(filepath.Join(swarm.Dir(store.StateDir()), "uplink.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	cmd := exec.Command(exe, "swarm", "uplink", "run")
+	cmd.Dir = swarm.Dir(store.StateDir())
+	cmd.Env, cmd.Stdout, cmd.Stderr = env.Environ(), log, log
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
 }
 
 func swarmServe(ctx context.Context, env sys.Env, rest []string) (int, error) {
@@ -454,14 +564,21 @@ func swarmHubTail(ctx context.Context, env sys.Env, g swarmGlobal, hub, room str
 	if err != nil {
 		return 2, err
 	}
-	var after int64
+	after := int64(-1)
 	for i := 0; i < len(rest); i++ {
 		if rest[i] == "--after" && i+1 < len(rest) {
 			i++
-			after, _ = strconv.ParseInt(rest[i], 10, 64)
+			if after, err = strconv.ParseInt(rest[i], 10, 64); err != nil || after < 0 {
+				return 2, fmt.Errorf("swarm tail: invalid --after %q", rest[i])
+			}
 		}
 	}
-	msgs, err := client.GetMessages(ctx, room, after, "", parseN(rest, 20))
+	var msgs []swarm.HubMessage
+	if n := parseN(rest, 20); after >= 0 {
+		msgs, err = client.GetMessages(ctx, room, after, "", n)
+	} else {
+		msgs, err = client.TailMessages(ctx, room, n)
+	}
 	if err != nil {
 		return 1, err
 	}
@@ -475,6 +592,85 @@ func swarmHubTail(ctx context.Context, env sys.Env, g swarmGlobal, hub, room str
 	return 0, nil
 }
 
+// hubSender is the queen a message is signed with: the caller's own swarm first. Outside any swarm it
+// is the hub's only uplink; with several, the caller has to say which.
+func hubSender(uplinks []swarm.Uplink, hub, localRoom, defaultID string) string {
+	var ids []string
+	for _, u := range uplinks {
+		if u.Hub != hub {
+			continue
+		}
+		if u.LocalRoom == localRoom {
+			return u.QueenID
+		}
+		ids = append(ids, u.QueenID)
+	}
+	if localRoom != "" {
+		return swarm.ExpandQueenID(defaultID, localRoom)
+	}
+	if len(ids) == 1 {
+		return ids[0]
+	}
+	return ""
+}
+
+// parseHubSend reads the arguments of a hub send. An unknown flag is an error: it would otherwise
+// be posted to every peer as message text.
+func parseHubSend(rest []string) (p swarm.HubSendPayload, readStdin bool, err error) {
+	p = swarm.HubSendPayload{Kind: "fyi", Refs: map[string]string{}}
+	var body []string
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		if a == "-" {
+			readStdin = true
+			continue
+		}
+		if a == "--" {
+			body = append(body, rest[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "--") || strings.ContainsAny(a, " \n\t") {
+			body = append(body, a)
+			continue
+		}
+		name, v, inline := strings.Cut(a, "=")
+		if !slices.Contains([]string{"--from", "--id", "--to", "--cc", "--kind", "--topic", "--sha", "--ref", "--body"}, name) {
+			return p, false, fmt.Errorf("swarm send: unknown flag %s (put -- before a body that starts with --)", name)
+		}
+		if !inline {
+			i++
+			if i == len(rest) {
+				return p, false, fmt.Errorf("swarm send: %s needs a value", name)
+			}
+			v = rest[i]
+		}
+		switch name {
+		case "--from", "--id":
+			p.From = v
+		case "--to":
+			p.To = append(p.To, splitCSV(v)...)
+		case "--cc":
+			p.CC = append(p.CC, splitCSV(v)...)
+		case "--kind":
+			p.Kind = v
+		case "--topic":
+			p.Topic = v
+		case "--sha":
+			p.Refs["sha"] = v
+		case "--ref":
+			k, val, ok := strings.Cut(v, "=")
+			if !ok || k == "" {
+				return p, false, fmt.Errorf("swarm send: --ref wants key=value, got %q", v)
+			}
+			p.Refs[k] = val
+		case "--body":
+			body = append(body, v)
+		}
+	}
+	p.Body = strings.Join(body, " ")
+	return p, readStdin, nil
+}
+
 func swarmHubSend(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGlobal, hub, room string, rest []string) (int, error) {
 	if room == "" {
 		return 2, errors.New("swarm send: hub room required, e.g. --room @team/repo:org/repo")
@@ -484,66 +680,16 @@ func swarmHubSend(ctx context.Context, env sys.Env, store *swarm.Store, g swarmG
 	if err != nil {
 		return 2, err
 	}
-	payload := swarm.HubSendPayload{Kind: "fyi", Refs: map[string]string{}}
-	var bodyParts []string
-	readStdin := false
-	for i := 0; i < len(rest); i++ {
-		switch rest[i] {
-		case "--from", "--id":
-			if i+1 < len(rest) {
-				i++
-				payload.From = rest[i]
-			}
-		case "--to":
-			if i+1 < len(rest) {
-				i++
-				payload.To = append(payload.To, splitCSV(rest[i])...)
-			}
-		case "--cc":
-			if i+1 < len(rest) {
-				i++
-				payload.CC = append(payload.CC, splitCSV(rest[i])...)
-			}
-		case "--kind":
-			if i+1 < len(rest) {
-				i++
-				payload.Kind = rest[i]
-			}
-		case "--topic":
-			if i+1 < len(rest) {
-				i++
-				payload.Topic = rest[i]
-			}
-		case "--sha":
-			if i+1 < len(rest) {
-				i++
-				payload.Refs["sha"] = rest[i]
-			}
-		case "--ref":
-			if i+1 < len(rest) {
-				i++
-				if k, v, ok := strings.Cut(rest[i], "="); ok && k != "" {
-					payload.Refs[k] = v
-				}
-			}
-		case "-":
-			readStdin = true
-		default:
-			bodyParts = append(bodyParts, rest[i])
-		}
+	payload, readStdin, err := parseHubSend(rest)
+	if err != nil {
+		return 2, err
+	}
+	uplinks, err := store.ActiveUplinks(ctx)
+	if err != nil {
+		return 1, err
 	}
 	if payload.From == "" {
-		if uplinks, err := store.ActiveUplinks(ctx); err == nil {
-			for _, u := range uplinks {
-				if u.Hub == hub {
-					payload.From = u.QueenID
-					break
-				}
-			}
-		}
-	}
-	if payload.From == "" {
-		payload.From = swarm.ExpandQueenID(hcfg.DefaultID, env.Get("SWARM_ROOM"))
+		payload.From = hubSender(uplinks, hub, env.Get("SWARM_ROOM"), hcfg.DefaultID)
 	}
 	if payload.From == "" {
 		return 2, errors.New("swarm send: --from <queen_id> required (or attach first)")
@@ -554,8 +700,6 @@ func swarmHubSend(ctx context.Context, env sys.Env, store *swarm.Store, g swarmG
 			return 1, err
 		}
 		payload.Body = strings.TrimRight(string(data), "\n")
-	} else {
-		payload.Body = strings.Join(bodyParts, " ")
 	}
 	if payload.Body == "" {
 		return 2, errors.New("swarm send: body is empty")
@@ -564,7 +708,15 @@ func swarmHubSend(ctx context.Context, env sys.Env, store *swarm.Store, g swarmG
 	if err != nil {
 		return 1, err
 	}
-	_, _ = store.InsertHubMessage(ctx, msg)
+	// A watched room gets the message back from its stream, in id order; storing it here would put it
+	// ahead of peer messages still in flight.
+	if !slices.ContainsFunc(uplinks, func(u swarm.Uplink) bool {
+		return u.Hub == hub && slices.Contains(u.WatchRooms, room)
+	}) {
+		if _, err := store.InsertHubMessage(ctx, msg); err != nil {
+			fmt.Fprintln(os.Stderr, "swarm send: posted, but not stored locally:", err)
+		}
+	}
 	if g.asJSON {
 		return 0, writeJSON(os.Stdout, msg)
 	}
