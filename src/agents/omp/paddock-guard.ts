@@ -188,8 +188,8 @@ function hidesExit(steps, depth = 0) {
       if (op === "&" || (op === "|" && !pipefail)) return true;
       if (op === "&&") exits = false;
       if (op === "||") {
-        if (next === "exit" || next === "return") return status === "0";
-        if (next !== "false") return true;
+        if (next === "exit" || (next === "return" && status === "0")) return status === "0";
+        if (next !== "false" && next !== "return") return true;
         exits = errexit;
       }
       if (op === ";" || op === "\n") return !exits;
