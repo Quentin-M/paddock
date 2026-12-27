@@ -452,14 +452,36 @@ describe("guardrails", () => {
       expect(await waited("## Completed (1)\n## Still Running (1)\n- `a`")).toBeUndefined();
     });
 
-    test("ending a turn beside a running job starts one more turn, and re-arming a watcher does not", async () => {
-      await says("CI is running, I'll report when it finishes.", [], running("ci-1"));
-      await says("Nothing else.", [], running("ci-1"));
-      await says("Re-armed.", [], running("ci-2"));
+    const use = (toolName: string, n = 1) =>
+      Promise.all(Array.from({ length: n }, (_, i) => handlers.tool_call({ toolName, toolCallId: `${toolName}${i}`, input: { command: "ls", path: "a" } }, main())));
+    const stop = (...ids: string[]) => says("CI is running.", [], running(...ids));
+
+    test("ending a turn beside a running job starts one more turn", async () => {
+      await stop("ci-1");
       expect(sent).toHaveLength(1);
       expect(sent[0].message.customType).toBe("paddock-keep-working");
       expect(sent[0].message.content).toContain("ci-1");
+      expect(sent[0].message.content).toContain("draft PR");
       expect(sent[0].options).toEqual({ deliverAs: "followUp", triggerTurn: true });
+    });
+
+    test("read-only work after the note earns another for the same job", async () => {
+      await stop("ci-1");
+      await use("read", 3);
+      await use("bash");
+      await stop("ci-1");
+      expect(sent).toHaveLength(2);
+    });
+
+    test("empty turns, polls, waits and a re-armed watcher never loop", async () => {
+      await stop("ci-1");
+      for (let i = 0; i < 5; i++) {
+        await use("bash", 3);
+        await use("wait", 5);
+        await use("todo", 5);
+        await stop(`ci-${i}`);
+      }
+      expect(sent).toHaveLength(1);
     });
 
     const work: [string, () => any][] = [
@@ -467,10 +489,10 @@ describe("guardrails", () => {
       ["Q writing", () => handlers.input({ text: "go" }, main())],
     ];
     for (const [name, act] of work) {
-      test(`${name} re-arms the turn-end note for the next job`, async () => {
-        await says("CI is running.", [], running("ci-1"));
+      test(`${name} re-arms the turn-end note for the same job`, async () => {
+        await stop("ci-1");
         await act();
-        await says("CI is running.", [], running("ci-2"));
+        await stop("ci-1");
         expect(sent).toHaveLength(2);
       });
     }
@@ -504,6 +526,21 @@ describe("guardrails", () => {
       expect(await push()).toEqual({ block: true, reason: expect.stringContaining("a.go changed after the last passing check") });
       expect(await push()).toBeUndefined();
       expect(decisions("guard.push")).toHaveLength(1);
+    });
+
+    for (const command of ["mise exec yq@4 -- python3 ci/guards.py --mode tree", "$Y python3 ci/guards.py --mode pr"]) {
+      test(`\`${command}\` is a check, and clears an older failure`, async () => {
+        await edit();
+        await ran("go test ./...", true, "FAIL");
+        await ran(`${command} 2>&1 | tail -1`, false, "guards: 9 passed, 0 failed");
+        expect(await push()).toBeUndefined();
+      });
+    }
+
+    test("a wrapped command that is no check proves nothing", async () => {
+      await edit();
+      await ran("mise exec yq@4 -- yq . a.yml");
+      expect((await push()).reason).toContain("a.go");
     });
 
     for (const command of [
@@ -688,6 +725,36 @@ describe("guardrails", () => {
         await shell(() => put("a.go", "package a // 3\n"));
         const code = 'print(sh("git push origin HEAD"))';
         expect((await handlers.tool_call({ toolName: "eval", toolCallId: "v", input: { code } }, at())).reason).toContain("a.go");
+      });
+
+      const evaluated = async (code: string, body: string, isError = false) => {
+        await handlers.tool_call({ toolName: "eval", toolCallId: "t", input: { code } }, at());
+        await handlers.tool_result({ ...resultOf("eval", "t", body, { code }), isError }, at());
+      };
+      const EVAL_TEST = 'print(sh(r"""cd src && go test ./...""", timeout=60))';
+
+      test("tests run through eval prove the code when their pass is visible", async () => {
+        await shell(() => put("a.go", "package a // 6\n"));
+        await evaluated(EVAL_TEST, "ok  \tx/y\t0.1s");
+        expect(await pushFrom()).toBeUndefined();
+      });
+
+      for (const [name, body, isError, why] of [
+        ["a failure", "--- FAIL: TestX", false, "the last check failed"],
+        ["an error", "ShellError", true, "the last check failed"],
+        ["silence", "", false, "could fail and still exit 0"],
+      ] as const) {
+        test(`${name} from tests run through eval holds the push`, async () => {
+          await shell(() => put("a.go", "package a // 7\n"));
+          await evaluated(EVAL_TEST, body, isError);
+          expect((await pushFrom()).reason).toContain(why);
+        });
+      }
+
+      test("a test command eval only mentions is not a check", async () => {
+        await shell(() => put("a.go", "package a // 8\n"));
+        await evaluated('await d.commit("x", ["- `go test ./...` runs"])\nprint(sh("git log"))', "ok  \tx/y\t0.1s");
+        expect((await pushFrom()).reason).toContain("a.go changed after the last passing check");
       });
 
       test("docs, pushed code and changes from before the session hold nothing", async () => {

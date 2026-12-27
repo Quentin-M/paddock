@@ -108,10 +108,12 @@ intervention, dollar spent, and latency sample.
   read tool so files stay structured and line-bounded.
 - **Narrow runner briefs:** test-runner subagents receive a tight brief instructing them to run the
   command and return counts and failures without burning turns reading source or diagnosing.
-- **Keep working while a job runs:** an agent that waits or stops beside a running job gets one note
-  per job sending it to the work that does not depend on the result.
+- **Keep working while a job runs:** an agent that stops beside a running job gets a note sending it
+  to the work that does not depend on the result, again after each stretch of real work. A wait gets
+  it once per job, and a turn that only polled gets none.
 - **Proof before push:** a `git push` or a "tests pass" claim is questioned once when code changed
-  after the last passing check, or when that check failed.
+  after the last passing check, or when that check failed. Checks run through `eval` count when their
+  output shows the pass.
 
 ## Offline model evals
 

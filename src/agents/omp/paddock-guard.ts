@@ -32,7 +32,9 @@ const strikeNote = (command, n) =>
   `[paddock: \`${command}\` timed out ${n} times in a row. Stop retrying it: it is likely waiting on a browser, a prompt or a login nobody is answering. Tell Q what it needs and move on to other work. Reruns stay blocked until Q writes again.]`;
 
 const pace = (ids) =>
-  `[paddock: ${ids.join(", ")} still running, and its result will wake you. Meanwhile, do the work that does not need it: follow-ups you named, review comments, tests, docs, the next task. Add each to \`todo\` and start the first one now, without asking Q, when it is in scope and reversible. If nothing is left, carry on waiting and do not explain.]`;
+  `[paddock: ${ids.join(", ")} still running, and its result will wake you. Meanwhile, do the work that does not need it: follow-ups you named, review comments, tests, docs, the next task. Add each to \`todo\` and start the first one now, without asking Q, when it is in scope and reversible. A finished change that waits on Q's answer goes out now as a draft PR, with your recommended choice built in and the question in its description. If nothing is left, carry on waiting and do not explain.]`;
+/** Tool calls in one turn that count as work: fewer is a status poll, which must not earn another note. */
+const WORK_CALLS = 4;
 const WAITING_JOB = /^- `([^`]+)`/gm;
 const FINISHED_JOB = /^### (\S+) \[\w+\] — (completed|failed)/gm;
 const EDITED_PATH = /^\[([^\]#\n]+)#[0-9A-Fa-f]{4}\]/gm;
@@ -43,10 +45,12 @@ const TASK_RUNNERS = new Set("npm pnpm yarn bun npx bunx pnpx make just tox nox 
 const CHECKERS = new Set("gotestsum pytest py.test jest vitest mocha tsc eslint golangci-lint staticcheck".split(" "));
 const CHECK_TASK = /^(\w*tests?|\w*check|vet|clippy|nextest|lint|build|verify|typecheck|compile\w*|pytest|vitest|jest|mocha|tsc|eslint)$/i;
 const CHECK_SCRIPT = /(^|[-_.])(tests?|checks?|verify|lint|guards|typecheck)([-_.]|$)/i;
-const FAILURE_OUTPUT = /^\s*(FAIL|--- FAIL:|FAILED|BUILD FAILED|ERROR)\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?fail(ed|ures?)?\b(?!\s*[=:])|\b[1-9]\d* failed\b(?!\s*[=:])|\bfailed\s*[=:]\s*[1-9]|\berror TS\d+/m;
+const FAILURE_OUTPUT = /^\s*(FAIL|--- FAIL|FAILED|BUILD FAILED|ERROR)\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?fail(ed|ures?)?\b(?!\s*[=:])|\b[1-9]\d* failed\b(?!\s*[=:])|\bfailed\s*[=:]\s*[1-9]|\berror TS\d+/m;
 const PASS_OUTPUT = /^ok\s+\S+|\bBUILD SUCCESSFUL\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?pass(ed|ing)?\b|\b[1-9]\d* passed\b|\btest result: ok\b|\bPASS\b/m;
 const FILTERED_OUTPUT = /\|\s*(head|grep|rg)\b/;
 const EVAL_PUSH = /(\bsh|\brun|Popen|check_call|check_output|\$)\s*[(`][^\n]*\bgit\b[^\n]*\bpush\b/;
+const EVAL_SHELL = /(?:\b(?:sh|run|Popen|check_call|check_output|system)|\$)\s*\(?\s*[rfbu]*("""|'''|["'`])((?:\\.|(?!\1)[\s\S])*)\1/g;
+const RUNS_AFTER_DASHES = new Set(["mise", "op"]);
 const GIT_TIMEOUT_MS = 3000;
 const MAX_SHELL_RUNS = 500;
 const execFileAsync = promisify(execFile);
@@ -66,8 +70,11 @@ const SHELL_KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "un
 
 /** Whether one shell segment runs tests, a build or a linter: directly, as a task, through a script, or inside `bash -c` or `ssh`. */
 function isCheck(words, depth = 0) {
-  const [first, ...args] = programOf(words);
+  const run = programOf(words);
+  const [first, ...args] = run;
   if (first === undefined) return false;
+  const wrapped = /^\$\{?\w+\}?$/.test(first) ? args : RUNS_AFTER_DASHES.has(first) && args.includes("--") ? args.slice(args.indexOf("--") + 1) : null;
+  if (wrapped) return depth < 3 && isCheck(wrapped, depth + 1);
   const program = first.split("/").pop();
   if (CHECKERS.has(program)) return true;
   if (TASK_RUNNERS.has(program)) return args.some((a) => a.split(":").some((task) => CHECK_TASK.test(task)));
@@ -130,6 +137,11 @@ function shellCode(command) {
     code += c;
   }
   return code;
+}
+
+/** The shell text an eval cell runs, one command per line; strings it only mentions are left out. */
+function evalShell(code) {
+  return [...code.matchAll(EVAL_SHELL)].map((m) => shellCode(m[2].replaceAll("\\n", "\n"))).join("\n");
 }
 
 /** The segments of a command, each with the operator that follows it; quotes stay inside their segment. */
@@ -492,6 +504,7 @@ function callSummary(event) {
 export function create(pi, config, state = createGuardState()) {
   state.pacedJobs ??= new Set();
   state.worked ??= true;
+  state.calls ??= 0;
   state.edits ??= new Map();
   state.editSeq ??= 0;
   state.failedCheck ??= null;
@@ -606,26 +619,24 @@ export function create(pi, config, state = createGuardState()) {
     return settleBlockers(ctx, "wait", { tool_call_id: event.toolCallId });
   }
 
-  /** The keep-working note for running jobs this session has not been told about yet; each job is noted once. */
-  function paceJobs(ctx, ids, at) {
-    if (config.keepWorking === false) return null;
-    const fresh = ids.filter((id) => !state.pacedJobs.has(id));
-    if (fresh.length === 0) return null;
-    for (const id of fresh) state.pacedJobs.add(id);
-    const note = pace(fresh);
-    decision(ctx, "guard.pace", { intervention: "guard.pace/1", version: config.block?.version }, "nudge", { at, jobs: fresh }, { note });
+  /** The keep-working note for these running jobs. */
+  function paceJobs(ctx, jobs, at) {
+    if (config.keepWorking === false || jobs.length === 0) return null;
+    for (const id of jobs) state.pacedJobs.add(id);
+    const note = pace(jobs);
+    decision(ctx, "guard.pace", { intervention: "guard.pace/2", version: config.block?.version }, "nudge", { at, jobs }, { note });
     return note;
   }
 
   /**
    * Records a check result; a pass proves only the changes made by the time that check started. Output
    * naming failures is a failure even at exit 0. A command that can hide its check's exit code needs a
-   * pass in its unfiltered output, else it proves nothing.
+   * pass in its unfiltered output, else it proves nothing; an eval cell always can.
    */
-  function settleCheck(command, exitedClean, text, startedAt = state.editSeq, startedMs = Date.now()) {
+  function settleCheck(command, exitedClean, text, startedAt = state.editSeq, startedMs = Date.now(), swallows = hidesExit(shellSteps(command))) {
     const failed = !exitedClean || FAILURE_OUTPUT.test(text ?? "");
     const filtered = FILTERED_OUTPUT.test(command) && !/fail/i.test(command);
-    const hidden = !failed && hidesExit(shellSteps(command)) && (filtered || !PASS_OUTPUT.test(text ?? ""));
+    const hidden = !failed && swallows && (filtered || !PASS_OUTPUT.test(text ?? ""));
     state.pushHeld = false;
     state.heldAt = 0;
     state.claimedAt = 0;
@@ -679,14 +690,15 @@ export function create(pi, config, state = createGuardState()) {
     } else if (event.toolName === "bash" || event.toolName === "eval") {
       const { ms: started, seq } = state.callStarts.get(event.toolCallId) ?? { ms: Date.now(), seq: state.editSeq };
       state.callStarts.delete(event.toolCallId);
-      const command = event.toolName === "bash" ? shellCode(commandKey(event)) : "";
+      const inEval = event.toolName === "eval";
+      const command = inEval ? evalShell(String(event.input?.code ?? "")) : shellCode(commandKey(event));
       const segments = shellSegments(command);
       if (segments ? segments.some((words) => isCheck(words)) : CHECK_SCRIPT.test(command)) {
         const job = text === null ? null : BACKGROUNDED.exec(text)?.[1];
         if (job) state.checkJobs.set(job, { command, startedAt: seq, startedMs: started });
         else {
           const first = segments?.find((words) => !["cd", "export", "set"].includes(programOf(words)[0]));
-          settleCheck(command, !event.isError, text, seq, first && isCheck(first) ? started : Date.now());
+          settleCheck(command, !event.isError, text, seq, first && isCheck(first) ? started : Date.now(), inEval || undefined);
         }
       } else {
         state.shellRuns.push({ from: started, to: Date.now() });
@@ -919,7 +931,8 @@ export function create(pi, config, state = createGuardState()) {
     }),
     tool_call: async (event, ctx) => {
       await failOpen("tool_call.outcomes")(() => trackNextCall(event))(event, ctx);
-      if (event.toolName === "edit" || event.toolName === "write" || event.toolName === "task") state.worked = true;
+      if (event.toolName !== "wait" && event.toolName !== "todo") state.calls++;
+      if (event.toolName === "edit" || event.toolName === "write" || event.toolName === "task" || state.calls >= WORK_CALLS) state.worked = true;
       if (event.toolName === "edit" || event.toolName === "write") state.callStarts.set(event.toolCallId, { ms: Date.now(), seq: ++state.editSeq });
       if (event.toolName === "bash" || event.toolName === "eval") state.callStarts.set(event.toolCallId, { ms: Date.now(), seq: state.editSeq });
       if (event.toolName === "eval") return failOpen("tool_call.push")(async (e, c) => (await holdPush(e, c)) ?? undefined)(event, ctx);
@@ -938,7 +951,8 @@ export function create(pi, config, state = createGuardState()) {
       const text = textOf(event.content);
       trackChecks(event, text, ctx);
       if (event.toolName === "wait" && !event.isError && text?.includes("## Still Running") && !text.includes("## Completed")) {
-        const note = paceJobs(ctx, [...text.matchAll(WAITING_JOB)].map((m) => m[1]), "wait");
+        const fresh = [...text.matchAll(WAITING_JOB)].map((m) => m[1]).filter((id) => !state.pacedJobs.has(id));
+        const note = paceJobs(ctx, fresh, "wait");
         if (note) return { content: [...event.content, { type: "text", text: note }] };
       }
       if (event.toolName === "bash" && String(event.input?.command ?? "").includes("gradle/fast-test.sh") && text?.includes("STALE_CLASSES")) {
@@ -968,6 +982,7 @@ export function create(pi, config, state = createGuardState()) {
       }
       const final = finalText(event.message);
       if (final === null) return;
+      state.calls = 0;
       const doubt = await doubtClaim(final, ctx);
       if (doubt) return followUp("paddock-unproven", doubt);
       if (!state.worked) return;

@@ -34,6 +34,7 @@ export function createGuardState() {
     bang: null,
     pacedJobs: new Set(),
     worked: true,
+    calls: 0,
     edits: new Map(),
     editSeq: 0,
     failedCheck: null,

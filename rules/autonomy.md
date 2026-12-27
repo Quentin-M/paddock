@@ -72,7 +72,8 @@ Turn the chosen design into minimal, production-ready code following `engineerin
   as `! bash /tmp/<name>.sh`, and say why in one line.
 - **Never idle on CI.** CI, deploys, reviews and long jobs run in the background while you do the
   work that does not need them. A follow-up goes into the todo list the moment you name it; small
-  in-scope ones get done without asking Q.
+  in-scope ones get done without asking Q. A finished change waiting on Q's answer goes out as a
+  draft PR with your recommended choice built in and the question in its description.
 
 ## 4. Verify & introspect proof
 
