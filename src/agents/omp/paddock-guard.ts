@@ -162,10 +162,6 @@ function shellSteps(command) {
   return steps;
 }
 
-/**
- * Whether a check in these steps can fail while the shell still reaches the last step or exits 0.
- * omp's own shell sets pipefail; a nested one does not. `set -e` ignores a failure that `&&` follows.
- */
 /** `errexit` and `pipefail` after these steps' `set` commands, applied in order. */
 function shellOptions(steps, options) {
   for (const { words } of steps) {
@@ -182,6 +178,10 @@ function shellOptions(steps, options) {
   return options;
 }
 
+/**
+ * Whether a check in these steps can fail while the shell still reaches the last step or exits 0.
+ * omp's own shell sets pipefail; a nested one does not. `set -e` ignores a failure that `&&` follows.
+ */
 function hidesExit(steps, depth = 0) {
   const hides = (step, i) => {
     if (!isCheck(step.words)) return false;
