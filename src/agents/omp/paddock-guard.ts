@@ -42,7 +42,6 @@ const FINISHED_JOB = /^### (\S+) \[\w+\] — (completed|failed)/gm;
 const EDITED_PATH = /^\[([^\]#\n]+)#[0-9A-Fa-f]{4}\]/gm;
 const WRITTEN_PATH = /^\[?([^\]#]+)(?:#[0-9A-Fa-f]{4}\])?$/;
 const CODE_FILE = /\.(java|kt|go|zig|rs|py|sh|sql|gradle|feature|[cm]?[jt]sx?|vue|svelte)$/;
-const CI_PASSED = /\bgh pr checks\b[^|;&\n]*$|\bgh run watch\b[^|;&\n]*--exit-status[^|;&\n]*$/;
 const SHELLS = new Set(["bash", "sh", "zsh", "ssh", "python", "python3"]);
 const TASK_RUNNERS = new Set("npm pnpm yarn bun npx bunx pnpx make just tox nox mvn mvnw gradle gradlew cargo go".split(" "));
 const CHECKERS = new Set("gotestsum pytest py.test jest vitest mocha tsc eslint golangci-lint staticcheck".split(" "));
@@ -679,8 +678,6 @@ export function create(pi, config, state = createGuardState()) {
         const job = text === null ? null : BACKGROUNDED.exec(text)?.[1];
         if (job) state.checkJobs.set(job, { command, startedAt: state.editSeq });
         else settleCheck(command, !event.isError);
-      } else if (!event.isError && CI_PASSED.test(command)) {
-        settleCheck(command, true);
       }
     }
   }

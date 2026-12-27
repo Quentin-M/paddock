@@ -844,7 +844,6 @@ describe("guardrails", () => {
       "tsc --noEmit",
       "make test",
       "python3 -m pytest -q",
-      "gh pr checks 12",
     ]) {
       test(`a passing \`${command}\` clears the edit`, async () => {
         await edit();
@@ -853,7 +852,7 @@ describe("guardrails", () => {
       });
     }
 
-    for (const command of ["git commit -m 'fix tests'", "ls test", "test -f src/a.go", "make clean", "./gradlew --version", "gh pr view 12", "gh pr checks 12 | head"]) {
+    for (const command of ["git commit -m 'fix tests'", "ls test", "test -f src/a.go", "make clean", "./gradlew --version", "gh pr view 12", "gh pr checks 12", "gh run watch 7 --exit-status"]) {
       test(`\`${command}\` proves nothing`, async () => {
         await edit();
         await ran(command);
