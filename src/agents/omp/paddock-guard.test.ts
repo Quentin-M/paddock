@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create as createGuard } from "./paddock-guard.ts";
@@ -885,6 +886,195 @@ describe("guardrails", () => {
       await edit();
       await ran("bun test 2>&1 | tail -4", false, " 230 pass\n 0 fail\nTests: 0 failed, 12 passed");
       expect(await push()).toBeUndefined();
+    });
+
+    for (const command of ["go test ./...; true", "go test ./... || true", "go test ./... &", "ssh box 'go test ./... | tail -1'", "bash -c 'go test ./...; date'", "go test ./... 2>&1 | grep ok; date"]) {
+      test(`\`${command}\` can hide a failure, so silence proves nothing`, async () => {
+        await edit();
+        await ran(command, false, command.includes("grep") ? "ok  \tx/y\t0.1s" : "");
+        expect((await push()).reason).toContain("could fail and still exit 0");
+      });
+    }
+
+    for (const command of ["go test ./... | tail -1", "set -e\ngo test ./...\ndate", "go vet ./... && go test ./...", "go test ./... || exit 1", "ssh box 'set -o pipefail; go test ./... | tail -1'"]) {
+      test(`\`${command.replace(/\n/g, "; ")}\` reports its failure, so exit 0 is a pass`, async () => {
+        await edit();
+        await ran(command, false, "");
+        expect(await push()).toBeUndefined();
+      });
+    }
+
+    test("a visible pass before a trailing command counts", async () => {
+      await edit();
+      await ran("go test ./...; date", false, "ok  \tx/y\t0.1s\nMon");
+      expect(await push()).toBeUndefined();
+    });
+
+    test("a key=value summary is read by its own count", async () => {
+      await edit();
+      await ran("./lab-test.sh :app:test", false, "LAB-TEST FAIL tests=57 failed=2 skipped=0");
+      expect((await push()).reason).toContain("the last check failed");
+      await ran("./lab-test.sh :app:test", false, "LAB-TEST PASS tests=57 failed=0 skipped=0");
+      expect(await push()).toBeUndefined();
+    });
+
+    test("comments and heredoc text are neither checks, pushes nor options", async () => {
+      await edit();
+      expect(await push("cat > notes.md <<'EOF'\ngit push\nEOF\nls")).toBeUndefined();
+      expect(await push("ls # git push")).toBeUndefined();
+      await ran("paddock swarm notes - <<'EOF'\ngo test ./...\nEOF");
+      await ran("go test ./... # set -e\ntrue", false, "");
+      expect((await push("cat <<-X\n\thi\n\tX\ngit push")).reason).toContain("could fail and still exit 0");
+    });
+
+    test("a foreground check does not prove an edit made while it ran", async () => {
+      await handlers.tool_call(bashCall("go test ./...", "b"), main());
+      await edit();
+      await ran("go test ./...");
+      expect((await push()).reason).toContain("a.go changed");
+    });
+
+    test("proven code whose next check fails is held, until it is pushed", async () => {
+      await edit();
+      await ran("go test ./...");
+      await ran("go test ./...", true);
+      expect((await push()).reason).toContain("the last check failed");
+      await ran("go test ./...");
+      expect(await push()).toBeUndefined();
+      await ran("go test ./...", true);
+      expect(await push()).toBeUndefined();
+    });
+
+    describe("changes no edit tool made, seen in git", () => {
+      let repo: string;
+      let clock: number;
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" });
+      const at = () => ctxOf(undefined, { cwd: repo });
+      const tick = () => setSystemTime(new Date((clock += 1000)));
+      const put = (name: string, body: string) => {
+        tick();
+        writeFileSync(join(repo, name), body);
+        utimesSync(join(repo, name), clock / 1000, clock / 1000);
+        tick();
+      };
+      const pushFrom = (command = "git push", ctx = at()) => handlers.tool_call(bashCall(command, "p"), ctx);
+      const shell = async (act: () => void) => {
+        await handlers.tool_call(bashCall("python3 gen.py", "s"), at());
+        act();
+        await handlers.tool_result(resultOf("bash", "s", "", { command: "python3 gen.py" }), at());
+        tick();
+      };
+
+      beforeEach(() => {
+        clock = 1_800_000_000_000;
+        tick();
+        repo = join(dir, "repo");
+        execFileSync("git", ["init", "-q", "--bare", join(dir, "remote")]);
+        execFileSync("git", ["init", "-q", "-b", "main", repo]);
+        put("a.go", "package a\n");
+        put("old.go", "package a\n");
+        git("add", ".");
+        git("commit", "-qm", "base", "--no-verify");
+        git("remote", "add", "origin", join(dir, "remote"));
+        git("push", "-qu", "origin", "main", "--no-verify");
+        mount();
+      });
+      afterEach(() => {
+        setSystemTime();
+      });
+
+      test("a script edit, committed or not, holds the push once until tests pass", async () => {
+        await shell(() => put("a.go", "package a // 1\n"));
+        expect((await pushFrom("git commit -am x && git push")).reason).toContain("a.go changed after the last passing check");
+        git("commit", "-qam", "x", "--no-verify");
+        expect(await pushFrom()).toBeUndefined();
+        await shell(() => put("new.go", "package a\n"));
+        expect((await pushFrom()).reason).toContain("new.go");
+        await handlers.tool_result(resultOf("bash", "t", "ok  \tx\t0.1s", { command: "go test ./..." }), at());
+        expect(await pushFrom()).toBeUndefined();
+      });
+
+      test("follows cd, variables and git -C to the pushed repo", async () => {
+        await shell(() => put("a.go", "package a // 2\n"));
+        const before = clock - 60_000;
+        for (const command of [`cd ${repo} && git push`, `X=y cd ${repo} && git push`, `WT=${repo}\ncd "$WT"\ngit push`, `git -C ${repo} push`, `git -C ${dir} -C repo push`]) {
+          setSystemTime(new Date(before));
+          mount();
+          tick();
+          expect((await pushFrom(command, main()))?.reason).toContain("a.go");
+        }
+        setSystemTime(new Date(before));
+        mount();
+        expect(await pushFrom('cd "$UNKNOWN" && git push', main())).toBeUndefined();
+      });
+
+      test("two pushes at once are held once", async () => {
+        await shell(() => put("a.go", "package a // 5\n"));
+        const held = (await Promise.all([pushFrom(), pushFrom()])).filter(Boolean);
+        expect(held).toHaveLength(1);
+      });
+
+      test("a push from eval is held too", async () => {
+        await shell(() => put("a.go", "package a // 3\n"));
+        const code = 'print(sh("git push origin HEAD"))';
+        expect((await handlers.tool_call({ toolName: "eval", toolCallId: "v", input: { code } }, at())).reason).toContain("a.go");
+      });
+
+      test("docs, pushed code and changes from before the session hold nothing", async () => {
+        await shell(() => put("README.md", "x\n"));
+        expect(await pushFrom()).toBeUndefined();
+        await shell(() => put("a.go", "package a // 4\n"));
+        git("commit", "-qam", "x", "--no-verify");
+        git("push", "-q", "--no-verify");
+        expect(await pushFrom()).toBeUndefined();
+        put("old.go", "package a // before\n");
+        mount();
+        expect(await pushFrom()).toBeUndefined();
+      });
+
+      test("a pass claim is questioned over this session's script edit, not another writer's", async () => {
+        put("a.go", "package a // other\n");
+        await shell(() => {});
+        await says("All 12 tests pass.", [], at());
+        expect(sent).toEqual([]);
+        await shell(() => put("a.go", "package a // mine\n"));
+        await says("All 12 tests pass.", [], at());
+        expect(sent.map((s) => s.message.customType)).toEqual(["paddock-unproven"]);
+      });
+
+      for (const [order, held] of [["edit, test", false], ["test, edit", true]] as const) {
+        test(`one batch of ${order} ${held ? "holds" : "allows"} the push`, async () => {
+          const change = { toolName: "edit", toolCallId: "e", input: { input: "[a.go#1A2B]\nPUT 1.=1:\n+x" } };
+          const check = bashCall("go test ./...", "t");
+          for (const call of held ? [check, change] : [change, check]) await handlers.tool_call(call, at());
+          put("a.go", "package a // batched\n");
+          await handlers.tool_result(resultOf("edit", "e", "ok", { input: change.input }), at());
+          tick();
+          await handlers.tool_result(resultOf("bash", "t", "ok  \tx\t0.1s", { command: "go test ./..." }), at());
+          tick();
+          expect((await pushFrom()) !== undefined).toBe(held);
+        });
+      }
+
+      test("a second script edit is questioned again, a repeated claim is not", async () => {
+        for (const body of ["package a // 6\n", "package a // 7\n"]) {
+          await shell(() => put("a.go", body));
+          await says("All 12 tests pass.", [], at());
+          tick();
+          await says("All 12 tests pass.", [], at());
+        }
+        expect(sent).toHaveLength(2);
+      });
+
+      test("a formatter in front of the tests does not leave its own writes unproven", async () => {
+        const command = "prettier --write . && go test ./...";
+        await handlers.tool_call(bashCall(command, "f"), at());
+        put("a.go", "package a // formatted\n");
+        await handlers.tool_result(resultOf("bash", "f", "ok  \tx\t0.1s", { command }), at());
+        tick();
+        expect(await pushFrom()).toBeUndefined();
+      });
     });
 
     test("a failed check without edits of its own holds nothing", async () => {

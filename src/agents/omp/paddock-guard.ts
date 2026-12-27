@@ -10,10 +10,12 @@
 // AGENTS.md is announced mid-session.
 // @ts-nocheck
 
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
 import { GUARD_HOOKS, bindHooks, commandRunner, createGuardState, programOf, shellSegments } from "./paddock-reload.ts";
 
 const REFETCH_WINDOW_TURNS = 10;
@@ -47,7 +49,13 @@ const TASK_RUNNERS = new Set("npm pnpm yarn bun npx bunx pnpx make just tox nox 
 const CHECKERS = new Set("gotestsum pytest py.test jest vitest mocha tsc eslint golangci-lint staticcheck".split(" "));
 const CHECK_TASK = /^(\w*tests?|\w*check|vet|clippy|nextest|lint|build|verify|typecheck|compile\w*|pytest|vitest|jest|mocha|tsc|eslint)$/i;
 const CHECK_SCRIPT = /(^|[-_.])(tests?|checks?|verify|lint|guards|typecheck)([-_.]|$)/i;
-const FAILURE_OUTPUT = /^\s*(FAIL|--- FAIL:|FAILED|BUILD FAILED|ERROR)\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?fail(ed|ures?)?\b|\b[1-9]\d* failed\b|\berror TS\d+/m;
+const FAILURE_OUTPUT = /^\s*(FAIL|--- FAIL:|FAILED|BUILD FAILED|ERROR)\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?fail(ed|ures?)?\b(?!\s*[=:])|\b[1-9]\d* failed\b(?!\s*[=:])|\bfailed\s*[=:]\s*[1-9]|\berror TS\d+/m;
+const PASS_OUTPUT = /^ok\s+\S+|\bBUILD SUCCESSFUL\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?pass(ed|ing)?\b|\b[1-9]\d* passed\b|\btest result: ok\b|\bPASS\b/m;
+const FILTERED_OUTPUT = /\|\s*(head|grep|rg)\b/;
+const EVAL_PUSH = /(\bsh|\brun|Popen|check_call|check_output|\$)\s*[(`][^\n]*\bgit\b[^\n]*\bpush\b/;
+const GIT_TIMEOUT_MS = 3000;
+const MAX_SHELL_RUNS = 500;
+const execFileAsync = promisify(execFile);
 const PASS_CLAIM =
   /\b(tests?|suite|build|CI|checks?|lint|typecheck)\b[^.\n|]{0,40}\b(pass(es|ed|ing)?|green|succeed(s|ed)?)\b|\b(all|everything)\b[^.\n|]{0,20}\bgreen\b|\b\d+\/\d+ (tests? )?(pass|green)/i;
 const HEDGED = /\b(once|when|until|after|if|not|isn't|still|waiting|pending|running|will|should|before|needs?)\b/i;
@@ -82,6 +90,142 @@ function isPush(words) {
   let i = 1;
   while (run[i]?.startsWith("-")) i += run[i] === "-C" || run[i] === "-c" ? 2 : 1;
   return run[i] === "push" && !run.includes("--dry-run") && !run.includes("--delete");
+}
+
+/** A command without comments and heredoc bodies: the text in them is data, never a command or an option. */
+function shellCode(command) {
+  let code = "";
+  let quote = "";
+  const heredocs = [];
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "\\" && quote !== "'") {
+      code += c + (command[++i] ?? "");
+      continue;
+    }
+    if (quote) {
+      if (c === quote) quote = "";
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    } else if (c === "#" && (i === 0 || /[\s;|&(]/.test(command[i - 1]))) {
+      while (i + 1 < command.length && command[i + 1] !== "\n") i++;
+      continue;
+    } else if (c === "<" && command.startsWith("<<<", i)) {
+      code += "<<<";
+      i += 2;
+      continue;
+    } else if (c === "<" && command[i + 1] === "<") {
+      const opener = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(command.slice(i, i + 200));
+      if (opener) {
+        heredocs.push({ end: opener[3], indented: opener[1] === "-" });
+        i += opener[0].length - 1;
+        continue;
+      }
+    } else if (c === "\n" && heredocs.length > 0) {
+      let at = i + 1;
+      for (const { end, indented } of heredocs.splice(0)) {
+        while (at < command.length) {
+          const eol = command.indexOf("\n", at);
+          const line = command.slice(at, eol < 0 ? command.length : eol);
+          at = eol < 0 ? command.length : eol + 1;
+          if ((indented ? line.replace(/^\t+/, "") : line) === end) break;
+        }
+      }
+      i = at - 1;
+    }
+    code += c;
+  }
+  return code;
+}
+
+/** The segments of a command, each with the operator that follows it; quotes stay inside their segment. */
+function shellSteps(command) {
+  const steps = [];
+  let from = 0;
+  let quote = "";
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "\\" && quote !== "'") i++;
+    else if (quote) quote = c === quote ? "" : quote;
+    else if (c === "'" || c === '"') quote = c;
+    else if (";\n|&".includes(c)) {
+      if (c === "&" && (command[i - 1] === ">" || command[i - 1] === "<" || command[i + 1] === ">")) continue;
+      const op = command[i + 1] === c && (c === "|" || c === "&") ? c + c : c;
+      const words = shellSegments(command.slice(from, i))?.[0];
+      if (words) steps.push({ words, op });
+      i += op.length - 1;
+      from = i + 1;
+    }
+  }
+  const words = shellSegments(command.slice(from))?.[0];
+  if (words) steps.push({ words, op: "" });
+  return steps;
+}
+
+/** Whether a check in the command can fail while the command exits 0. omp's own shell sets pipefail; a nested one does not. */
+function hidesExit(command, depth = 0) {
+  const steps = shellSteps(command);
+  const options = steps.filter(({ words }) => words[0] === "set").flatMap(({ words }) => words.slice(1));
+  const errexit = options.some((option) => /^-\w*e/.test(option));
+  const pipefail = depth === 0 || options.includes("pipefail");
+  return steps.some((step, i) => {
+    if (!isCheck(step.words)) return false;
+    if (depth < 3 && step.words.some((word) => /\s/.test(word) && hidesExit(word, depth + 1))) return true;
+    for (let j = i; j < steps.length - 1; j++) {
+      const { op } = steps[j];
+      if (op === "&" || (op === "|" && !pipefail)) return true;
+      if (op === "||" && !["exit", "return", "false"].includes(steps[j + 1].words[0])) return true;
+      if ((op === ";" || op === "\n") && !errexit) return true;
+    }
+    return steps[steps.length - 1].op === "&";
+  });
+}
+
+/** The directory the push at `segments[at]` runs in, following `cd`, `git -C` and plain assignments; null when it cannot be read off the command. */
+function pushDir(segments, at, cwd) {
+  const vars = new Map([["HOME", homedir()]]);
+  let dir = cwd;
+  const go = (path) => {
+    const expanded = path.replace(/^~(?=\/|$)/, homedir()).replace(/\$\{?(\w+)\}?/g, (all, name) => vars.get(name) ?? all);
+    dir = dir === null || expanded.includes("$") ? null : resolve(dir, expanded);
+  };
+  for (const words of segments.slice(0, at)) {
+    for (const word of words) {
+      const assigned = /^([A-Za-z_]\w*)=(.*)$/.exec(word);
+      if (assigned) vars.set(assigned[1], assigned[2]);
+    }
+    const move = programOf(words);
+    if (move[0] === "cd" && move[1]) go(move[1]);
+  }
+  const push = programOf(segments[at]);
+  for (let i = 1; i < push.length && push[i] !== "push"; i++) if (push[i] === "-C") go(push[++i]);
+  return dir;
+}
+
+/** Code files the branch or worktree at `dir` changes against its upstream, with their mtimes; none outside a repo with a remote. */
+async function branchFiles(dir) {
+  const git = async (...args) => (await execFileAsync("git", ["-C", dir, ...args], { timeout: GIT_TIMEOUT_MS, maxBuffer: 1 << 24 })).stdout;
+  let top;
+  try {
+    top = (await git("rev-parse", "--show-toplevel")).trim();
+  } catch {
+    return [];
+  }
+  for (const ref of ["@{upstream}", "origin/HEAD", "origin/main", "origin/master"]) {
+    let base;
+    try {
+      base = (await git("merge-base", ref, "HEAD")).trim();
+    } catch {
+      continue;
+    }
+    const changed = await git("diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", base);
+    const untracked = await git("ls-files", "--others", "--exclude-standard", "--full-name", "-z", ":/");
+    return `${changed}${untracked}`.split("\0").filter((path) => CODE_FILE.test(path)).flatMap((path) => {
+      const st = statSync(join(top, path), { throwIfNoEntry: false });
+      return st ? [{ path: join(top, path), mtime: st.mtimeMs }] : [];
+    });
+  }
+  return [];
 }
 
 function finalText(message) {
@@ -422,7 +566,13 @@ export function create(pi, config, state = createGuardState()) {
   state.failedCheck ??= null;
   state.checkJobs ??= new Map();
   state.pushHeld ??= false;
-  state.claimNudged ??= false;
+  state.hiddenCheck ??= null;
+  state.provenAt ??= Date.now();
+  state.heldAt ??= 0;
+  state.callStarts ??= new Map();
+  state.shellRuns ??= [];
+  state.claimedAt ??= 0;
+  state.proven ??= new Set();
   state.blockers ??= [];
   state.blockerSeq ??= 0;
   const { watches, pendingBlocks, warned, timeouts, handoffs } = state;
@@ -640,81 +790,133 @@ export function create(pi, config, state = createGuardState()) {
   }
 
   /**
-   * Records a check result; a pass proves only the edits made by the time that check started. Output
-   * naming failures is a failure even at exit 0, which `| tail` or a trailing command can hide.
+   * Records a check result; a pass proves only the changes made by the time that check started. Output
+   * naming failures is a failure even at exit 0. A command that can hide its check's exit code needs a
+   * pass in its unfiltered output, else it proves nothing.
    */
-  function settleCheck(command, exitedClean, text, startedAt = state.editSeq) {
-    const passed = exitedClean && !FAILURE_OUTPUT.test(text ?? "");
+  function settleCheck(command, exitedClean, text, startedAt = state.editSeq, startedMs = Date.now()) {
+    const failed = !exitedClean || FAILURE_OUTPUT.test(text ?? "");
+    const filtered = FILTERED_OUTPUT.test(command) && !/fail/i.test(command);
+    const hidden = !failed && hidesExit(command) && (filtered || !PASS_OUTPUT.test(text ?? ""));
     state.pushHeld = false;
-    state.claimNudged = false;
-    state.failedCheck = passed ? null : command;
-    if (!passed) return;
-    for (const [path, seq] of state.edits) if (seq <= startedAt) state.edits.delete(path);
+    state.heldAt = 0;
+    state.claimedAt = 0;
+    state.failedCheck = failed ? command : null;
+    state.hiddenCheck = hidden ? command : null;
+    if (failed) {
+      for (const path of state.proven) if (!state.edits.has(path)) state.edits.set(path, startedAt);
+      state.proven.clear();
+    }
+    if (failed || hidden) return;
+    state.provenAt = startedMs;
+    state.shellRuns = state.shellRuns.filter((r) => r.to > startedMs);
+    for (const [path, seq] of state.edits) {
+      if (seq > startedAt) continue;
+      state.edits.delete(path);
+      state.proven.add(path);
+    }
   }
 
   function settleJob(id, status, text) {
     const check = state.checkJobs.get(id);
     if (check === undefined || (status !== "completed" && status !== "failed")) return;
     state.checkJobs.delete(id);
-    settleCheck(check.command, status === "completed", text, check.startedAt);
+    settleCheck(check.command, status === "completed", text, check.startedAt, check.startedMs);
   }
 
+  /** Records an edit in call order: omp announces a whole batch before running it, so a check queued behind an edit starts when the edit is done. */
   function trackEdits(event, ctx) {
+    const seq = state.callStarts.get(event.toolCallId)?.seq ?? ++state.editSeq;
+    state.callStarts.delete(event.toolCallId);
+    if (event.isError) return;
+    for (const start of state.callStarts.values()) if (start.seq >= seq) start.ms = Date.now();
     const paths = event.toolName === "write" ? [WRITTEN_PATH.exec(event.input?.path ?? "")?.[1]] : [...String(event.input?.input ?? "").matchAll(EDITED_PATH)].map((m) => m[1]);
     for (const path of paths) {
       if (typeof path !== "string" || !CODE_FILE.test(path) || /^\w+:\/\//.test(path)) continue;
       const abs = resolve(ctx.cwd, path);
       if (/^(\/private)?\/tmp\//.test(abs)) continue;
-      state.edits.set(abs, ++state.editSeq);
+      state.edits.set(abs, seq);
       state.pushHeld = false;
-      state.claimNudged = false;
+      state.claimedAt = 0;
     }
   }
 
   function trackChecks(event, text, ctx) {
     if (event.toolName === "edit" || event.toolName === "write") {
-      if (!event.isError) trackEdits(event, ctx);
+      trackEdits(event, ctx);
     } else if (event.toolName === "wait") {
-      for (const [, id, status] of (text ?? "").matchAll(FINISHED_JOB)) settleJob(id, status, text);
-    } else if (event.toolName === "bash") {
-      const command = commandKey(event);
+      for (const block of (text ?? "").split(/^(?=### )/m)) {
+        for (const [, id, status] of block.matchAll(FINISHED_JOB)) settleJob(id, status, block);
+      }
+    } else if (event.toolName === "bash" || event.toolName === "eval") {
+      const { ms: started, seq } = state.callStarts.get(event.toolCallId) ?? { ms: Date.now(), seq: state.editSeq };
+      state.callStarts.delete(event.toolCallId);
+      const command = event.toolName === "bash" ? shellCode(commandKey(event)) : "";
       const segments = shellSegments(command);
       if (segments ? segments.some((words) => isCheck(words)) : CHECK_SCRIPT.test(command)) {
         const job = text === null ? null : BACKGROUNDED.exec(text)?.[1];
-        if (job) state.checkJobs.set(job, { command, startedAt: state.editSeq });
-        else settleCheck(command, !event.isError, text);
+        if (job) state.checkJobs.set(job, { command, startedAt: seq, startedMs: started });
+        else {
+          const first = segments?.find((words) => !["cd", "export", "set"].includes(programOf(words)[0]));
+          settleCheck(command, !event.isError, text, seq, first && isCheck(first) ? started : Date.now());
+        }
+      } else {
+        state.shellRuns.push({ from: started, to: Date.now() });
+        if (state.shellRuns.length > MAX_SHELL_RUNS) state.shellRuns.shift();
       }
     }
   }
 
-  /** What stands between this session's code and a pass, or null when the last check passed after the last edit. */
-  function unproven() {
-    if (config.proofGate === false || state.edits.size === 0) return null;
+  /** What stands between the code and a pass, given the files changed since the last one; null when nothing does. */
+  function unproven(paths) {
+    if (paths.length === 0) return null;
     if (state.failedCheck !== null) return `the last check failed: \`${state.failedCheck.slice(0, 200)}\``;
-    const names = [...state.edits.keys()].slice(0, 3).map((p) => p.split("/").pop());
-    const more = state.edits.size - names.length;
+    if (state.hiddenCheck !== null) {
+      return `the last check could fail and still exit 0, and its output shows no pass: \`${state.hiddenCheck.slice(0, 200)}\`, so run it on its own`;
+    }
+    const names = paths.slice(0, 3).map((p) => p.split("/").pop());
+    const more = paths.length - names.length;
     return `${names.join(", ")}${more > 0 ? ` and ${more} more` : ""} changed after the last passing check`;
   }
 
-  function holdPush(event, ctx) {
-    const command = event.input?.command;
-    if (typeof command !== "string" || state.pushHeld) return null;
-    const segments = shellSegments(command) ?? [];
-    const at = segments.findIndex(isPush);
-    if (at < 0 || segments.slice(0, at).some((words) => isCheck(words))) return null;
-    const why = unproven();
-    if (!why) return null;
+  async function holdPush(event, ctx) {
+    if (config.proofGate === false) return null;
+    const source = event.toolName === "eval" ? event.input?.code : event.input?.command;
+    if (typeof source !== "string") return null;
+    let dir = ctx.cwd;
+    if (event.toolName === "eval") {
+      if (!EVAL_PUSH.test(source)) return null;
+    } else {
+      const segments = shellSegments(shellCode(source)) ?? [];
+      const at = segments.findIndex(isPush);
+      if (at < 0 || segments.slice(0, at).some((words) => isCheck(words))) return null;
+      dir = pushDir(segments, at, ctx.cwd);
+    }
+    const files = dir === null ? [] : await branchFiles(dir);
+    const since = Math.max(state.provenAt, state.heldAt);
+    const onDisk = files.filter((file) => file.mtime > since).map((file) => file.path);
+    const why = unproven([...new Set([...(state.pushHeld ? [] : state.edits.keys()), ...onDisk])]);
+    if (!why) {
+      state.proven.clear();
+      return null;
+    }
     state.pushHeld = true;
+    state.heldAt = Date.now();
     const reason = `Push held once: ${why}. Run the tests that cover it, then push. If it was verified another way (a subagent, a lab box), push again and say how.`;
-    return refuse(ctx, "guard.push", { tool: "bash", command }, reason, { tool_call_id: event.toolCallId });
+    return refuse(ctx, "guard.push", { tool: event.toolName, command: source }, reason, { tool_call_id: event.toolCallId });
   }
 
-  function doubtClaim(text, ctx) {
-    if (state.claimNudged) return null;
+  async function doubtClaim(text, ctx) {
+    if (config.proofGate === false) return null;
     const claim = text.split("\n").find((line) => PASS_CLAIM.test(line) && !HEDGED.test(line))?.trim().slice(0, 200);
-    const why = claim && unproven();
+    if (!claim) return null;
+    const files = state.shellRuns.length === 0 ? [] : await branchFiles(ctx.cwd);
+    const since = Math.max(state.provenAt, state.claimedAt);
+    const byShell = (file) => file.mtime > since && state.shellRuns.some((r) => file.mtime >= r.from && file.mtime <= r.to);
+    const onDisk = files.filter(byShell).map((file) => file.path);
+    const why = unproven([...new Set([...(state.claimedAt > 0 ? [] : state.edits.keys()), ...onDisk])]);
     if (!why) return null;
-    state.claimNudged = true;
+    state.claimedAt = Date.now();
     const note = `[paddock: you wrote "${claim}", but ${why}. Run the check now, or correct the claim. If another run proves it, name that run in one line.]`;
     decision(ctx, "guard.claim", { intervention: "guard.claim/1", version: config.block?.version }, "nudge", { claim }, { note });
     return note;
@@ -922,13 +1124,16 @@ export function create(pi, config, state = createGuardState()) {
         trackRefetch(event);
       })(event, ctx);
       if (event.toolName === "edit" || event.toolName === "write" || event.toolName === "task") state.worked = true;
+      if (event.toolName === "edit" || event.toolName === "write") state.callStarts.set(event.toolCallId, { ms: Date.now(), seq: ++state.editSeq });
+      if (event.toolName === "bash" || event.toolName === "eval") state.callStarts.set(event.toolCallId, { ms: Date.now(), seq: state.editSeq });
+      if (event.toolName === "eval") return failOpen("tool_call.push")(async (e, c) => (await holdPush(e, c)) ?? undefined)(event, ctx);
       if (event.toolName === "wait") return failOpen("tool_call.wait")((e, c) => guardWait(e, c) ?? undefined)(event, ctx);
       if (event.toolName === "bash") {
         return (
           (await failOpen("tool_call.kubectl_readonly")((e, c) => guardReadOnlyKubectl(e, c) ?? undefined)(event, ctx)) ??
           (await failOpen("tool_call.gradle")((e, c) => blockRetry(e) ?? redirectGradle(e, c) ?? undefined)(event, ctx)) ??
           (await failOpen("tool_call.block")((e, c) => blockRead(e, c) ?? undefined)(event, ctx)) ??
-          failOpen("tool_call.push")((e, c) => holdPush(e, c) ?? undefined)(event, ctx)
+          failOpen("tool_call.push")(async (e, c) => (await holdPush(e, c)) ?? undefined)(event, ctx)
         );
       }
       if (event.toolName === "task") return failOpen("tool_call.brief")((e, c) => briefTask(e, c) ?? undefined)(event, ctx);
@@ -950,11 +1155,12 @@ export function create(pi, config, state = createGuardState()) {
       }
       if (reduced) return { content: reduced };
     }),
-    message_end: failOpen("message_end")((event, ctx) => {
+    message_end: failOpen("message_end")(async (event, ctx) => {
       jobStrikes(event.message);
       if (event.message?.role === "custom" && event.message.customType === "async-result") {
+        const jobs = event.message.details?.jobs ?? [];
         const report = typeof event.message.content === "string" ? event.message.content : textOf(event.message.content);
-        for (const job of event.message.details?.jobs ?? []) settleJob(job.jobId, job.status, report);
+        for (const job of jobs) settleJob(job.jobId, job.status, jobs.length === 1 ? report : null);
         const content = event.message.content;
         if (typeof content === "string" && content.includes("STALE_CLASSES")) state.gradleStale = true;
       }
@@ -968,7 +1174,7 @@ export function create(pi, config, state = createGuardState()) {
       }
       const final = finalText(event.message);
       if (final === null) return;
-      const doubt = doubtClaim(final, ctx);
+      const doubt = await doubtClaim(final, ctx);
       if (doubt) return followUp("paddock-unproven", doubt);
       if (!state.worked) return;
       const note = paceJobs(ctx, (ctx.getAsyncJobSnapshot?.()?.running ?? []).map((job) => job.id), "turn_end");
@@ -980,7 +1186,7 @@ export function create(pi, config, state = createGuardState()) {
       timeouts.clear();
       state.nudged = false;
       state.worked = true;
-      state.claimNudged = false;
+      state.claimedAt = 0;
       state.blockers = [];
     }),
     user_bash: failOpen("user_bash")((event, ctx) => {
