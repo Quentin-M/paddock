@@ -162,23 +162,41 @@ function shellSteps(command) {
   return steps;
 }
 
-/** Whether a check in the command can fail while the command exits 0. omp's own shell sets pipefail; a nested one does not. */
-function hidesExit(command, depth = 0) {
-  const steps = shellSteps(command);
-  const options = steps.filter(({ words }) => words[0] === "set").flatMap(({ words }) => words.slice(1));
-  const errexit = options.some((option) => /^-\w*e/.test(option));
-  const pipefail = depth === 0 || options.includes("pipefail");
-  return steps.some((step, i) => {
+/**
+ * Whether a check in these steps can fail while the shell still reaches the last step or exits 0.
+ * omp's own shell sets pipefail; a nested one does not. `set -e` ignores a failure that `&&` follows.
+ */
+function hidesExit(steps, depth = 0) {
+  const hides = (step, i) => {
     if (!isCheck(step.words)) return false;
-    if (depth < 3 && step.words.some((word) => /\s/.test(word) && hidesExit(word, depth + 1))) return true;
+    if (depth < 3 && step.words.some((word) => /\s/.test(word) && hidesExit(shellSteps(word), depth + 1))) return true;
+    const options = steps.slice(0, i).filter(({ words }) => words[0] === "set").flatMap(({ words }) => words.slice(1));
+    let exits = options.some((option) => /^-\w*e/.test(option));
+    const errexit = exits;
+    const pipefail = depth === 0 || options.includes("pipefail");
     for (let j = i; j < steps.length - 1; j++) {
       const { op } = steps[j];
+      const [next, status] = steps[j + 1].words;
       if (op === "&" || (op === "|" && !pipefail)) return true;
-      if (op === "||" && !["exit", "return", "false"].includes(steps[j + 1].words[0])) return true;
-      if ((op === ";" || op === "\n") && !errexit) return true;
+      if (op === "&&") exits = false;
+      if (op === "||") {
+        if (next === "exit" || next === "return") return status === "0";
+        if (next !== "false") return true;
+        exits = errexit;
+      }
+      if (op === ";" || op === "\n") return !exits;
     }
     return steps[steps.length - 1].op === "&";
-  });
+  };
+  return steps.some(hides);
+}
+
+/** Whether the command runs checks before its push, and a failure of any of them stops the push. */
+function checksBeforePush(command) {
+  const steps = shellSteps(command);
+  const before = steps.slice(0, steps.findIndex(({ words }) => isPush(words)) + 1);
+  if (!before.some(({ words }) => isCheck(words))) return false;
+  return !hidesExit([...before.slice(0, -1), { ...before[before.length - 1], op: "" }]);
 }
 
 /** The directory the push at `segments[at]` runs in, following `cd`, `git -C` and plain assignments; null when it cannot be read off the command. */
@@ -797,7 +815,7 @@ export function create(pi, config, state = createGuardState()) {
   function settleCheck(command, exitedClean, text, startedAt = state.editSeq, startedMs = Date.now()) {
     const failed = !exitedClean || FAILURE_OUTPUT.test(text ?? "");
     const filtered = FILTERED_OUTPUT.test(command) && !/fail/i.test(command);
-    const hidden = !failed && hidesExit(command) && (filtered || !PASS_OUTPUT.test(text ?? ""));
+    const hidden = !failed && hidesExit(shellSteps(command)) && (filtered || !PASS_OUTPUT.test(text ?? ""));
     state.pushHeld = false;
     state.heldAt = 0;
     state.claimedAt = 0;
@@ -887,9 +905,10 @@ export function create(pi, config, state = createGuardState()) {
     if (event.toolName === "eval") {
       if (!EVAL_PUSH.test(source)) return null;
     } else {
-      const segments = shellSegments(shellCode(source)) ?? [];
+      const command = shellCode(source);
+      const segments = shellSegments(command) ?? [];
       const at = segments.findIndex(isPush);
-      if (at < 0 || segments.slice(0, at).some((words) => isCheck(words))) return null;
+      if (at < 0 || checksBeforePush(command)) return null;
       dir = pushDir(segments, at, ctx.cwd);
     }
     const files = dir === null ? [] : await branchFiles(dir);
@@ -902,7 +921,7 @@ export function create(pi, config, state = createGuardState()) {
     }
     state.pushHeld = true;
     state.heldAt = Date.now();
-    const reason = `Push held once: ${why}. Run the tests that cover it, then push. If it was verified another way (a subagent, a lab box), push again and say how.`;
+    const reason = `Push held once: ${why}. Run the tests that cover it, then push; in one command, join them with \`&&\` so a failure stops the push. If it was verified another way (a subagent, a lab box), push again and say how.`;
     return refuse(ctx, "guard.push", { tool: event.toolName, command: source }, reason, { tool_call_id: event.toolCallId });
   }
 

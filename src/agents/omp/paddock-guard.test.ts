@@ -1125,9 +1125,29 @@ describe("guardrails", () => {
       expect(await push()).toBeUndefined();
       await edit();
       expect(await push("git push --dry-run")).toBeUndefined();
-      expect(await push("go test ./... && git push")).toBeUndefined();
       expect((await push("git push && go test ./...")).block).toBe(true);
     });
+
+    for (const [command, held] of [
+      ["go test ./... && git push", false],
+      ["go test ./... | tail -3 && git push", false],
+      ["go test ./... || exit 1\ngit push", false],
+      ["set -e\ngo test ./...\ngit push", false],
+      ["set -e\ngo test ./... || false\ngit push", false],
+      ["go test ./...; git push", true],
+      ["go test ./...\ngit push", true],
+      ["go test ./... || git push", true],
+      ["go test ./... || true && git push", true],
+      ["go test ./... & git push", true],
+      ["go test ./...; go vet ./... && git push", true],
+      ["set -e\ngo test ./... && echo ok\ngit push", true],
+      ["bash -c 'go test ./... | tail -3' && git push", true],
+    ] as const) {
+      test(`\`${command.replace(/\n/g, "⏎")}\` ${held ? "is held" : "goes through"}`, async () => {
+        await edit();
+        expect((await push(command)) !== undefined).toBe(held);
+      });
+    }
 
     test("a write to a tagged path counts as an edit", async () => {
       await handlers.tool_result(resultOf("write", "w", "ok", { path: "[src/a.go#1A2B]", content: "x" }), main());
