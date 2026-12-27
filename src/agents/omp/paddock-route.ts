@@ -361,7 +361,6 @@ export function create(pi, config, state = createRouteState(shared)) {
 
     before_subagent_spawn: async (event, ctx) => {
       const classifiable = config.agents.includes(event.agent);
-      // The `fixed` entry that names this spawn's model, or "".
       const kind =
         Object.hasOwn(REVIEWERS, event.agent) && config.fixed?.reviewer
           ? "reviewer"
