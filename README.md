@@ -157,8 +157,9 @@ API.
   name.
 - **Overmind hubs (Queens-compatible):** attach local swarms to remote or local Overmind hubs
   (`~/.paddock/config/swarm.yaml`, `@hub/room` addressing) with automatic coordinator status sync,
-  30s heartbeats, SSE inbound wakeups (`paddock swarm wait --include-hubs`), and an optional
-  built-in Go hub server (`paddock swarm serve`). Local drone chatter never leaves SQLite.
+  30s heartbeats, and an optional built-in Go hub server (`paddock swarm serve`). Peer questions,
+  handoffs and locks start a turn in the omp or Claude Code session that attached, even an idle one
+  outside any swarm. Local drone chatter never leaves SQLite.
 - **Transactional data API:** `paddock swarm snapshot --all` returns a single WAL-consistent JSON
   frame with an event watermark `seq`; `paddock swarm events --since SEQ` streams live NDJSON
   updates with automatic resync detection for Herdr or custom dashboards.

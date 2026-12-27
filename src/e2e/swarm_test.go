@@ -1,11 +1,13 @@
 package e2e
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,8 @@ type swarmHost struct {
 	t   *testing.T
 	env []string
 	bob *swarm.OvermindClient
+	// onRegister runs each time a queen registers or heartbeats, before the hub answers it.
+	onRegister atomic.Pointer[func(queenID string)]
 }
 
 func newSwarmHost(t *testing.T) *swarmHost {
@@ -27,17 +31,25 @@ func newSwarmHost(t *testing.T) *swarmHost {
 	})
 	must(t, err)
 	t.Cleanup(func() { srv.Close() })
-	ts := httptest.NewServer(srv.Handler())
+	h := &swarmHost{t: t}
+	hub := srv.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, isQueen := strings.CutPrefix(r.URL.Path, "/v1/queens/")
+		if fn := h.onRegister.Load(); isQueen && r.Method == http.MethodPut && fn != nil {
+			(*fn)(id)
+		}
+		hub.ServeHTTP(w, r)
+	}))
 	t.Cleanup(func() { ts.CloseClientConnections(); ts.Close() })
-	bob, err := swarm.NewOvermindClient("team", swarm.HubConfig{URL: ts.URL, Token: "tok-bob"})
+	h.bob, err = swarm.NewOvermindClient("team", swarm.HubConfig{URL: ts.URL, Token: "tok-bob"})
 	must(t, err)
 
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "swarm.yaml")
 	write(t, cfg, dumpYAML(t, kv{"hubs": kv{"team": kv{"url": ts.URL, "token": "tok-alice", "default_id": "alice:{{room}}"}}}))
-	h := &swarmHost{t: t, bob: bob, env: []string{
+	h.env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "HARNESS_STATE=" + filepath.Join(dir, "state"), "PADDOCK_SWARM_CONFIG=" + cfg,
-	}}
+	}
 	t.Cleanup(func() { _ = exec.Command("pkill", "-9", "-f", uplinkProc()).Run() })
 	for _, room := range []string{"a", "b"} {
 		h.run(room, "join", "--as", "coordinator", "--role", "coordinator")

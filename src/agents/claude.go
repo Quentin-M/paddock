@@ -104,9 +104,9 @@ func (c claude) Sync(ctx *Ctx) error {
 				{Matcher: "compact", Hooks: []Hook{{Type: "command", Command: self + " handoff restore", Timeout: 10}}}}},
 			{"UserPromptSubmit", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " memory recall", Timeout: 10},
 				{Type: "command", Command: self + " warm prompt", Timeout: 10}}}}},
-			{"PostToolUse", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " handoff tool", Timeout: 10}}}}},
+			{"PostToolUse", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " handoff tool", Timeout: 10}, queensPush(self)}}}},
 			// warm keeps an idle session's prompt cache warm, then compacts it; omp does both itself.
-			{"Stop", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " warm stop", Timeout: 10}}}}},
+			{"Stop", []HookGroup{{Hooks: []Hook{{Type: "command", Command: self + " warm stop", Timeout: 10}, queensPush(self)}}}},
 			{"SessionEnd", []HookGroup{{Hooks: []Hook{{Type: "command", Command: herdr + "end", Timeout: 10},
 				{Type: "command", Command: self + " warm end", Timeout: 10}}}}},
 		},
@@ -321,6 +321,14 @@ type Hook struct {
 	Command string `json:"command"`
 	Timeout int    `json:"timeout"`
 	Async   bool   `json:"async,omitempty"`
+	// AsyncRewake runs the hook in the background; exit 2 shows its stderr to the model, waking an idle session.
+	AsyncRewake bool `json:"asyncRewake,omitempty"`
+}
+
+// queensPush waits for the peer messages of a session attached to a hub, and exits at once in any
+// other. It runs after each tool and turn because one wake ends it.
+func queensPush(self string) Hook {
+	return Hook{Type: "command", Command: self + " swarm push --hook", Timeout: 86400, AsyncRewake: true}
 }
 
 // HookGroup is a matcher plus its hooks.

@@ -45,8 +45,10 @@ Room & messaging:
   stats [--hours N]         message/byte/wake stats
   snapshot [--all] [-n N]   consistent JSON snapshot (broods + hubs + seq watermark)
   events [--all] [--since SEQ] [--source SRC] [--once]   NDJSON event stream
-  attach <hub> [--id ID] [--repo R] [--env E] [--branch B] [--watch ROOM]
+  attach <hub> [--id ID] [--repo R] [--env E] [--branch B] [--watch ROOM] [--wake-kinds K,K]
+                            outside a swarm, attaches this omp or Claude Code session alone
   detach [hub]              deregister from hub and stop uplink
+  push --session ID|--hook  deliver peer messages into an attached session (omp and Claude Code run it)
   hubs                      list configured Overmind hubs and live health
   uplink run                run the uplink bridge in the foreground (swarm commands start it on demand)
   serve [--listen ADDR] [--db PATH] [--dev-owner EMAIL]  run local Overmind server
@@ -121,6 +123,26 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 
 	ctx := context.Background()
 
+	// A session attached outside any swarm is its own room, which its commands default to.
+	localRoom := env.Get("SWARM_ROOM")
+	defaultAgent := env.Get("SWARM_AGENT")
+	if session, _ := agentSession(env); localRoom == "" && session != "" {
+		uplinks, err := store.SessionUplinks(ctx, session)
+		if err != nil {
+			return 1, err
+		}
+		solo := swarm.SoloRoom(session)
+		if sub == "attach" || slices.ContainsFunc(uplinks, func(u swarm.Uplink) bool { return u.LocalRoom == solo }) {
+			localRoom = solo
+			if !g.roomSet {
+				g.room = solo
+				if defaultAgent == "" {
+					defaultAgent = "coordinator"
+				}
+			}
+		}
+	}
+
 	hub, hubRoom := swarm.ParseRoomAddr(g.room)
 	if hub == "" && !slices.Contains([]string{"room", "rooms", "clear", "archive", "unarchive", "doctor", "hubs", "serve", "uplink", "snapshot", "events"}, sub) {
 		resolved, moved, err := store.ResolveRoom(ctx, g.room)
@@ -133,8 +155,7 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 		}
 	}
 
-	defaultAgent := env.Get("SWARM_AGENT")
-	if !slices.Contains([]string{"uplink", "serve", "_worker"}, sub) {
+	if !slices.Contains([]string{"uplink", "serve", "_worker", "push"}, sub) {
 		defer keepUplink(ctx, env, store)()
 	}
 
@@ -250,7 +271,7 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 		return 0, nil
 	case "send":
 		if hub != "" {
-			return swarmHubSend(ctx, env, store, g, hub, hubRoom, rest)
+			return swarmHubSend(ctx, env, store, g, hub, hubRoom, localRoom, rest)
 		}
 		return swarmSend(ctx, store, g, rest, defaultAgent)
 	case "poll":
@@ -362,6 +383,8 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 		return swarmSnapshot(ctx, store, g, rest)
 	case "events":
 		return swarmEvents(ctx, store, g, rest)
+	case "push":
+		return swarmPush(ctx, env, store, rest)
 	case "attach":
 		return swarmAttach(ctx, env, store, g, rest, defaultAgent)
 	case "detach":

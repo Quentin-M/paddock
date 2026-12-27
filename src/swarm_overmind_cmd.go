@@ -86,16 +86,15 @@ func autoAttachCoordinator(ctx context.Context, env sys.Env, store *swarm.Store,
 	if len(matches) == 0 {
 		return
 	}
+	session, _ := agentSession(env)
 	existing, _ := store.GetUplinks(ctx, localRoom)
 	for _, m := range matches {
-		already := false
-		for _, u := range existing {
-			if u.Hub == m.Hub && u.Active {
-				already = true
-				break
+		if i := slices.IndexFunc(existing, func(u swarm.Uplink) bool { return u.Hub == m.Hub && u.Active }); i >= 0 {
+			if session != "" && existing[i].SessionID != session {
+				if err := store.BindUplink(ctx, localRoom, m.Hub, session); err != nil {
+					fmt.Fprintf(os.Stderr, "swarm auto-attach @%s: %v\n", m.Hub, err)
+				}
 			}
-		}
-		if already {
 			continue
 		}
 		qid := swarm.ExpandQueenID(m.Cfg.DefaultID, localRoom)
@@ -107,6 +106,7 @@ func autoAttachCoordinator(ctx context.Context, env sys.Env, store *swarm.Store,
 			Hub:        m.Hub,
 			QueenID:    qid,
 			Agent:      agent,
+			SessionID:  session,
 			Repos:      []string{repo},
 			Env:        m.Rule.Env,
 			Branch:     branch,
@@ -114,12 +114,18 @@ func autoAttachCoordinator(ctx context.Context, env sys.Env, store *swarm.Store,
 			WakeKinds:  m.Rule.WakeKinds,
 			Status:     "working",
 		}
-		if client, err := swarm.NewOvermindClient(m.Hub, m.Cfg); err == nil {
-			if _, err := client.PutQueen(ctx, qid, swarm.QueenPayload{
+		// History is skipped before peers can see the queen: what they send it then stays unread.
+		client, err := swarm.NewOvermindClient(m.Hub, m.Cfg)
+		if err == nil {
+			err = store.SkipHubHistory(ctx, client, u)
+		}
+		if err == nil {
+			_, err = client.PutQueen(ctx, qid, swarm.QueenPayload{
 				Repos: u.Repos, Branch: u.Branch, Env: u.Env, Status: u.Status,
-			}); err != nil {
-				fmt.Fprintf(os.Stderr, "swarm auto-attach @%s: %v\n", m.Hub, err)
-			}
+			})
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "swarm auto-attach @%s: %v\n", m.Hub, err)
 		}
 		_, _ = store.UpsertUplink(ctx, u)
 	}
@@ -198,10 +204,12 @@ func swarmAttach(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGl
 	if err != nil {
 		return 2, err
 	}
+	session, harness := agentSession(env)
 	u := swarm.Uplink{
 		LocalRoom: g.room,
 		Hub:       hub,
 		Agent:     defaultAgent,
+		SessionID: session,
 		Status:    "working",
 	}
 	if u.Agent == "" {
@@ -276,9 +284,25 @@ func swarmAttach(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGl
 			u.WatchRooms = append(u.WatchRooms, "repo:"+r)
 		}
 	}
+	solo := g.room == swarm.SoloRoom(session)
+	if solo {
+		if _, err := store.Join(ctx, swarm.JoinOpts{Room: g.room, Agent: u.Agent, Role: "coordinator", Harness: harness, SessionID: session}); err != nil {
+			return 1, err
+		}
+	}
 	if u.Summary == "" {
 		if m, err := store.GetMember(ctx, g.room, u.Agent); err == nil && m.Doing != "" {
 			u.Summary = m.Doing
+		}
+	}
+	attached, err := store.GetUplinks(ctx, g.room)
+	if err != nil {
+		return 1, err
+	}
+	// History is skipped before peers can see the queen: what they send it then stays unread.
+	if !slices.ContainsFunc(attached, func(a swarm.Uplink) bool { return a.Hub == hub && a.Active }) {
+		if err := store.SkipHubHistory(ctx, client, u); err != nil {
+			return 1, err
 		}
 	}
 	peer, err := client.PutQueen(ctx, u.QueenID, swarm.QueenPayload{
@@ -287,6 +311,11 @@ func swarmAttach(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGl
 	})
 	if err != nil {
 		return 1, err
+	}
+	if solo {
+		if err := store.SetState(ctx, g.room, u.Agent, u.Status, u.Summary); err != nil {
+			return 1, err
+		}
 	}
 	saved, err := store.UpsertUplink(ctx, u)
 	if err != nil {
@@ -316,6 +345,13 @@ func swarmDetach(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGl
 	}
 	if err := store.DetachUplink(ctx, g.room, hub); err != nil {
 		return 1, err
+	}
+	if session, _ := agentSession(env); g.room == swarm.SoloRoom(session) {
+		for _, u := range uplinks {
+			if err := store.SetState(ctx, g.room, u.Agent, "retired", ""); err != nil {
+				return 1, err
+			}
+		}
 	}
 	if g.asJSON {
 		return 0, writeJSON(os.Stdout, map[string]any{"room": g.room, "hub": hub, "detached": true})
@@ -671,7 +707,7 @@ func parseHubSend(rest []string) (p swarm.HubSendPayload, readStdin bool, err er
 	return p, readStdin, nil
 }
 
-func swarmHubSend(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGlobal, hub, room string, rest []string) (int, error) {
+func swarmHubSend(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGlobal, hub, room, localRoom string, rest []string) (int, error) {
 	if room == "" {
 		return 2, errors.New("swarm send: hub room required, e.g. --room @team/repo:org/repo")
 	}
@@ -689,7 +725,7 @@ func swarmHubSend(ctx context.Context, env sys.Env, store *swarm.Store, g swarmG
 		return 1, err
 	}
 	if payload.From == "" {
-		payload.From = hubSender(uplinks, hub, env.Get("SWARM_ROOM"), hcfg.DefaultID)
+		payload.From = hubSender(uplinks, hub, localRoom, hcfg.DefaultID)
 	}
 	if payload.From == "" {
 		return 2, errors.New("swarm send: --from <queen_id> required (or attach first)")

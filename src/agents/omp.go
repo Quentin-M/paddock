@@ -197,7 +197,10 @@ func (o omp) Sync(ctx *Ctx) error {
 	}{ompHandoffExt, ompHandoffExtension(ctx)}, struct {
 		name string
 		data []byte
-	}{ompWorktreeExt, []byte(ompWorktreeTS)})
+	}{ompWorktreeExt, []byte(ompWorktreeTS)}, struct {
+		name string
+		data []byte
+	}{ompQueensExt, ompQueensExtension(ctx)})
 	for _, f := range files {
 		if err := fsx.Write(filepath.Join(d, f.name), f.data); err != nil {
 			return err
@@ -432,6 +435,17 @@ func ompHandoffExtension(ctx *Ctx) []byte {
 var ompWorktreeTS string
 
 const ompWorktreeExt = "extensions/paddock-worktree.ts"
+
+//go:embed omp/paddock-queens.ts
+var ompQueensTS string
+
+const ompQueensExt = "extensions/paddock-queens.ts"
+
+// ompQueensExtension runs `paddock swarm push` for sessions attached to a hub.
+func ompQueensExtension(ctx *Ctx) []byte {
+	self, _ := json.Marshal(ctx.Self())
+	return []byte(strings.Replace(ompQueensTS, "__PADDOCK__", string(self), 1))
+}
 
 // ompMCP is agent/mcp.json with the memory server set: servers added through omp's /mcp stay.
 func ompMCP(ctx *Ctx, path string) ([]byte, error) {

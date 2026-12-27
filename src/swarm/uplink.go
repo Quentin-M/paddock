@@ -29,8 +29,16 @@ func mapLocalStateToHub(state string) string {
 }
 
 // LockUplinks takes the host's single uplink slot. It returns nil when another process holds it.
-func LockUplinks(stateDir string) (*os.File, error) {
-	f, err := os.OpenFile(filepath.Join(Dir(stateDir), "uplink.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+func LockUplinks(stateDir string) (*os.File, error) { return tryLock(stateDir, "uplink.lock") }
+
+// LockPush takes a session's single push slot, so each peer message reaches it once. It returns nil
+// when another process holds it.
+func LockPush(stateDir, session string) (*os.File, error) {
+	return tryLock(stateDir, "push-"+session+".lock")
+}
+
+func tryLock(stateDir, name string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(Dir(stateDir), name), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +132,7 @@ func runOneUplink(ctx context.Context, store *Store, client *OvermindClient, u U
 	lastStatus := ""
 	lastSummary := ""
 	lastHB := time.Time{}
+	away := false
 
 	syncOnce := func(force bool) bool {
 		room, err := store.GetRoom(ctx, u.LocalRoom)
@@ -136,7 +145,25 @@ func runOneUplink(ctx context.Context, store *Store, client *OvermindClient, u U
 		summary := u.Summary
 		harness := ""
 		model := ""
-		if m, err := store.GetMember(ctx, u.LocalRoom, u.Agent); err == nil {
+		m, err := store.GetMember(ctx, u.LocalRoom, u.Agent)
+		if err == nil && u.LocalRoom == SoloRoom(u.SessionID) {
+			// Nobody detaches a session that was closed: its push stops touching its presence.
+			idle := store.now().Sub(time.UnixMilli(m.LastSeen))
+			if idle > soloDetachAfter {
+				_ = store.DetachUplink(ctx, u.LocalRoom, u.Hub)
+				return false
+			}
+			if idle > PresenceTTL {
+				if !away {
+					away = client.DeleteQueen(ctx, u.QueenID) == nil
+				}
+				return true
+			}
+			if away {
+				away, lastHB = false, time.Time{}
+			}
+		}
+		if err == nil {
 			status = mapLocalStateToHub(m.State)
 			if m.Doing != "" {
 				summary = m.Doing

@@ -15,6 +15,7 @@ type Uplink struct {
 	Hub        string   `json:"hub"`
 	QueenID    string   `json:"queen_id"`
 	Agent      string   `json:"agent"`
+	SessionID  string   `json:"session_id,omitempty"` // the agent session its peer messages are pushed to
 	Repos      []string `json:"repos,omitempty"`
 	Env        string   `json:"env,omitempty"`
 	Branch     string   `json:"branch,omitempty"`
@@ -131,7 +132,7 @@ func queryUplinksTx(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, where string, args ...any) ([]Uplink, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT local_room, hub, queen_id, agent, repos_json, env, branch, touching_json, watch_rooms_json, wake_kinds_json, status, summary, active, last_hb_at, last_error, updated_at
+		SELECT local_room, hub, queen_id, agent, repos_json, env, branch, touching_json, watch_rooms_json, wake_kinds_json, status, summary, active, last_hb_at, last_error, updated_at, session_id
 		FROM uplinks `+where, args...)
 	if err != nil {
 		return nil, err
@@ -143,7 +144,7 @@ func queryUplinksTx(ctx context.Context, q interface {
 		var reposJ, touchJ, watchJ, wakeJ string
 		var active int
 		if err := rows.Scan(&u.LocalRoom, &u.Hub, &u.QueenID, &u.Agent, &reposJ, &u.Env, &u.Branch,
-			&touchJ, &watchJ, &wakeJ, &u.Status, &u.Summary, &active, &u.LastHBAt, &u.LastError, &u.UpdatedAt); err != nil {
+			&touchJ, &watchJ, &wakeJ, &u.Status, &u.Summary, &active, &u.LastHBAt, &u.LastError, &u.UpdatedAt, &u.SessionID); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(reposJ), &u.Repos)
@@ -176,8 +177,8 @@ func (s *Store) UpsertUplink(ctx context.Context, u Uplink) (Uplink, error) {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO uplinks(local_room, hub, queen_id, agent, repos_json, env, branch, touching_json, watch_rooms_json, wake_kinds_json, status, summary, active, last_hb_at, last_error, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+			INSERT INTO uplinks(local_room, hub, queen_id, agent, repos_json, env, branch, touching_json, watch_rooms_json, wake_kinds_json, status, summary, active, last_hb_at, last_error, updated_at, session_id)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
 			ON CONFLICT(local_room, hub) DO UPDATE SET
 				queen_id = excluded.queen_id,
 				agent = excluded.agent,
@@ -191,11 +192,12 @@ func (s *Store) UpsertUplink(ctx context.Context, u Uplink) (Uplink, error) {
 				summary = excluded.summary,
 				active = 1,
 				last_error = '',
-				updated_at = excluded.updated_at`,
+				updated_at = excluded.updated_at,
+				session_id = excluded.session_id`,
 			u.LocalRoom, u.Hub, u.QueenID, u.Agent,
 			marshalStringSlice(u.Repos), u.Env, u.Branch,
 			marshalStringSlice(u.Touching), marshalStringSlice(u.WatchRooms), marshalStringSlice(u.WakeKinds),
-			u.Status, u.Summary, u.LastHBAt, u.LastError, u.UpdatedAt)
+			u.Status, u.Summary, u.LastHBAt, u.LastError, u.UpdatedAt, u.SessionID)
 		if err != nil {
 			return err
 		}

@@ -387,32 +387,14 @@ func (s *Store) WaitWithHubs(ctx context.Context, opts ReadOpts, includeHubs boo
 			return WaitResult{Code: 1}, err
 		}
 		var hubMsgs []HubMessage
-		hubWake := false
 		if uplinks, uerr := s.GetUplinks(ctx, opts.Room); uerr == nil {
-			for _, u := range uplinks {
-				if !u.Active || (u.Agent != "" && u.Agent != opts.Agent) {
-					continue
-				}
-				wk := u.WakeKinds
-				if len(wk) == 0 {
-					wk = opts.WakeKinds
-				}
-				consumer := u.LocalRoom + ":" + opts.Agent
-				for _, rm := range u.WatchRooms {
-					hms, hw, hmax, herr := s.fetchUnreadHub(ctx, u.Hub, rm, consumer, u.QueenID, wk)
-					if herr != nil {
-						continue
-					}
-					if hw {
-						hubWake = true
-						hubMsgs = append(hubMsgs, hms...)
-						if hmax > 0 {
-							_ = s.SetHubCursor(ctx, u.Hub, rm, consumer, hmax)
-						}
-					}
-				}
+			uplinks = slices.DeleteFunc(uplinks, func(u Uplink) bool { return !u.Active || u.Agent != opts.Agent })
+			var reads []hubRead
+			if hubMsgs, reads, uerr = s.unreadUplinks(ctx, uplinks, opts.WakeKinds); uerr == nil {
+				_ = s.markHubRead(ctx, reads)
 			}
 		}
+		hubWake := len(hubMsgs) > 0
 		if wake || hubWake {
 			if wake {
 				now := s.nowMs()

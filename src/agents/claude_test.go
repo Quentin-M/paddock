@@ -61,14 +61,19 @@ func TestClaudeSyncGateway(t *testing.T) {
 	for e, want := range map[string][]string{"SessionStart": {self + " herdr start", self + " memory context --no-index"},
 		"UserPromptSubmit": {self + " memory recall", self + " warm prompt"},
 		"SessionEnd":       {self + " herdr end", self + " warm end"},
-		"Stop":             {self + " warm stop"}, "PostToolUse": {self + " handoff tool"}} {
+		"Stop":             {self + " warm stop", self + " swarm push --hook"},
+		"PostToolUse":      {self + " handoff tool", self + " swarm push --hook"}} {
 		groups := hooks[e].([]any)
 		g := groups[0].(map[string]any)
 		var got []string
 		for _, h := range g["hooks"].([]any) {
 			h := h.(map[string]any)
-			if h["timeout"] != 10.0 {
-				t.Errorf("%s hook %v timeout", e, h)
+			wait, rewake := 10.0, any(nil)
+			if strings.HasSuffix(h["command"].(string), " swarm push --hook") {
+				wait, rewake = 86400.0, true
+			}
+			if h["timeout"] != wait || h["asyncRewake"] != rewake {
+				t.Errorf("%s hook %v, want timeout %v and asyncRewake %v", e, h, wait, rewake)
 			}
 			got = append(got, h["command"].(string))
 		}

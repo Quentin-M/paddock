@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS uplinks (
 	last_hb_at       INTEGER NOT NULL DEFAULT 0,
 	last_error       TEXT NOT NULL DEFAULT '',
 	updated_at       INTEGER NOT NULL,
+	session_id       TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (local_room, hub)
 ) WITHOUT ROWID;
 
@@ -219,6 +220,7 @@ func migrateSchema(db *sql.DB) error {
 		{"members", "state_since", "INTEGER NOT NULL DEFAULT 0"},
 		{"members", "urgent_cursor", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "urgent", "INTEGER NOT NULL DEFAULT 0"},
+		{"uplinks", "session_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, m.table, m.col, m.ddl); err != nil {
 			return err
