@@ -739,6 +739,20 @@ func waitFor(cond func() bool) bool {
 	return cond()
 }
 
+// awaitSync waits for the detached sync a real launch spawned and returns its log. The cost line is
+// the last thing it writes: ending a test sooner races it for the temp dir.
+func (f *fixture) awaitSync() string {
+	f.t.Helper()
+	var log string
+	if !waitFor(func() bool {
+		log = read(f.t, f.p("memory/index/sync.log"))
+		return strings.Contains(log, " cost: ") || strings.Contains(log, "cost ingest: ")
+	}) {
+		f.t.Fatalf("sync never finished: %s", log)
+	}
+	return log
+}
+
 func TestLaunchesSpawnOneMemorySyncAndDoNotWait(t *testing.T) {
 	f, _, _ := memoryFixture(t)
 	real := map[string]string{"HARNESS_DRY_RUN": "0"}
@@ -749,10 +763,7 @@ func TestLaunchesSpawnOneMemorySyncAndDoNotWait(t *testing.T) {
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("two launches took %s", d)
 	}
-	if !waitFor(func() bool { return strings.Contains(read(t, f.p("memory/index/sync.log")), "index: ") }) {
-		t.Fatalf("sync never indexed: %s", read(t, f.p("memory/index/sync.log")))
-	}
-	log := read(t, f.p("memory/index/sync.log"))
+	log := f.awaitSync()
 	if n := strings.Count(log, "archive: "); n != 1 {
 		t.Errorf("%d syncs across two launches, want one:\n%s", n, log)
 	}
@@ -855,6 +866,7 @@ func TestIdleSessionIsPrunedAndResumeBringsItBack(t *testing.T) {
 	contains(t, out, "#1", "search after prune")
 
 	got := f.runEnv(map[string]string{"HARNESS_DRY_RUN": "0"}, "--claude", "--resume", "0b1c2d3e-0000-4000-8000-00000000000a")
+	f.awaitSync()
 	eq(t, strings.TrimSpace(got), "real", "claude resumes")
 	if !exists(rel) {
 		t.Fatal("resume did not restore the transcript")
