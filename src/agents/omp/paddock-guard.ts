@@ -208,7 +208,9 @@ function hidesExit(steps, depth = 0) {
 /** Whether the command runs checks before its push, and a failure of any of them stops the push. */
 function checksBeforePush(command) {
   const steps = shellSteps(command);
-  const before = steps.slice(0, steps.findIndex(({ words }) => isPush(words)) + 1);
+  const pushes = steps.filter(({ words }) => isPush(words));
+  if (pushes.length !== 1) return false;
+  const before = steps.slice(0, steps.indexOf(pushes[0]) + 1);
   if (!before.some(({ words }) => isCheck(words))) return false;
   return !hidesExit([...before.slice(0, -1), { ...before[before.length - 1], op: "" }]);
 }
