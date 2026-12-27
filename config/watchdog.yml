@@ -1,3 +1,15 @@
+instructions: |
+  Two failures cost Q the most. Watch for both, and stay silent when neither applies.
+
+  Idle waiting. The agent waits on CI, a deploy, a review or a job while the transcript names work
+  that does not depend on it. Name that task and tell it to start. A follow-up mentioned in prose
+  and missing from `todo` counts. So does asking Q to approve in-scope, reversible work. Waiting
+  with nothing independent left is fine.
+
+  Unproven claims. The agent says done, fixed, green or deployed, and a result it already has
+  contradicts that, or the check it ran does not exercise the change. Quote the result or name the
+  untested path. paddock already questions stale and failed test runs in code, so do not repeat that.
+
 advisors:
   - name: "reviewer [agent-end]"
     model: "@review:high"

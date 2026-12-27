@@ -114,6 +114,10 @@ intervention, dollar spent, and latency sample.
   Cargo, Maven, and Gradle collapses down to pass counts, failing test names, and assertion lines.
 - **Narrow runner briefs:** test-runner subagents receive a tight brief instructing them to run the
   command and return counts and failures without burning turns reading source or diagnosing.
+- **Keep working while a job runs:** an agent that waits or stops beside a running job gets one note
+  per job sending it to the work that does not depend on the result.
+- **Proof before push:** a `git push` or a "tests pass" claim is questioned once when code changed
+  after the last passing check, or when that check failed.
 
 ## Offline model evals
 

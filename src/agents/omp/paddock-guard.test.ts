@@ -762,51 +762,198 @@ describe("guardrails", () => {
     process.env.HOME = home;
   });
 
-  describe("wait strikes", () => {
-    const strikeOut = async () => {
-      await waited();
-      await waited();
-    };
+  describe("keep working while a job runs", () => {
+    const jobs = (...ids: string[]) => ({ getAsyncJobSnapshot: () => ({ running: ids.map((id) => ({ id })) }) });
+    const running = (...ids: string[]) => ctxOf(undefined, jobs(...ids));
 
-    test("blocks the wait after two still-running results and logs it", async () => {
-      await waited();
-      expect(await wait()).toBeUndefined();
-      await waited();
-      expect(await wait()).toEqual({ block: true, reason: expect.stringContaining("End your turn now") });
-      expect(decisions("guard.wait")).toHaveLength(1);
-    });
-
-    const resets: [string, () => any][] = [
-      ["another tool call", () => handlers.tool_call(bashCall("ls"), main())],
-      ["a completed job", () => waited("## Completed (1)\n## Still Running (1)")],
-      ["user input", () => handlers.input({ text: "hi" }, main())],
-      ["a delivered job result", () => handlers.message_end({ message: { role: "custom", customType: "async-result", content: "" } }, main())],
-    ];
-    for (const [name, reset] of resets) {
-      test(`${name} resets the streak`, async () => {
-        await strikeOut();
-        await reset();
-        expect(await wait()).toBeUndefined();
+    for (const [who, ctx] of [["main", main], ["subagent", sub], ["headless", () => ctxOf(undefined, { hasUI: false })]] as const) {
+      test(`a still-running wait carries the note once per job for a ${who} agent`, async () => {
+        const first = await waited(undefined, ctx());
+        expect(first.content[0]).toEqual({ type: "text", text: "## Still Running (1)\n- `a`" });
+        expect(first.content[1].text).toContain("[paddock: a still running");
+        expect(await waited(undefined, ctx())).toBeUndefined();
+        expect((await waited("## Still Running (2)\n- `a`\n- `b`", ctx())).content[1].text).toContain("[paddock: b still running");
+        expect(await wait(ctx())).toBeUndefined();
+        expect(decisions("guard.pace").map((d) => d.input)).toEqual([{ at: "wait", jobs: ["a"] }, { at: "wait", jobs: ["b"] }]);
       });
     }
 
-    test("subagents, headless runs and a disabled guard are exempt", async () => {
-      await strikeOut();
-      expect(await wait(sub())).toBeUndefined();
-      expect(await wait(ctxOf(undefined, { hasUI: false }))).toBeUndefined();
-      mount({ ...BASE, waitGuard: false });
-      await strikeOut();
-      expect(await wait()).toBeUndefined();
+    test("a wait that delivered a result carries no note", async () => {
+      expect(await waited("## Completed (1)\n## Still Running (1)\n- `a`")).toBeUndefined();
+    });
+
+    test("ending a turn beside a running job starts one more turn, and re-arming a watcher does not", async () => {
+      await says("CI is running, I'll report when it finishes.", [], running("ci-1"));
+      await says("Nothing else.", [], running("ci-1"));
+      await says("Re-armed.", [], running("ci-2"));
+      expect(sent).toHaveLength(1);
+      expect(sent[0].message.customType).toBe("paddock-keep-working");
+      expect(sent[0].message.content).toContain("ci-1");
+      expect(sent[0].options).toEqual({ deliverAs: "followUp", triggerTurn: true });
+    });
+
+    const work: [string, () => any][] = [
+      ["an edit", () => handlers.tool_call({ toolName: "edit", toolCallId: "e", input: { input: "" } }, main())],
+      ["Q writing", () => handlers.input({ text: "go" }, main())],
+    ];
+    for (const [name, act] of work) {
+      test(`${name} re-arms the turn-end note for the next job`, async () => {
+        await says("CI is running.", [], running("ci-1"));
+        await act();
+        await says("CI is running.", [], running("ci-2"));
+        expect(sent).toHaveLength(2);
+      });
+    }
+
+    test("no job, a mid-turn message, an aborted turn, a subagent and a disabled guard get nothing", async () => {
+      await says("Done.", [], running());
+      await says("Working.", [call], running("j"));
+      await handlers.message_end({ message: { role: "assistant", stopReason: "aborted", content: text("x") } }, running("j"));
+      await says("Done.", [], ctxOf({ kind: "sub", id: "S", name: "task", depth: 1 }, jobs("j")));
+      expect(sent).toEqual([]);
+      mount({ ...BASE, keepWorking: false });
+      await says("Done.", [], running("j"));
+      expect(await waited()).toBeUndefined();
+      expect(sent).toEqual([]);
+    });
+
+    test("an advisor blocker goes first, and only one follow-up is sent", async () => {
+      await advisor();
+      await says("Done.", [], running("j"));
+      expect(sent.map((s) => s.message.customType)).toEqual(["paddock-blocker-ack"]);
+    });
+  });
+
+  describe("proof before a push or a pass claim", () => {
+    const edit = (path = "src/a.go") => handlers.tool_result(resultOf("edit", "e", "ok", { input: `[${path}#1A2B]\nPUT 1.=1:\n+x` }), main());
+    const ran = (command: string, isError = false, body = "ok") => handlers.tool_result({ ...resultOf("bash", "b", body, { command }), isError }, main());
+    const push = (command = "git push origin HEAD") => handlers.tool_call(bashCall(command), main());
+
+    test("an unchecked edit holds the push once, then lets it through", async () => {
+      await edit();
+      expect(await push()).toEqual({ block: true, reason: expect.stringContaining("a.go changed after the last passing check") });
+      expect(await push()).toBeUndefined();
+      expect(decisions("guard.push")).toHaveLength(1);
+    });
+
+    for (const command of [
+      "go test ./...",
+      "pnpm --dir apps/web test src/a.spec.ts",
+      "bash scripts/lab-test.sh :app:test",
+      "ssh box 'cd /w && ./gradlew :app:test'",
+      "tsc --noEmit",
+      "make test",
+      "python3 -m pytest -q",
+      "gh pr checks 12",
+    ]) {
+      test(`a passing \`${command}\` clears the edit`, async () => {
+        await edit();
+        await ran(command);
+        expect(await push()).toBeUndefined();
+      });
+    }
+
+    for (const command of ["git commit -m 'fix tests'", "ls test", "test -f src/a.go", "make clean", "./gradlew --version", "gh pr view 12", "gh pr checks 12 | head"]) {
+      test(`\`${command}\` proves nothing`, async () => {
+        await edit();
+        await ran(command);
+        expect((await push()).block).toBe(true);
+      });
+    }
+
+    test("a failed check holds the push until one passes", async () => {
+      await edit();
+      await ran("go test ./...", true);
+      expect((await push("cd x && git -C y push")).reason).toContain("the last check failed: `go test ./...`");
+      await ran("go test ./...");
+      expect(await push()).toBeUndefined();
+    });
+
+    test("a failed check without edits of its own holds nothing", async () => {
+      await ran("go test ./...", true);
+      await says("PR 12: CI green.");
+      expect(await push()).toBeUndefined();
+      expect(sent).toEqual([]);
+    });
+
+    describe("a background check counts when its job settles", () => {
+      const start = async () => {
+        await edit();
+        await ran("go test ./...", false, "[backgrounded as go-1, deadline 60s total; result arrives as follow-up; never poll]");
+      };
+      const deliver = (status: string) =>
+        handlers.message_end({ message: { role: "custom", customType: "async-result", content: "", details: { jobs: [{ jobId: "go-1", status }] } } }, main());
+
+      test("still running holds the push", async () => {
+        await start();
+        expect((await push()).reason).toContain("a.go changed");
+      });
+      test("delivered as completed clears it", async () => {
+        await start();
+        await deliver("completed");
+        expect(await push()).toBeUndefined();
+      });
+      test("delivered as failed names the check", async () => {
+        await start();
+        await deliver("failed");
+        expect((await push()).reason).toContain("the last check failed");
+      });
+      test("a wait that shows it completed clears it", async () => {
+        await start();
+        await waited("## Completed (1)\n\n### go-1 [bash] — completed");
+        expect(await push()).toBeUndefined();
+      });
+      test("an edit made while it ran stays unproven", async () => {
+        await start();
+        await edit("src/b.go");
+        await deliver("completed");
+        expect((await push()).reason).toContain("Push held once: b.go changed");
+      });
+    });
+
+    test("docs, scratch files, dry runs and a push that runs the tests itself pass", async () => {
+      await edit("README.md");
+      await edit("/tmp/x.go");
+      expect(await push()).toBeUndefined();
+      await edit();
+      expect(await push("git push --dry-run")).toBeUndefined();
+      expect(await push("go test ./... && git push")).toBeUndefined();
+      expect((await push("git push && go test ./...")).block).toBe(true);
+    });
+
+    test("a write to a tagged path counts as an edit", async () => {
+      await handlers.tool_result(resultOf("write", "w", "ok", { path: "[src/a.go#1A2B]", content: "x" }), main());
+      expect((await push()).reason).toContain("a.go changed");
+    });
+
+    test("a pass claim over an unchecked edit is questioned once", async () => {
+      await edit();
+      await says("All 12 tests pass.");
+      await says("All 12 tests pass.");
+      expect(sent).toHaveLength(1);
+      expect(sent[0].message.customType).toBe("paddock-unproven");
+      expect(sent[0].message.content).toContain("All 12 tests pass.");
+    });
+
+    test("a hedged claim, a proven claim and a disabled gate are left alone", async () => {
+      await edit();
+      await says("I'll merge once tests pass.");
+      await ran("go test ./...");
+      await says("All 12 tests pass.");
+      expect(sent).toEqual([]);
+      mount({ ...BASE, proofGate: false });
+      await edit();
+      await says("All 12 tests pass.");
+      expect(await push()).toBeUndefined();
+      expect(sent).toEqual([]);
     });
   });
 
   describe("advisor blocker ack", () => {
-    test("takes precedence over the wait guard and refuses only once per blocker", async () => {
-      await waited();
-      await waited();
+    test("refuses only once per blocker", async () => {
       await advisor();
       expect((await wait()).reason).toContain("B1");
-      expect((await wait()).reason).toContain("End your turn");
+      expect(await wait()).toBeUndefined();
       await says("Done.");
       expect(sent).toEqual([]);
       expect(decisions("guard.blocker_ack")).toHaveLength(1);

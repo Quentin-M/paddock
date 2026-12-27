@@ -70,6 +70,9 @@ Turn the chosen design into minimal, production-ready code following `engineerin
   and the result comes back to the agent. Hand Q a command only when the harness has no
   interactive terminal (Claude Code, Codex) or the step needs a GUI click: one `/tmp/<name>.sh`
   as `! bash /tmp/<name>.sh`, and say why in one line.
+- **Never idle on CI.** CI, deploys, reviews and long jobs run in the background while you do the
+  work that does not need them. A follow-up goes into the todo list the moment you name it; small
+  in-scope ones get done without asking Q.
 
 ## 4. Verify & introspect proof
 

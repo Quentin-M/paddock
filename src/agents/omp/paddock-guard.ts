@@ -3,9 +3,11 @@
 // reduced, test-runner subagents get a narrow brief. Every decision and its outcome is appended to
 // the session transcript for `paddock cost`. A `!` handoff to Q is sent back to the agent to run with
 // pty, a `!` run that fails (or that the agent asked for) starts a turn, and a bash command that
-// times out 3 times in a row is blocked until Q writes again. Also: the main agent stops polling
-// `wait` and answers advisor blockers, single-target gradlew tests go to fast-test.sh, configured
-// prod kubectl contexts stay read-only, and a changed AGENTS.md is announced mid-session.
+// times out 3 times in a row is blocked until Q writes again. Also: an agent that waits or stops while
+// a job runs is sent back once to independent work, a push or a "tests pass" claim after unchecked
+// edits or a failed check is questioned once, the main agent answers advisor blockers, single-target
+// gradlew tests go to fast-test.sh, configured prod kubectl contexts stay read-only, and a changed
+// AGENTS.md is announced mid-session.
 // @ts-nocheck
 
 import { createHash, randomBytes } from "node:crypto";
@@ -33,8 +35,22 @@ const RUN_IT =
 const strikeNote = (command, n) =>
   `[paddock: \`${command}\` timed out ${n} times in a row. Stop retrying it: it is likely waiting on a browser, a prompt or a login nobody is answering. Tell Q what it needs and move on to other work. Reruns stay blocked until Q writes again.]`;
 
-const WAIT_STRIKES = 2;
-const WAIT_REASON = "Background job(s) are still running. End your turn now — their results will auto-deliver when done.";
+const pace = (ids) =>
+  `[paddock: ${ids.join(", ")} still running, and its result will wake you. Meanwhile, do the work that does not need it: follow-ups you named, review comments, tests, docs, the next task. Add each to \`todo\` and start the first one now, without asking Q, when it is in scope and reversible. If nothing is left, carry on waiting and do not explain.]`;
+const WAITING_JOB = /^- `([^`]+)`/gm;
+const FINISHED_JOB = /^### (\S+) \[\w+\] — (completed|failed)/gm;
+const EDITED_PATH = /^\[([^\]#\n]+)#[0-9A-Fa-f]{4}\]/gm;
+const WRITTEN_PATH = /^\[?([^\]#]+)(?:#[0-9A-Fa-f]{4}\])?$/;
+const CODE_FILE = /\.(java|kt|go|zig|rs|py|sh|sql|gradle|feature|[cm]?[jt]sx?|vue|svelte)$/;
+const CI_PASSED = /\bgh pr checks\b[^|;&\n]*$|\bgh run watch\b[^|;&\n]*--exit-status[^|;&\n]*$/;
+const SHELLS = new Set(["bash", "sh", "zsh", "ssh", "python", "python3"]);
+const TASK_RUNNERS = new Set("npm pnpm yarn bun npx bunx pnpx make just tox nox mvn mvnw gradle gradlew cargo go".split(" "));
+const CHECKERS = new Set("gotestsum pytest py.test jest vitest mocha tsc eslint golangci-lint staticcheck".split(" "));
+const CHECK_TASK = /^(\w*tests?|\w*check|vet|clippy|nextest|lint|build|verify|typecheck|compile\w*|pytest|vitest|jest|mocha|tsc|eslint)$/i;
+const CHECK_SCRIPT = /(^|[-_.])(tests?|checks?|verify|lint|guards|typecheck)([-_.]|$)/i;
+const PASS_CLAIM =
+  /\b(tests?|suite|build|CI|checks?|lint|typecheck)\b[^.\n|]{0,40}\b(pass(es|ed|ing)?|green|succeed(s|ed)?)\b|\b(all|everything)\b[^.\n|]{0,20}\bgreen\b|\b\d+\/\d+ (tests? )?(pass|green)/i;
+const HEDGED = /\b(once|when|until|after|if|not|isn't|still|waiting|pending|running|will|should|before|needs?)\b/i;
 const ACKNOWLEDGES = /\b(blockers?|advisor|advisory|accept(s|ed|ing)?|rebut\w*|agree[sd]?|disagree\w*)\b/i;
 const GRADLE_REASON = "Use `gradle/fast-test.sh <Target>` (no Gradle daemon). Pass ALLOW_GRADLE_TEST=1 if you must force Gradle.";
 const GRADLE_HEAVY = /(^|:)(cucumberTest|integrationTest|build|generateSBECodec|buildAndMergeSwaggerDocs.*|installDist)$/;
@@ -45,6 +61,35 @@ const KUBECTL_VALUE_FLAGS = new Set(
   "--context -n --namespace --kubeconfig -o --output -l --selector --cluster --user -s --server --as --as-group --as-uid --request-timeout --token -v --v --cache-dir --certificate-authority --client-certificate --client-key --tls-server-name --profile --profile-output".split(" "),
 );
 const SHELL_KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "!", "{", "("]);
+
+/** Whether one shell segment runs tests, a build or a linter: directly, as a task, through a script, or inside `bash -c` or `ssh`. */
+function isCheck(words, depth = 0) {
+  const [first, ...args] = programOf(words);
+  if (first === undefined) return false;
+  const program = first.split("/").pop();
+  if (CHECKERS.has(program)) return true;
+  if (TASK_RUNNERS.has(program)) return args.some((a) => a.split(":").some((task) => CHECK_TASK.test(task)));
+  if (!SHELLS.has(program)) return program !== "test" && CHECK_SCRIPT.test(program);
+  return args.some((a) => {
+    if (/\s/.test(a)) return depth < 3 && (shellSegments(a) ?? []).some((inner) => isCheck(inner, depth + 1));
+    return CHECKERS.has(a) || CHECK_SCRIPT.test(a.split("/").pop());
+  });
+}
+
+function isPush(words) {
+  const run = programOf(words);
+  if (run[0]?.split("/").pop() !== "git") return false;
+  let i = 1;
+  while (run[i]?.startsWith("-")) i += run[i] === "-C" || run[i] === "-c" ? 2 : 1;
+  return run[i] === "push" && !run.includes("--dry-run") && !run.includes("--delete");
+}
+
+function finalText(message) {
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) return null;
+  if (message.stopReason === "aborted" || message.stopReason === "error") return null;
+  if (message.content.some((c) => c?.type === "toolCall")) return null;
+  return message.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n");
+}
 
 /** The `./gradlew` single-target test run a command is, with whether it opts out of the redirect; null otherwise. */
 function gradleTest(command) {
@@ -370,7 +415,14 @@ function callSummary(event) {
 }
 
 export function create(pi, config, state = createGuardState()) {
-  state.waitStreak ??= 0;
+  state.pacedJobs ??= new Set();
+  state.worked ??= true;
+  state.edits ??= new Map();
+  state.editSeq ??= 0;
+  state.failedCheck ??= null;
+  state.checkJobs ??= new Map();
+  state.pushHeld ??= false;
+  state.claimNudged ??= false;
   state.blockers ??= [];
   state.blockerSeq ??= 0;
   const { watches, pendingBlocks, warned, timeouts, handoffs } = state;
@@ -572,21 +624,103 @@ export function create(pi, config, state = createGuardState()) {
   }
 
   function guardWait(event, ctx) {
-    if (!isMain(ctx)) return null;
-    const links = { tool_call_id: event.toolCallId };
-    if (config.blockerAck !== false && state.blockers.length > 0) return settleBlockers(ctx, "wait", links);
-    if (config.waitGuard === false || ctx.hasUI === false || state.waitStreak < WAIT_STRIKES) return null;
-    return refuse(ctx, "guard.wait", { tool: "wait", streak: state.waitStreak }, WAIT_REASON, links);
+    if (!isMain(ctx) || config.blockerAck === false || state.blockers.length === 0) return null;
+    return settleBlockers(ctx, "wait", { tool_call_id: event.toolCallId });
   }
 
-  function trackWait(event, text) {
-    if (event.toolName !== "wait" || event.isError) return;
-    const running = text !== null && text.includes("## Still Running") && !text.includes("## Completed");
-    state.waitStreak = running ? state.waitStreak + 1 : 0;
+  /** The keep-working note for running jobs this session has not been told about yet; each job is noted once. */
+  function paceJobs(ctx, ids, at) {
+    if (config.keepWorking === false) return null;
+    const fresh = ids.filter((id) => !state.pacedJobs.has(id));
+    if (fresh.length === 0) return null;
+    for (const id of fresh) state.pacedJobs.add(id);
+    const note = pace(fresh);
+    decision(ctx, "guard.pace", { intervention: "guard.pace/1", version: config.block?.version }, "nudge", { at, jobs: fresh }, { note });
+    return note;
   }
 
+  /** Records a check result; a pass proves only the edits made by the time that check started. */
+  function settleCheck(command, passed, startedAt = state.editSeq) {
+    state.pushHeld = false;
+    state.claimNudged = false;
+    state.failedCheck = passed ? null : command;
+    if (!passed) return;
+    for (const [path, seq] of state.edits) if (seq <= startedAt) state.edits.delete(path);
+  }
+
+  function settleJob(id, status) {
+    const check = state.checkJobs.get(id);
+    if (check === undefined || (status !== "completed" && status !== "failed")) return;
+    state.checkJobs.delete(id);
+    settleCheck(check.command, status === "completed", check.startedAt);
+  }
+
+  function trackEdits(event, ctx) {
+    const paths = event.toolName === "write" ? [WRITTEN_PATH.exec(event.input?.path ?? "")?.[1]] : [...String(event.input?.input ?? "").matchAll(EDITED_PATH)].map((m) => m[1]);
+    for (const path of paths) {
+      if (typeof path !== "string" || !CODE_FILE.test(path) || /^\w+:\/\//.test(path)) continue;
+      const abs = resolve(ctx.cwd, path);
+      if (/^(\/private)?\/tmp\//.test(abs)) continue;
+      state.edits.set(abs, ++state.editSeq);
+      state.pushHeld = false;
+      state.claimNudged = false;
+    }
+  }
+
+  function trackChecks(event, text, ctx) {
+    if (event.toolName === "edit" || event.toolName === "write") {
+      if (!event.isError) trackEdits(event, ctx);
+    } else if (event.toolName === "wait") {
+      for (const [, id, status] of (text ?? "").matchAll(FINISHED_JOB)) settleJob(id, status);
+    } else if (event.toolName === "bash") {
+      const command = commandKey(event);
+      const segments = shellSegments(command);
+      if (segments ? segments.some((words) => isCheck(words)) : CHECK_SCRIPT.test(command)) {
+        const job = text === null ? null : BACKGROUNDED.exec(text)?.[1];
+        if (job) state.checkJobs.set(job, { command, startedAt: state.editSeq });
+        else settleCheck(command, !event.isError);
+      } else if (!event.isError && CI_PASSED.test(command)) {
+        settleCheck(command, true);
+      }
+    }
+  }
+
+  /** What stands between this session's code and a pass, or null when the last check passed after the last edit. */
+  function unproven() {
+    if (config.proofGate === false || state.edits.size === 0) return null;
+    if (state.failedCheck !== null) return `the last check failed: \`${state.failedCheck.slice(0, 200)}\``;
+    const names = [...state.edits.keys()].slice(0, 3).map((p) => p.split("/").pop());
+    const more = state.edits.size - names.length;
+    return `${names.join(", ")}${more > 0 ? ` and ${more} more` : ""} changed after the last passing check`;
+  }
+
+  function holdPush(event, ctx) {
+    const command = event.input?.command;
+    if (typeof command !== "string" || state.pushHeld) return null;
+    const segments = shellSegments(command) ?? [];
+    const at = segments.findIndex(isPush);
+    if (at < 0 || segments.slice(0, at).some((words) => isCheck(words))) return null;
+    const why = unproven();
+    if (!why) return null;
+    state.pushHeld = true;
+    const reason = `Push held once: ${why}. Run the tests that cover it, then push. If it was verified another way (a subagent, a lab box), push again and say how.`;
+    return refuse(ctx, "guard.push", { tool: "bash", command }, reason, { tool_call_id: event.toolCallId });
+  }
+
+  function doubtClaim(text, ctx) {
+    if (state.claimNudged) return null;
+    const claim = text.split("\n").find((line) => PASS_CLAIM.test(line) && !HEDGED.test(line))?.trim().slice(0, 200);
+    const why = claim && unproven();
+    if (!why) return null;
+    state.claimNudged = true;
+    const note = `[paddock: you wrote "${claim}", but ${why}. Run the check now, or correct the claim. If another run proves it, name that run in one line.]`;
+    decision(ctx, "guard.claim", { intervention: "guard.claim/1", version: config.block?.version }, "nudge", { claim }, { note });
+    return note;
+  }
+
+  /** Counts advisor blockers and clears answered ones; true when it sent the agent back to answer. */
   function trackBlockers(message, ctx) {
-    if (config.blockerAck === false || !isMain(ctx)) return;
+    if (config.blockerAck === false || !isMain(ctx)) return false;
     if (message?.role === "custom" && message.customType === "advisor") {
       const items = message.details?.notes ?? message.details?.advisories;
       if (Array.isArray(items) && items.length > 0) {
@@ -598,15 +732,16 @@ export function create(pi, config, state = createGuardState()) {
           state.blockers.push(`B${++state.blockerSeq}`);
         }
       }
-      return;
+      return false;
     }
-    if (message?.role !== "assistant" || !Array.isArray(message.content) || state.blockers.length === 0) return;
+    if (message?.role !== "assistant" || !Array.isArray(message.content) || state.blockers.length === 0) return false;
     const text = message.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n");
     state.blockers = ACKNOWLEDGES.test(text) ? [] : state.blockers.filter((id) => !new RegExp(`\\b${id}\\b`).test(text));
-    if (state.blockers.length === 0 || message.stopReason === "aborted" || message.stopReason === "error") return;
-    if (message.content.some((c) => c?.type === "toolCall")) return;
+    if (state.blockers.length === 0 || message.stopReason === "aborted" || message.stopReason === "error") return false;
+    if (message.content.some((c) => c?.type === "toolCall")) return false;
     const { reason } = settleBlockers(ctx, "turn_end");
     pi.sendMessage({ customType: "paddock-blocker-ack", content: reason, display: true }, { deliverAs: "followUp", triggerTurn: true });
+    return true;
   }
 
   function redirectGradle(event, ctx) {
@@ -784,20 +919,25 @@ export function create(pi, config, state = createGuardState()) {
         trackNextCall(event);
         trackRefetch(event);
       })(event, ctx);
+      if (event.toolName === "edit" || event.toolName === "write" || event.toolName === "task") state.worked = true;
       if (event.toolName === "wait") return failOpen("tool_call.wait")((e, c) => guardWait(e, c) ?? undefined)(event, ctx);
-      state.waitStreak = 0;
       if (event.toolName === "bash") {
         return (
           (await failOpen("tool_call.kubectl_readonly")((e, c) => guardReadOnlyKubectl(e, c) ?? undefined)(event, ctx)) ??
           (await failOpen("tool_call.gradle")((e, c) => blockRetry(e) ?? redirectGradle(e, c) ?? undefined)(event, ctx)) ??
-          failOpen("tool_call.block")((e, c) => blockRead(e, c) ?? undefined)(event, ctx)
+          (await failOpen("tool_call.block")((e, c) => blockRead(e, c) ?? undefined)(event, ctx)) ??
+          failOpen("tool_call.push")((e, c) => holdPush(e, c) ?? undefined)(event, ctx)
         );
       }
       if (event.toolName === "task") return failOpen("tool_call.brief")((e, c) => briefTask(e, c) ?? undefined)(event, ctx);
     },
     tool_result: failOpen("tool_result")(async (event, ctx) => {
       const text = textOf(event.content);
-      trackWait(event, text);
+      trackChecks(event, text, ctx);
+      if (event.toolName === "wait" && !event.isError && text?.includes("## Still Running") && !text.includes("## Completed")) {
+        const note = paceJobs(ctx, [...text.matchAll(WAITING_JOB)].map((m) => m[1]), "wait");
+        if (note) return { content: [...event.content, { type: "text", text: note }] };
+      }
       if (event.toolName === "bash" && String(event.input?.command ?? "").includes("gradle/fast-test.sh") && text?.includes("STALE_CLASSES")) {
         state.gradleStale = true;
       }
@@ -811,23 +951,33 @@ export function create(pi, config, state = createGuardState()) {
     message_end: failOpen("message_end")((event, ctx) => {
       jobStrikes(event.message);
       if (event.message?.role === "custom" && event.message.customType === "async-result") {
-        state.waitStreak = 0;
+        for (const job of event.message.details?.jobs ?? []) settleJob(job.jobId, job.status);
         const content = event.message.content;
         if (typeof content === "string" && content.includes("STALE_CLASSES")) state.gradleStale = true;
       }
-      trackBlockers(event.message, ctx);
-      if (identity(ctx).kind !== "main") return;
+      if (trackBlockers(event.message, ctx) || !isMain(ctx)) return;
       const found = handoffsIn(event.message);
-      if (found.length === 0) return;
       for (const command of found) handoffs.add(command);
-      if (state.nudged) return;
-      state.nudged = true;
-      pi.sendMessage({ customType: "paddock-run-it", content: RUN_IT, display: true }, { deliverAs: "followUp", triggerTurn: true });
+      const followUp = (customType, content) => pi.sendMessage({ customType, content, display: true }, { deliverAs: "followUp", triggerTurn: true });
+      if (found.length > 0 && !state.nudged) {
+        state.nudged = true;
+        return followUp("paddock-run-it", RUN_IT);
+      }
+      const final = finalText(event.message);
+      if (final === null) return;
+      const doubt = doubtClaim(final, ctx);
+      if (doubt) return followUp("paddock-unproven", doubt);
+      if (!state.worked) return;
+      const note = paceJobs(ctx, (ctx.getAsyncJobSnapshot?.()?.running ?? []).map((job) => job.id), "turn_end");
+      if (!note) return;
+      state.worked = false;
+      followUp("paddock-keep-working", note);
     }),
     input: failOpen("input")(() => {
       timeouts.clear();
       state.nudged = false;
-      state.waitStreak = 0;
+      state.worked = true;
+      state.claimNudged = false;
       state.blockers = [];
     }),
     user_bash: failOpen("user_bash")((event, ctx) => {
