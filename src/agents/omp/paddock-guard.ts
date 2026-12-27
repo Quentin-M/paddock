@@ -166,14 +166,28 @@ function shellSteps(command) {
  * Whether a check in these steps can fail while the shell still reaches the last step or exits 0.
  * omp's own shell sets pipefail; a nested one does not. `set -e` ignores a failure that `&&` follows.
  */
+/** `errexit` and `pipefail` after these steps' `set` commands, applied in order. */
+function shellOptions(steps, options) {
+  for (const { words } of steps) {
+    if (words[0] !== "set") continue;
+    for (let i = 1; i < words.length; i++) {
+      const flags = /^([-+])(\w+)$/.exec(words[i]);
+      if (!flags) break;
+      const on = flags[1] === "-";
+      if (flags[2].includes("e")) options.errexit = on;
+      if (flags[2].includes("o") && words[i + 1] in options) options[words[i + 1]] = on;
+      if (flags[2].includes("o")) i++;
+    }
+  }
+  return options;
+}
+
 function hidesExit(steps, depth = 0) {
   const hides = (step, i) => {
     if (!isCheck(step.words)) return false;
     if (depth < 3 && step.words.some((word) => /\s/.test(word) && hidesExit(shellSteps(word), depth + 1))) return true;
-    const options = steps.slice(0, i).filter(({ words }) => words[0] === "set").flatMap(({ words }) => words.slice(1));
-    let exits = options.some((option) => /^-\w*e/.test(option));
-    const errexit = exits;
-    const pipefail = depth === 0 || options.includes("pipefail");
+    const { errexit, pipefail } = shellOptions(steps.slice(0, i), { errexit: false, pipefail: depth === 0 });
+    let exits = errexit;
     for (let j = i; j < steps.length - 1; j++) {
       const { op } = steps[j];
       const [next, status] = steps[j + 1].words;
