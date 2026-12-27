@@ -809,6 +809,8 @@ describe("guardrails", () => {
       ["go test ./... || true && git push", true],
       ["go test ./... & git push", true],
       ["go test ./...; go vet ./... && git push", true],
+      ["go test ./... && git push || git push", true],
+      ["go test ./... && git push origin a; git push origin b", true],
       ["set -e; set +e\ngo test ./...\ngit push", true],
       ["set -o errexit\ngo test ./...\ngit push", false],
       ["set +o pipefail; go test ./... | tail -3 && git push", true],
