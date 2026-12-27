@@ -17,6 +17,7 @@ import (
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/route"
+	"github.com/Quentin-M/paddock/sys"
 )
 
 func readYAML(t *testing.T, path string) map[string]any {
@@ -637,5 +638,50 @@ func TestCostVersionNamesTheConfig(t *testing.T) {
 	}
 	if b := costVersion(map[string]any{"head": 4, "tail": 8}); a == b {
 		t.Errorf("a changed value kept version %s", a)
+	}
+}
+
+func TestOmpJava(t *testing.T) {
+	for _, c := range []struct {
+		name, have, found, home, path string
+	}{
+		{name: "keeps JAVA_HOME", have: "/mine", found: "/jdk21", home: "/mine", path: "/usr/bin"},
+		{name: "sets the probed JDK", found: "/jdk21", home: "/jdk21", path: "/jdk21/bin:/usr/bin"},
+		{name: "no JDK", path: "/usr/bin"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := sys.Env{"PATH": "/usr/bin"}
+			if c.have != "" {
+				env["JAVA_HOME"] = c.have
+			}
+			ompJava(env, func() string { return c.found })
+			if env["JAVA_HOME"] != c.home || env["PATH"] != c.path {
+				t.Fatalf("JAVA_HOME=%q PATH=%q", env["JAVA_HOME"], env["PATH"])
+			}
+		})
+	}
+}
+
+func TestFindNixJDK21(t *testing.T) {
+	store := t.TempDir()
+	for _, name := range []string{"aaaa-temurin-bin-21.0.12", "bbbb-temurin-bin-21.0.13.1", "cccc-temurin-bin-21.0.13.1.drv"} {
+		if strings.HasSuffix(name, ".drv") {
+			if err := os.WriteFile(filepath.Join(store, name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		bin := filepath.Join(store, name, "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "java"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := findNixJDK21(store, sys.New(sys.Env{}))
+	want := filepath.Join(store, "bbbb-temurin-bin-21.0.13.1")
+	if got != want {
+		t.Fatalf("findNixJDK21 = %q, want %q", got, want)
 	}
 }
