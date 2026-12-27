@@ -48,6 +48,8 @@ prewalk:
 steeringMode: all
 followUpMode: all
 interruptMode: immediate
+input:
+  confirmInterrupt: true # Esc asks before it stops a running turn
 startup:
   quiet: true
   # omp runs the vendors/omp fork (make omp); `omp update` would swap in upstream.
