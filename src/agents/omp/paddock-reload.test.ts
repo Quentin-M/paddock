@@ -6,9 +6,7 @@ import { create as createGuard } from "./paddock-guard.ts";
 import { create as createRoute } from "./paddock-route.ts";
 import {
   GUARD_HOOKS,
-  ROUTE_COMMANDS,
   ROUTE_HOOKS,
-  bindCommands,
   bindHooks,
   createGuardState,
   createHotLoader,
@@ -26,35 +24,26 @@ beforeEach(() => {
 
 function fakePi(entries: { type: string; data: any }[] = [], sent: any[] = []) {
   const handlers: Record<string, (...a: any[]) => any> = {};
-  const commands: Record<string, any> = {};
   let onCount = 0;
-  let cmdCount = 0;
   const pi = {
     on: (name: string, fn: any) => {
       onCount++;
       handlers[name] = fn;
     },
-    registerCommand: (name: string, spec: any) => {
-      cmdCount++;
-      commands[name] = spec;
-    },
     appendEntry: (type: string, data: any) => entries.push({ type, data }),
     sendMessage: (message: any, options: any) => sent.push({ message, options }),
   };
-  return { pi, handlers, commands, counts: () => ({ onCount, cmdCount }) };
+  return { pi, handlers, counts: () => onCount };
 }
 
-function fakePaddock(model: string) {
+function fakePaddock() {
   const bin = join(dir, "paddock-bin");
-  writeFileSync(
-    bin,
-    `#!/bin/sh\nIN=$(cat)\ncase "$IN" in *'"tier":"standard"'*) M=gw/big; T=standard;; *'"review":true'*) M=${model}; T=fixed:reviewer;; *) M=${model}; T=routine;; esac\necho "{\\"model\\":\\"$M\\",\\"tier\\":\\"$T\\",\\"policy\\":\\"uniform\\",\\"stats\\":{}}"\n`,
-  );
+  writeFileSync(bin, `#!/bin/sh\ncat >/dev/null\necho '{"model":"gw/small","tier":"routine","basis":"placed"}'\n`);
   chmodSync(bin, 0o755);
   return bin;
 }
 
-describe("shared hook and command lists", () => {
+describe("shared hook lists", () => {
   test("guard impl hooks match GUARD_HOOKS and deployed loader registers the exact same hooks", async () => {
     const noopPi = { appendEntry: () => {} };
     const inst = createGuard(noopPi, {
@@ -84,7 +73,7 @@ describe("shared hook and command lists", () => {
     const mounted = fakePi(entries);
     loader(mounted.pi);
     expect(Object.keys(mounted.handlers).sort()).toEqual([...GUARD_HOOKS].sort());
-    expect(mounted.counts()).toEqual({ onCount: GUARD_HOOKS.length, cmdCount: 0 });
+    expect(mounted.counts()).toBe(GUARD_HOOKS.length);
 
     const cwd = join(dir, "work");
     mkdirSync(cwd, { recursive: true });
@@ -97,7 +86,7 @@ describe("shared hook and command lists", () => {
     expect(entries[0].data.version).toBe("111111111111");
   });
 
-  test("route impl hooks and commands match ROUTE_HOOKS/ROUTE_COMMANDS and deployed loader registers them", async () => {
+  test("route impl hooks match ROUTE_HOOKS and deployed loader registers them", async () => {
     const noopPi = { appendEntry: () => {}, sendMessage: () => {} };
     const inst = createRoute(noopPi, {
       paddock: "/bin/paddock",
@@ -108,10 +97,9 @@ describe("shared hook and command lists", () => {
       floor: 0.7,
       timeout_ms: 2000,
       order: ["routine", "standard"],
-      tiers: { routine: ["gw/small"], standard: ["gw/big"] },
+      tiers: { routine: "gw/small", standard: "gw/big" },
     });
     expect(Object.keys(inst.hooks).sort()).toEqual([...ROUTE_HOOKS].sort());
-    expect(Object.keys(inst.commands).sort()).toEqual(Object.keys(ROUTE_COMMANDS).sort());
 
     const agentDir = join(dir, "agent-route");
     mkdirSync(join(agentDir, "extensions"), { recursive: true });
@@ -122,7 +110,7 @@ describe("shared hook and command lists", () => {
     writeFileSync(
       join(agentDir, "paddock", "route.json"),
       JSON.stringify({
-        paddock: fakePaddock("gw/small"),
+        paddock: fakePaddock(),
         intervention: "route/1",
         version: "444444444444",
         agents: ["task"],
@@ -130,8 +118,8 @@ describe("shared hook and command lists", () => {
         floor: 0.7,
         timeout_ms: 2000,
         order: ["routine", "standard"],
-        tiers: { routine: ["gw/small"], standard: ["gw/big"] },
-        fixed: { reviewer: ["gw/small"] },
+        tiers: { routine: "gw/small", standard: "gw/big" },
+        fixed: { reviewer: "gw/small" },
       }),
     );
 
@@ -140,8 +128,7 @@ describe("shared hook and command lists", () => {
     const mounted = fakePi(entries);
     loader(mounted.pi);
     expect(Object.keys(mounted.handlers).sort()).toEqual([...ROUTE_HOOKS].sort());
-    expect(Object.keys(mounted.commands).sort()).toEqual(Object.keys(ROUTE_COMMANDS).sort());
-    expect(mounted.counts()).toEqual({ onCount: ROUTE_HOOKS.length, cmdCount: Object.keys(ROUTE_COMMANDS).length });
+    expect(mounted.counts()).toBe(ROUTE_HOOKS.length);
 
     await mounted.handlers.tool_call({
       toolName: "task",
@@ -156,9 +143,8 @@ describe("shared hook and command lists", () => {
     expect(entries[0].data.version).toBe("444444444444");
   });
 
-  test("bindHooks and bindCommands reject undeclared names", () => {
+  test("bindHooks rejects undeclared names", () => {
     expect(() => bindHooks(["tool_call"], { tool_call: () => {}, rogue_hook: () => {} })).toThrow("unregistered hook: rogue_hook");
-    expect(() => bindCommands({ route: "desc" }, { route: () => {}, rogue: () => {} })).toThrow("unregistered command: rogue");
   });
 });
 
@@ -172,7 +158,7 @@ describe("hot reload", () => {
     const routeSrc = readFileSync(join(import.meta.dir, "paddock-route.ts"), "utf8");
     writeFileSync(implPath, routeSrc);
 
-    const bin = fakePaddock("gw/small");
+    const bin = fakePaddock();
     const baseCfg = {
       paddock: bin,
       intervention: "route/1",
@@ -182,7 +168,7 @@ describe("hot reload", () => {
       floor: 0.7,
       timeout_ms: 2000,
       order: ["routine", "standard"],
-      tiers: { routine: ["gw/small"], standard: ["gw/big"] },
+      tiers: { routine: "gw/small", standard: "gw/big" },
     };
     writeFileSync(configPath, JSON.stringify(baseCfg));
 
@@ -197,7 +183,6 @@ describe("hot reload", () => {
       implPath,
       configPath,
       hooks: ROUTE_HOOKS,
-      commands: ROUTE_COMMANDS,
       createState: () => ({ ...createRouteState(shared), deps: { complete } }),
       now: () => nowMs,
     });
@@ -304,12 +289,12 @@ describe("hot reload", () => {
     expect(d3.version).toBe("333333333333");
     expect(d3.links.retry_of).toBe(d2.id);
 
-    // Hooks and commands were registered only once on each binding.
+    // Hooks were registered only once on each binding.
     expect(parent.counts()).toEqual(initialParentCounts);
     expect(child.counts()).toEqual(initialChildCounts);
   });
 
-  test("guard: watches and pendingBlocks survive reload and new decisions use new version", async () => {
+  test("guard: pendingBlocks survive reload and new decisions use new version", async () => {
     const paddockDir = join(dir, "paddock-guard");
     mkdirSync(paddockDir, { recursive: true });
     copyFileSync(join(import.meta.dir, "paddock-reload.ts"), join(paddockDir, "paddock-reload.ts"));
@@ -320,7 +305,6 @@ describe("hot reload", () => {
 
     const cfgV1 = {
       block: { intervention: "guard.block/1", version: "aaaaaaaaaaaa", enabled: true },
-      reduce: { intervention: "guard.reduce/1", version: "bbbbbbbbbbbb", enabled: true },
       brief: { intervention: "guard.brief/1", version: "cccccccccccc", agents: ["sonic"] },
     };
     writeFileSync(configPath, JSON.stringify(cfgV1));
@@ -342,28 +326,12 @@ describe("hot reload", () => {
     const mounted = fakePi(entries);
     loader(mounted.pi);
 
-    const ctx = {
-      cwd,
-      agent: { kind: "main", id: "Main", name: "main" },
-      sessionManager: {
-        getSessionId: () => "s1",
-        saveArtifact: async () => "7",
-        getArtifactPath: async () => join(dir, "7.log"),
-      },
-    };
+    const ctx = { cwd, agent: { kind: "main", id: "Main", name: "main" } };
 
-    // v1 blocks `cat a.go` (records pendingBlock) and reduces a large go test log (records watch).
+    // v1 blocks `cat a.go`, recording a pendingBlock.
     const block1 = await mounted.handlers.tool_call({ toolName: "bash", toolCallId: "b1", input: { command: "cat a.go" } }, ctx);
     expect(block1.block).toBe(true);
-    const bigGoLog = `=== RUN TestA\n${"line of verbose test output padding\n".repeat(200)}--- FAIL: TestA (0.01s)\n    a_test.go:12: expected 1 got 2\nFAIL\tpkg/alpha\t0.100s\nFAIL\n`;
-    const red = await mounted.handlers.tool_result(
-      { toolName: "bash", toolCallId: "r1", input: { command: "go test ./..." }, content: [{ type: "text", text: bigGoLog }], isError: false },
-      ctx,
-    );
-    expect(red.content[0].text).toContain("local://7.log:raw");
 
-    // Advance one turn under v1, then reload v2 impl + config.
-    await mounted.handlers.turn_start({}, ctx);
     writeFileSync(implPath, guardSrc.replace("Use the read tool, not bash:", "V2 read tool:"));
     writeFileSync(
       configPath,
@@ -371,14 +339,11 @@ describe("hot reload", () => {
     );
     nowMs += 1500;
 
-    // Under v2, reading local://7.log settles BOTH the v1 pendingBlock and the v1 refetch watch!
-    await mounted.handlers.tool_call({ toolName: "read", toolCallId: "b2", input: { path: "local://7.log:raw" } }, ctx);
+    // Under v2, the next call settles the v1 pendingBlock.
+    await mounted.handlers.tool_call({ toolName: "read", toolCallId: "b2", input: { path: "a.go" } }, ctx);
     const outcomes = entries.filter((e) => e.type === "paddock.outcome").map((e) => e.data);
-    const [blockDec, reduceDec] = entries.filter((e) => e.type === "paddock.decision").map((e) => e.data);
-    expect(outcomes).toEqual([
-      { v: 1, decision: blockDec.id, kind: "guard.block", signals: { next_tool: "read", blocked_then: "local://7.log:raw" } },
-      { v: 1, decision: reduceDec.id, kind: "guard.reduce", signals: { refetch: true, turns_after: 1 } },
-    ]);
+    const [blockDec] = entries.filter((e) => e.type === "paddock.decision").map((e) => e.data);
+    expect(outcomes).toEqual([{ v: 1, decision: blockDec.id, kind: "guard.block", signals: { next_tool: "read", blocked_then: "a.go" } }]);
 
     // And a new block under v2 carries v2's reason and version.
     const block2 = await mounted.handlers.tool_call({ toolName: "bash", toolCallId: "b3", input: { command: "cat b.go" } }, ctx);

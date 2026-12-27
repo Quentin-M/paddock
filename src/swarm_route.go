@@ -19,10 +19,9 @@ const swarmClassifierTimeout = 30 * time.Second
 // routeSwarmSeat picks a spawn's harness and model. An explicit --model wins. Otherwise, with a
 // gateway and a routing block, the spawn goes through the same router as omp's task spawns: a
 // verifier is placed as a review, a deep worker in the top tier, any other worker where
-// route.Place puts the classifier's facts about its brief; route.ChooseIn draws the arm from the
-// ledger's outcomes of earlier swarm picks, and the decision is journaled for the ledger. A routed
-// spawn with no harness named runs omp, whose own task spawns the router then picks too. Any
-// failure falls back to the role's model from models.yaml, journaled as fail-open.
+// route.Place puts the classifier's facts about its brief, and the decision is journaled for the
+// ledger. A routed spawn with no harness named runs omp, whose own task spawns the router then
+// picks too. Any failure falls back to the role's model from models.yaml, journaled as fail-open.
 func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) {
 	m := ctx.Models
 	ompRouting, routed := m.Routing("omp")
@@ -66,9 +65,9 @@ func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 	var p route.Placement
 	switch {
 	case strings.HasPrefix(req.Role, "verifier"):
-		p = route.Place(route.Facts{Review: true, Confidence: 1}, r.Floor, r.Tiers, r.Fixed["reviewer"], nil)
+		p = route.Place(route.Facts{Review: true, Confidence: 1}, r.Floor, r.Tiers, r.Fixed["reviewer"])
 	case req.Role == "deep" && slices.Contains(r.Order, route.Demanding):
-		p = route.Placement{Tier: route.Demanding, Arms: r.Tiers[route.Demanding], Basis: "deep role"}
+		p = route.Placement{Model: r.Tiers[route.Demanding], Tier: route.Demanding, Basis: "deep role"}
 	default:
 		cctx, cancel := context.WithTimeout(context.Background(), swarmClassifierTimeout)
 		c, err := route.ClassifyTrack(cctx, route.Gateway{URL: m.OpenAIURL(), Key: m.KeyValue(ctx.Sys), HTTP: http.DefaultClient},
@@ -79,28 +78,16 @@ func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 			failOpen(err.Error())
 			return
 		}
-		p = route.Place(*c.Facts, r.Floor, r.Tiers, r.Fixed["reviewer"], nil)
+		p = route.Place(*c.Facts, r.Floor, r.Tiers, r.Fixed["reviewer"])
 	}
-	tier, arms, basis := p.Tier, p.Arms, p.Basis
-	if req.Harness == "claude" {
-		// Claude Code speaks only Anthropic's API.
-		arms = slices.DeleteFunc(slices.Clone(arms), func(a string) bool { return m.Attrs(a)["api"] != "anthropic" })
-	}
-	if len(arms) == 0 {
-		failOpen(fmt.Sprintf("tier %s has no model %s can run", tier, req.Harness))
+	// Claude Code speaks only Anthropic's API.
+	if p.Model == "" || req.Harness == "claude" && m.Attrs(p.Model)["api"] != "anthropic" {
+		failOpen(fmt.Sprintf("tier %s has no model %s can run", p.Tier, req.Harness))
 		return
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	stats, err := ledgerStats(ctx.State)(sctx, swarm.Intervention, tier)
-	cancel()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "paddock swarm: ledger:", err)
-		stats = nil
-	}
-	pick := route.ChooseIn(tier, arms, stats, route.Rand(req.Room+"/"+req.Agent+"/"+id))
-	req.Model, req.Decision = pick.Model, id
-	decision["variant"] = pick.Model
-	decision["action"] = map[string]any{"model": pick.Model, "tier": tier, "policy": pick.Policy, "stats": pick.Stats, "basis": basis}
+	req.Model, req.Decision = p.Model, id
+	decision["variant"] = p.Model
+	decision["action"] = p
 	if err := j.Decision(context.Background(), decision); err != nil {
 		fmt.Fprintln(os.Stderr, "paddock swarm: route decision not journaled:", err)
 		req.Decision = ""

@@ -14,12 +14,12 @@ const ROUTING = {
   timeout_ms: 2000,
   classifier_timeout_ms: 80,
   order: ["routine", "standard", "demanding"],
-  fixed: { reviewer: ["gw/sol1", "gw/sol2"] },
+  fixed: { reviewer: "gw/sol" },
   prompt: "Answer the facts of each assignment.",
   tiers: {
-    routine: ["gw/hydrogen", "gw/ergo"],
-    standard: ["gw/neon"],
-    demanding: ["gw/opus"],
+    routine: "gw/hydrogen",
+    standard: "gw/neon",
+    demanding: "gw/opus",
   },
 };
 
@@ -28,38 +28,31 @@ const mod = routeMod;
 let shared: any;
 let activeConfig: any;
 let handlers: Record<string, (...a: any[]) => any>;
-let command: (args: string, ctx: any) => Promise<void>;
 let entries: { type: string; data: any }[];
-let notes: string[];
 let sent: { message: any; options: any }[];
 let completions: any[];
 let verdict: (items: any[]) => any;
 let n = 0;
 
-/** Stands in for `paddock route pick`: a given tier stays, facts are placed as route.Place does. */
-function fakePaddock(model: (tier: string) => string = tier => (tier.startsWith("fixed:") ? ROUTING.fixed[tier.slice(6)][0] : ROUTING.tiers[tier][0])) {
+/** Stands in for `paddock route place`: facts are placed as route.Place does. */
+function fakePaddock(model: (tier: string) => string = tier => (tier === "fixed:reviewer" ? ROUTING.fixed.reviewer : ROUTING.tiers[tier])) {
   const bin = join(dir, "paddock");
   const script = [
     "#!/bin/sh",
     `echo "$@" >> "${dir}/argv"`,
     "IN=$(cat)",
     `echo "$IN" > "${dir}/stdin"`,
-    `TIER=$(echo "$IN" | sed -n 's/.*"tier":"\\([a-z:]*\\)".*/\\1/p')`,
-    "BASIS=",
-    'if [ -z "$TIER" ]; then',
-    `  BASIS=',"basis":"placed"'`,
-    '  case "$IN" in',
-    `  *'"review":true'*) TIER=fixed:reviewer;;`,
-    `  *'"security":true'*|*'"design":true'*) TIER=demanding;;`,
-    `  *'"code":true'*|*'"mutates":true'*) TIER=standard;;`,
-    `  *) CONF=$(echo "$IN" | sed -n 's/.*"confidence":\\([0-9.]*\\).*/\\1/p')`,
-    '     if awk "BEGIN{exit !($CONF < 0.7)}"; then TIER=standard; else TIER=routine; fi;;',
-    "  esac",
-    "fi",
+    'case "$IN" in',
+    `*'"review":true'*) TIER=fixed:reviewer;;`,
+    `*'"security":true'*|*'"design":true'*) TIER=demanding;;`,
+    `*'"code":true'*|*'"mutates":true'*) TIER=standard;;`,
+    `*) CONF=$(echo "$IN" | sed -n 's/.*"confidence":\\([0-9.]*\\).*/\\1/p')`,
+    '   if awk "BEGIN{exit !($CONF < 0.7)}"; then TIER=standard; else TIER=routine; fi;;',
+    "esac",
     "case $TIER in",
     ...["fixed:reviewer", "routine", "standard", "demanding"].map(t => `${t}) M=${model(t)};;`),
     "esac",
-    'echo "{\\"model\\":\\"$M\\",\\"tier\\":\\"$TIER\\"$BASIS,\\"policy\\":\\"uniform\\",\\"stats\\":{}}"',
+    'echo "{\\"model\\":\\"$M\\",\\"tier\\":\\"$TIER\\",\\"basis\\":\\"placed\\"}"',
   ];
   writeFileSync(bin, script.join("\n") + "\n");
   chmodSync(bin, 0o755);
@@ -86,7 +79,6 @@ function mount() {
     activeConfig,
     createRouteState(shared),
   );
-  command = instance.commands.route;
   return instance.hooks;
 }
 
@@ -97,7 +89,6 @@ function ctxOf(kind = "main", id = "", branch: any[] = []) {
     models: { resolve: (spec: string) => (spec === "@router" ? { provider: "gw", id: "hydrogen" } : undefined) },
     modelRegistry: { resolver: () => "key" },
     sessionManager: { getSessionId: () => "s1", getBranch: () => branch },
-    ui: { notify: (m: string) => notes.push(m) },
   };
 }
 
@@ -124,7 +115,6 @@ const ok = (...tiers: [string, number][]) => (items: any[]) => ({
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "route-test-"));
   entries = [];
-  notes = [];
   sent = [];
   completions = [];
   verdict = ok(["routine", 0.9], ["demanding", 0.9]);
@@ -135,17 +125,14 @@ describe("spawn routing", () => {
   test("flat shape: classifies, picks in the tier, returns model and note, logs the decision", async () => {
     handlers.tool_call({ toolName: "task", toolCallId: "c1", input: flat({ name: "Fix" }) });
     const r = await handlers.before_subagent_spawn(spawn("c1"), ctxOf());
-    expect(r).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier by uniform pick (placed)." });
+    expect(r).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier (placed)." });
     expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8"))).toEqual({
-      intervention: "route/1",
-      seed: "Agent0",
       facts: { confidence: 0.9, review: false, security: false, design: false, code: false, mutates: false },
       floor: 0.7,
       tiers: ROUTING.tiers,
-      reviewers: ["gw/sol1", "gw/sol2"],
-      authors: [],
+      reviewer: "gw/sol",
     });
-    expect(readFileSync(join(dir, "argv"), "utf8").trim()).toBe("route pick");
+    expect(readFileSync(join(dir, "argv"), "utf8").trim()).toBe("route place");
     const [d] = decisions();
     expect(d).toMatchObject({
       v: 1,
@@ -155,7 +142,7 @@ describe("spawn routing", () => {
       variant: "gw/hydrogen",
       agent: { kind: "main", id: "", name: "main" },
       input: { task: "do it", solutionSpace: "any", context: "", name: "Fix", agent: "task" },
-      action: { model: "gw/hydrogen", tier: "routine", policy: "uniform", stats: {}, basis: "placed" },
+      action: { model: "gw/hydrogen", tier: "routine", basis: "placed" },
       classifier: { model: "gw/hydrogen", stop_reason: "stop", facts: { confidence: 0.9, code: false } },
       links: { tool_call_id: "c1", parent_tool_call_id: "c1", item_index: 0, spawn_key: "Agent0" },
     });
@@ -263,15 +250,15 @@ describe("fail open", () => {
     expect(reason()[0].reason).toBe("classifier error: no key");
   });
 
-  test("route pick fails or names a model outside the tier", async () => {
+  test("route place fails or names a model that is not the tier's", async () => {
     await load(join(dir, "missing-binary"));
     handlers.tool_call({ toolName: "task", toolCallId: "f6", input: flat() });
     expect(await handlers.before_subagent_spawn(spawn("f6"), ctxOf())).toBeUndefined();
-    expect(reason()[0].reason).toBe("paddock route pick failed");
+    expect(reason()[0].reason).toBe("paddock route place failed");
     await load(fakePaddock(() => "gw/other"));
     handlers.tool_call({ toolName: "task", toolCallId: "f7", input: flat() });
     expect(await handlers.before_subagent_spawn(spawn("f7"), ctxOf())).toBeUndefined();
-    expect(reason().at(-1).reason).toBe("route pick returned gw/other, not one of the arms");
+    expect(reason().at(-1).reason).toBe("route place returned gw/other, not the model of tier routine");
   });
 
   test("a spawn whose task text was never seen", async () => {
@@ -321,7 +308,7 @@ describe("retry and escalation", () => {
     handlers.tool_call({ toolName: "task", toolCallId: "r2", input: flat({ name: "Fix~2" }) });
     const r = await handlers.before_subagent_spawn(spawn("r2", 0, { spawnKey: "Agent9" }), ctxOf());
     expect(r.model).toBe("gw/neon");
-    expect(r.note).toBe("Routed to the standard tier by uniform pick (retry of Fix, one tier above routine).");
+    expect(r.note).toBe("Routed to the standard tier (retry of Fix, one tier above routine).");
     expect(completions).toHaveLength(1);
     const retry = decisions()[1];
     expect(retry.links).toMatchObject({ retry_of: id, spawn_key: "Agent9" });
@@ -421,48 +408,6 @@ describe("child outcomes", () => {
   });
 });
 
-describe("/route", () => {
-  async function routed(name: string, call: string) {
-    handlers.tool_call({ toolName: "task", toolCallId: call, input: flat({ name }) });
-    await handlers.before_subagent_spawn(spawn(call, 0, { spawnKey: `0-${name}` }), ctxOf());
-    return decisions().at(-1).id;
-  }
-
-  test("reject and accept by id, by agent name, and by default the latest", async () => {
-    const a = await routed("Alpha", "m1");
-    const b = await routed("Beta", "m2");
-    await command(`reject ${a}`, ctxOf());
-    await command("reject beta", ctxOf());
-    await command("accept 0-Alpha", ctxOf());
-    await command("reject", ctxOf());
-    expect(outcomes()).toEqual([
-      { v: 1, decision: a, kind: "route", signals: { manual: "reject" } },
-      { v: 1, decision: b, kind: "route", signals: { manual: "reject" } },
-      { v: 1, decision: a, kind: "route", signals: { manual: "accept" } },
-      { v: 1, decision: b, kind: "route", signals: { manual: "reject" } },
-    ]);
-    expect(notes[0]).toBe(`marked ${a} rejected`);
-  });
-
-  test("decisions from an earlier run of the session are found in the branch", async () => {
-    const data = { v: 1, id: "ab".repeat(8), kind: "route", input: { name: "Old" }, links: {}, action: { model: "gw/neon" } };
-    await command("reject Old", ctxOf("main", "", [{ customType: "paddock.decision", data }]));
-    expect(outcomes()).toEqual([{ v: 1, decision: data.id, kind: "route", signals: { manual: "reject" } }]);
-  });
-
-  test("unknown targets and verbs write nothing", async () => {
-    await command("reject ghost", ctxOf());
-    await command("accept", ctxOf());
-    await command("maybe", ctxOf());
-    expect(outcomes()).toEqual([]);
-    expect(notes).toEqual([
-      "no routed decision matches ghost",
-      "no routed decision yet",
-      "usage: /route reject|accept [decision id or agent name]",
-    ]);
-  });
-});
-
 const userPrompt = (text: string) => [{ type: "message", message: { role: "user", content: text } }];
 
 describe("a child finds its decision when omp's id differs from the spawn key", () => {
@@ -507,14 +452,6 @@ describe("a child finds its decision when omp's id differs from the spawn key", 
     handlers.tool_result({ toolName: "task", toolCallId: "d5", details: { progress: [{ id: "Zed", index: 0, agent: "task" }], results: [] } }, ctxOf());
     finish(ctxOf("sub", "Zed"));
     expect(outcomes().map(o => o.decision)).toEqual([id]);
-  });
-
-  test("editing tools in the child mark the record as edited for review matching", async () => {
-    const id = await routed("d6", "Fix", "patch it");
-    const child = ctxOf("sub", "Fix-3", userPrompt("patch it"));
-    mount().tool_result({ toolName: "edit", input: {}, isError: false }, child);
-    handlers.tool_result({ toolName: "task", toolCallId: "rv", details: { results: [{ id: "Rev", index: 0, agent: "reviewer", exitCode: 0, task: "look at the diff", output: "PASS\nlooks right" }] } }, ctxOf());
-    expect(outcomes()).toEqual([{ v: 1, decision: id, kind: "route", signals: { reviewer: "PASS" } }]);
   });
 });
 
@@ -602,56 +539,7 @@ describe("async jobs", () => {
     await handlers.before_subagent_spawn(spawn("a3", 0, { spawnKey: "Fix~2" }), ctxOf());
     expect(outcomes().filter(o => o.signals.rejected_by)).toEqual([]);
   });
-
-  test("an async reviewer's verdict reaches the decision its assignment names", async () => {
-    const id = await dispatched();
-    handlers.tool_call({ toolName: "task", toolCallId: "a4", input: flat({ name: "Rev", agent: "reviewer", task: `check decision ${id}` }) });
-    handlers.tool_result({ toolName: "task", toolCallId: "a4", details: { progress: [{ id: "Rev", index: 0, agent: "reviewer", assignment: `check decision ${id}` }], results: [] } }, ctxOf());
-    handlers.message_end(asyncResult([{ jobId: "Rev", type: "task", status: "completed", agentId: "Rev" }], "<system-notice>\n<task-result>\nPASS\nall good\n</task-result>"), ctxOf());
-    expect(outcomes().filter(o => o.signals.reviewer)).toEqual([{ v: 1, decision: id, kind: "route", signals: { reviewer: "PASS" } }]);
-  });
 });
-
-describe("reviewer verdicts", () => {
-  async function routed(call: string, name: string) {
-    verdict = ok(["routine", 0.9]);
-    handlers.tool_call({ toolName: "task", toolCallId: call, input: flat({ name }) });
-    await handlers.before_subagent_spawn(spawn(call, 0, { spawnKey: name }), ctxOf());
-    return decisions().at(-1).id;
-  }
-  const reviewed = (agent: string, output: string, task: string) =>
-    handlers.tool_result({ toolName: "task", toolCallId: `rv${n++}`, details: { results: [{ id: "R", index: 0, agent, exitCode: 0, task, output }] } }, ctxOf());
-  const verdicts = () => outcomes().filter(o => o.signals.reviewer).map(o => [o.decision, o.signals.reviewer]);
-
-  test("the decision id in the assignment wins, then the child's name, then the latest edited child", async () => {
-    const a = await routed("v1", "Alpha");
-    const b = await routed("v2", "Beta");
-    reviewed("reviewer", "CHANGES_NEEDED\nbug", `review ${a}`);
-    reviewed("verifier", "PASS", "verify what Alpha did");
-    reviewed("security-reviewer", "Notes\nVerdict: CHANGES_NEEDED", "audit Beta");
-    expect(verdicts()).toEqual([[a, "CHANGES_NEEDED"], [a, "PASS"], [b, "CHANGES_NEEDED"]]);
-  });
-
-  test("with no match and no edited child, nothing is recorded; names match whole words only", async () => {
-    await routed("v3", "Fix");
-    reviewed("reviewer", "PASS", "review the prefix handling");
-    expect(verdicts()).toEqual([]);
-  });
-
-  test("replies without a verdict, and agents that are not reviewers, record nothing", async () => {
-    const a = await routed("v4", "Alpha");
-    reviewed("reviewer", "Looks fine to me, PASS from my side", `review ${a}`);
-    reviewed("task", "PASS", `review ${a}`);
-    expect(verdicts()).toEqual([]);
-  });
-
-  test("a tests-passed verdict line mid-reply counts as Verdict:", async () => {
-    const a = await routed("v5", "Alpha");
-    reviewed("reviewer", "Summary\n\n**Verdict: PASS**\n", `review ${a}`);
-    expect(verdicts()).toEqual([[a, "PASS"]]);
-  });
-});
-
 describe("wait results", () => {
   const waitJob = (id: string, status: string, agent: string, output: string, extra: any = {}) => ({
     op: "wait",
@@ -715,32 +603,6 @@ describe("wait results", () => {
     expect(outcomes()).toEqual([
       { v: 1, decision: id, kind: "route", signals: { exit_code: 0, aborted: false, duration_ms: 9509, model: "agentgateway/amazon-ergo-1.0:high" } },
     ]);
-  });
-
-  test("the reviewer's verdict in a wait result lands on the retried child it names", async () => {
-    const first = await dispatched("w4", "Flaky");
-    handlers.tool_result(wait(waitJob("Flaky", "failed", "task", "forced failure")), ctxOf());
-    handlers.tool_call({ toolName: "task", toolCallId: "w5", input: flat({ name: "Flaky~2", task: "create flaky.txt" }) });
-    await handlers.before_subagent_spawn(spawn("w5", 0, { spawnKey: "Flaky~2" }), ctxOf());
-    const retry = decisions().at(-1).id;
-    expect(decisions().at(-1).links.retry_of).toBe(first);
-
-    const child = ctxOf("sub", "Flaky2", userPrompt("create flaky.txt"));
-    mount().tool_result({ toolName: "edit", input: {}, isError: false }, child);
-
-    handlers.tool_call({ toolName: "task", toolCallId: "w6", input: flat({ name: "ReviewFlaky", agent: "reviewer", task: "Review Flaky~2: it should create flaky.txt." }) });
-    const review = waitJob("ReviewFlaky", "completed", "reviewer", "CHANGES_NEEDED\nflaky.txt:1 contains only “ok” and provides no evidence that retry worked.", { resolvedModel: "agentgateway/gpt-6.1-sol:medium" });
-    expect(handlers.tool_result(wait(review), ctxOf())).toBeUndefined();
-    expect(outcomes().filter(o => o.signals.reviewer)).toEqual([{ v: 1, decision: retry, kind: "route", signals: { reviewer: "CHANGES_NEEDED" } }]);
-    expect(outcomes().filter(o => o.signals.rejected_by)).toEqual([{ v: 1, decision: first, kind: "route", signals: { rejected_by: retry } }]);
-  });
-
-  test("a reviewer naming no routed child falls back to the latest edited child", async () => {
-    const id = await dispatched("w7", "Fix");
-    mount().tool_result({ toolName: "write", input: {}, isError: false }, ctxOf("sub", "Fix", userPrompt("do the thing")));
-    handlers.tool_call({ toolName: "task", toolCallId: "w8", input: flat({ name: "Rev", agent: "verifier", task: "check the latest change" }) });
-    handlers.tool_result(wait(waitJob("Rev", "completed", "verifier", "Summary\nVerdict: PASS")), ctxOf());
-    expect(outcomes().filter(o => o.signals.reviewer)).toEqual([{ v: 1, decision: id, kind: "route", signals: { reviewer: "PASS" } }]);
   });
 });
 
@@ -824,11 +686,6 @@ describe("live-session regressions", () => {
     run.agent_end({ messages: [{ role: "assistant", stopReason: "stop", model: "gemini-4-neon", provider: "agentgateway", usage: {} }] }, child);
     expect(outcomes().map(o => [o.decision, o.signals.exit_code, o.signals.model])).toEqual([[open.id, 0, "agentgateway/gemini-4-neon"]]);
 
-    handlers.tool_call({ toolName: "task", toolCallId: "o2", input: { context: "task agent Flaky-2 wrote it", tasks: [{ agent: "reviewer", name: "ReviewFlaky", task: "review flaky.txt", solutionSpace: "reply" }] } });
-    const reviewed = handlers.tool_result({ toolName: "wait", toolCallId: "ow", details: { op: "wait", jobs: [{ id: "ReviewFlaky", type: "task", status: "completed", agentUrlId: "ReviewFlaky", durationMs: 1, resultText: '<task-result id="ReviewFlaky" agent="reviewer" status="completed">\n<output>\nCHANGES_NEEDED\nonly ok\n</output>\n</task-result>' }] } }, ctxOf());
-    expect(reviewed).toBeUndefined();
-    expect(outcomes().filter(o => o.signals.reviewer)).toEqual([{ v: 1, decision: open.id, kind: "route", signals: { reviewer: "CHANGES_NEEDED" } }]);
-
     bind("o1", "Flaky-2");
     const line = handlers.tool_result({ toolName: "wait", toolCallId: "ow2", details: { op: "wait", jobs: [{ id: "Flaky-2", type: "task", status: "failed", agentUrlId: "Flaky-2" }] } }, ctxOf());
     expect(line.additionalContext).toBe("task Flaky failed (exit 1); retry it as name Flaky~2 to run it one tier up.");
@@ -837,30 +694,13 @@ describe("live-session regressions", () => {
     expect(retry.action).toMatchObject({ model: "gw/neon", tier: "standard" });
     expect(retry.links.retry_of).toBe(open.id);
   });
-
-  test("a verdict about Flaky-2 does not land on Flaky: the longest name wins, then the child that edited", async () => {
-    verdict = ok(["routine", 0.9]);
-    await spawnOne("b1", "Flaky");
-    bind("b1", "Flaky");
-    const second = await spawnOne("b2", "Flaky");
-    bind("b2", "Flaky-2");
-    mount().tool_result({ toolName: "edit", input: {}, isError: false }, ctxOf("sub", "Flaky-2", userPrompt("Create the file flaky.txt containing ok")));
-    const verdictFor = (call: string, context: string, task: string, expected: string) => {
-      handlers.tool_call({ toolName: "task", toolCallId: call, input: { context, tasks: [{ agent: "reviewer", name: `Rev${call}`, task, solutionSpace: "reply" }] } });
-      handlers.tool_result({ toolName: "wait", toolCallId: `${call}w`, details: { op: "wait", jobs: [{ id: `Rev${call}`, type: "task", status: "completed", agentUrlId: `Rev${call}`, resultText: '<task-result agent="reviewer" status="completed">\n<output>\nCHANGES_NEEDED\nno\n</output>\n</task-result>' }] } }, ctxOf());
-      expect(outcomes().filter(o => o.signals.reviewer).at(-1).decision).toBe(expected);
-    };
-    verdictFor("b3", "Step 3 task agent Flaky-2 created flaky.txt containing ok", "review flaky.txt", second.id);
-    verdictFor("b4", "Flaky was cancelled before it did anything", "review flaky.txt", second.id);
-    verdictFor("b5", "Flaky-2 and Flaky both ran", "review", second.id);
-  });
 });
 
-describe("fixed arms", () => {
+describe("fixed models", () => {
   const assistant = (extra: any = {}) => ({
     role: "assistant",
     provider: "gw",
-    model: "sol1",
+    model: "sol",
     stopReason: "stop",
     usage: { input: 10, output: 5, cacheWrite: 0, cost: { total: 0.03 } },
     ...extra,
@@ -870,93 +710,33 @@ describe("fixed arms", () => {
     ctx.agent.name = "reviewer";
     return ctx;
   };
-  async function reviewerSpawn(call: string, name: string, task: string, parent = ctxOf()) {
-    handlers.tool_call({ toolName: "task", toolCallId: call, input: batch(item({ agent: "reviewer", name, task })) });
-    const r = await handlers.before_subagent_spawn(spawn(call, 0, { agent: "reviewer", spawnKey: name }), parent);
+  async function reviewerSpawn(call: string, name: string, task: string, agent = "reviewer") {
+    handlers.tool_call({ toolName: "task", toolCallId: call, input: batch(item({ agent, name, task })) });
+    const r = await handlers.before_subagent_spawn(spawn(call, 0, { agent, spawnKey: name }), ctxOf());
     return { r, decision: decisions().at(-1) };
   }
-  const sentAuthors = () => JSON.parse(readFileSync(join(dir, "stdin"), "utf8")).authors;
-  async function taskSpawn(call: string, name: string, task: string) {
-    verdict = ok(["routine", 0.9]);
-    handlers.tool_call({ toolName: "task", toolCallId: call, input: flat({ name, task }) });
-    await handlers.before_subagent_spawn(spawn(call, 0, { spawnKey: name }), ctxOf());
-    return decisions().at(-1).id;
-  }
-  const bindRow = (call: string, id: string, agent: string) =>
-    handlers.tool_result({ toolName: "task", toolCallId: call, details: { progress: [{ id, index: 0, agent }], results: [] } }, ctxOf());
-  const reviewJob = (id: string, output: string, status = "completed") => ({
-    toolName: "wait",
-    toolCallId: `fw${n++}`,
-    details: { op: "wait", jobs: [{ id, type: "task", status, agentUrlId: id, durationMs: 3, resultText: `<task-result id="${id}" agent="reviewer" status="${status}">\n<output>\n${output}\n</output>\n</task-result>` }] },
-  });
 
-  test("a reviewer skips the classifier and is placed as a review", async () => {
-    const { r, decision } = await reviewerSpawn("x1", "Rev", "review the diff");
-    expect(r).toEqual({ model: "gw/sol1", note: "Routed to gw/sol1 by uniform pick (placed)." });
+  test("reviewers and fixed kinds take the configured model without the classifier or paddock", async () => {
+    await load(join(dir, "missing-binary"), { fixed: { reviewer: "gw/sol", sonic: "gw/neon" } });
+    for (const [i, agent] of ["reviewer", "verifier", "security-reviewer"].entries()) {
+      const { r, decision } = await reviewerSpawn(`x${i}`, `Rev${i}`, "review the diff", agent);
+      expect(r).toEqual({ model: "gw/sol", note: "Routed to gw/sol (fixed model for reviewer)." });
+      expect(decision.action).toEqual({ model: "gw/sol", tier: "fixed:reviewer", basis: "fixed model for reviewer" });
+      expect(decision.classifier).toBeUndefined();
+    }
+    const { r, decision } = await reviewerSpawn("x3", "Quick", "look", "sonic");
+    expect(r.model).toBe("gw/neon");
+    expect(decision.action.tier).toBe("fixed:sonic");
     expect(completions).toEqual([]);
-    expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8"))).toEqual({
-      intervention: "route/1",
-      seed: "Rev",
-      facts: { review: true, security: false, design: false, code: false, mutates: false, confidence: 1 },
-      floor: 0.7,
-      tiers: ROUTING.tiers,
-      reviewers: ["gw/sol1", "gw/sol2"],
-      authors: [],
-    });
-    expect(decision).toMatchObject({
-      kind: "route",
-      variant: "gw/sol1",
-      action: { model: "gw/sol1", tier: "fixed:reviewer", policy: "uniform", stats: {}, basis: "placed" },
-      input: { task: "review the diff", agent: "reviewer", name: "Rev" },
-      links: { spawn_key: "Rev" },
-    });
-    expect(decision.classifier).toBeUndefined();
   });
 
-  test("a review names its authors: the matched worker, the parent when it edited the same files, else the whole diff", async () => {
-    await taskSpawn("a1", "Fix", "patch the lexer");
-    mount().tool_result({ toolName: "edit", input: {}, details: { path: "/repo/lexer.go" }, isError: false }, ctxOf("sub", "Fix", userPrompt("patch the lexer")));
-    await reviewerSpawn("a2", "Rev", "review what Fix did");
-    expect(sentAuthors()).toEqual(["gw/hydrogen"]);
-    await reviewerSpawn("a3", "Rev2", "review the current working-tree diff");
-    expect(sentAuthors()).toEqual(["gw/hydrogen"]);
-    await reviewerSpawn("a3b", "Rev2b", "audit docs/guide.md and https://github.com/o/r/pull/1");
-    expect(sentAuthors()).toEqual([]);
-    const main = { ...ctxOf(), model: { provider: "gw", id: "neon" } };
-    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/lexer.go" }, isError: false }, main);
-    await reviewerSpawn("a4", "Rev3", "review lexer.go", main);
-    expect(sentAuthors()).toEqual(["gw/hydrogen", "gw/neon"]);
-    await reviewerSpawn("a5", "Rev4", "review lexer.go", ctxOf());
-    expect(sentAuthors()).toEqual([]);
-    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/parser.go" }, isError: false }, main);
-    await reviewerSpawn("a6", "Rev5", "review parser.go", main);
-    expect(sentAuthors()).toEqual(["gw/neon"]);
-    await reviewerSpawn("a7", "Rev6", "review the uncommitted diff", main);
-    expect(sentAuthors()).toEqual(["gw/hydrogen", "gw/neon"]);
-  });
-
-  test("explicit models, other agents and eval spawns are left alone; task agents still classify", async () => {
+  test("explicit models, other agents and eval spawns are left alone", async () => {
     handlers.tool_call({ toolName: "task", toolCallId: "x2", input: batch(item({ agent: "reviewer", model: "x/y" })) });
     expect(await handlers.before_subagent_spawn(spawn("x2", 0, { agent: "reviewer" }), ctxOf())).toBeUndefined();
     handlers.tool_call({ toolName: "task", toolCallId: "x3", input: flat({ agent: "explore" }) });
     expect(await handlers.before_subagent_spawn(spawn("x3", 0, { agent: "explore" }), ctxOf())).toBeUndefined();
     expect(await handlers.before_subagent_spawn(spawn("x3", 0, { agent: "reviewer", invocationKind: "eval" }), ctxOf())).toBeUndefined();
     expect(decisions()).toEqual([]);
-    verdict = ok(["routine", 0.9]);
-    handlers.tool_call({ toolName: "task", toolCallId: "x4", input: flat() });
-    await handlers.before_subagent_spawn(spawn("x4"), ctxOf());
-    expect(completions).toHaveLength(1);
-    expect(decisions()[0].action.tier).toBe("routine");
-  });
-
-  test("a pick failure fails open, records the decision, and the child's outcome still attaches", async () => {
-    await load(join(dir, "missing-binary"));
-    const { r, decision } = await reviewerSpawn("x5", "Rev", "review the diff");
-    expect(r).toBeUndefined();
-    expect(decision.action).toEqual({ model: "", fail_open: true, reason: "paddock route pick failed" });
-    const child = reviewerCtx("Rev", "review the diff");
-    mount().agent_end({ messages: [assistant()] }, child);
-    expect(outcomes().map(o => [o.decision, o.signals.exit_code])).toEqual([[decision.id, 0]]);
   });
 
   test("the reviewer child's own outcome lands on its decision", async () => {
@@ -967,137 +747,30 @@ describe("fixed arms", () => {
     run.agent_end({ messages: [assistant(), assistant()] }, child);
     expect(outcomes()).toHaveLength(1);
     expect(outcomes()[0]).toMatchObject({ decision: decision.id, kind: "route" });
-    expect(outcomes()[0].signals).toMatchObject({ exit_code: 0, aborted: false, cost_usd: 0.06, tokens: 30, requests: 2, model: "gw/sol1" });
-  });
-
-  test("a verdict writes the reviewer outcome on the reviewed decision and on the reviewer's own", async () => {
-    const reviewed = await taskSpawn("x7", "Alpha", "write alpha.txt");
-    bindRow("x7", "Alpha", "task");
-    const { decision } = await reviewerSpawn("x8", "Rev", "Review Alpha's change");
-    bindRow("x8", "Rev", "reviewer");
-    handlers.tool_result(reviewJob("Rev", "CHANGES_NEEDED\nalpha.txt is empty"), ctxOf());
-    expect(outcomes()).toEqual([
-      { v: 1, decision: reviewed, kind: "route", signals: { reviewer: "CHANGES_NEEDED" } },
-      { v: 1, decision: decision.id, kind: "route", signals: { reviewer: "CHANGES_NEEDED", reviewed } },
-      { v: 1, decision: decision.id, kind: "route", signals: { exit_code: 0, aborted: false, duration_ms: 3 } },
-    ]);
-  });
-
-  test("a verdict with no target still lands on the reviewer's own decision, reviewed empty", async () => {
-    const { decision } = await reviewerSpawn("x9", "Rev", "Review something unnamed");
-    bindRow("x9", "Rev", "reviewer");
-    handlers.tool_result(reviewJob("Rev", "PASS"), ctxOf());
-    expect(outcomes().filter(o => o.signals.reviewer)).toEqual([
-      { v: 1, decision: decision.id, kind: "route", signals: { reviewer: "PASS", reviewed: "" } },
-    ]);
-  });
-
-  test("the sync task result does the same, and a reviewer never reviews itself", async () => {
-    const reviewed = await taskSpawn("y1", "Alpha", "write alpha.txt");
-    const { decision } = await reviewerSpawn("y2", "Rev", "Review Alpha and Rev");
-    handlers.tool_result({ toolName: "task", toolCallId: "y2", details: { results: [{ id: "Rev", index: 0, agent: "reviewer", exitCode: 0, task: "Review Alpha and Rev", output: "Verdict: PASS" }] } }, ctxOf());
-    expect(outcomes().filter(o => o.signals.reviewer)).toEqual([
-      { v: 1, decision: reviewed, kind: "route", signals: { reviewer: "PASS" } },
-      { v: 1, decision: decision.id, kind: "route", signals: { reviewer: "PASS", reviewed } },
-    ]);
+    expect(outcomes()[0].signals).toMatchObject({ exit_code: 0, aborted: false, cost_usd: 0.06, tokens: 30, requests: 2, model: "gw/sol" });
   });
 
   test("a failed reviewer records its failure and gets no retry line", async () => {
     const { decision } = await reviewerSpawn("y3", "Rev", "review");
-    bindRow("y3", "Rev", "reviewer");
-    expect(handlers.tool_result(reviewJob("Rev", "crashed", "failed"), ctxOf())).toBeUndefined();
+    handlers.tool_result({ toolName: "task", toolCallId: "y3", details: { progress: [{ id: "Rev", index: 0, agent: "reviewer" }], results: [] } }, ctxOf());
+    const failed = { toolName: "wait", toolCallId: "y3w", details: { op: "wait", jobs: [{ id: "Rev", type: "task", status: "failed", agentUrlId: "Rev", durationMs: 3 }] } };
+    expect(handlers.tool_result(failed, ctxOf())).toBeUndefined();
     expect(outcomes()).toEqual([{ v: 1, decision: decision.id, kind: "route", signals: { exit_code: 1, aborted: false, duration_ms: 3 } }]);
-    handlers.tool_call({ toolName: "task", toolCallId: "y4", input: flat({ agent: "reviewer", name: "Rev~2", task: "review" }) });
-    await handlers.before_subagent_spawn(spawn("y4", 0, { agent: "reviewer", spawnKey: "Rev~2" }), ctxOf());
-    expect(decisions().at(-1).action.tier).toBe("fixed:reviewer");
+    await reviewerSpawn("y4", "Rev~2", "review");
     expect(decisions().at(-1).links.retry_of).toBeUndefined();
   });
 });
 
-describe("the parent grades a child that returned cleanly", () => {
-  const turn = () => handlers.message_end({ message: { role: "assistant", content: [] } }, ctxOf());
-  const turns = (k: number) => Array.from({ length: k }, turn);
-  const grades = (id: string) => outcomes().filter(o => o.decision === id).slice(1).map(o => o.signals);
-
-  async function returned(childEvents: any[], exitCode = 0) {
-    handlers.tool_call({ toolName: "task", toolCallId: "g1", input: flat({ name: "Fix" }) });
-    await handlers.before_subagent_spawn(spawn("g1", 0, { spawnKey: "Fix" }), ctxOf());
-    const child = ctxOf("sub", "Fix");
-    for (const e of childEvents) handlers.tool_result({ isError: false, ...e }, child);
-    handlers.tool_result({ toolName: "task", toolCallId: "g1", details: { results: [{ id: "Fix", index: 0, exitCode }] } }, ctxOf());
-    return decisions()[0].id;
-  }
-
-  const editA = { toolName: "edit", input: {}, details: { path: "/repo/a.go" } };
-
-  test("the parent edits a file the child changed: rework fails, once", async () => {
-    const id = await returned([editA]);
-    turn();
-    handlers.tool_result({ toolName: "edit", input: {}, details: { perFileResults: [{ path: "b.go" }, { path: "a.go" }] }, isError: false }, ctxOf());
-    turns(10);
-    expect(grades(id)).toEqual([{ rework: "fail", reworked: "/repo/a.go" }]);
-  });
-
-  test("the parent moves on: rework passes once the window of 5 turns closes", async () => {
-    const id = await returned([editA]);
-    turns(5);
-    handlers.tool_result({ toolName: "write", input: { path: "b.go" }, details: {}, isError: false }, ctxOf());
-    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: true }, ctxOf());
-    expect(grades(id)).toEqual([]);
-    turns(3);
-    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, ctxOf());
-    expect(grades(id)).toEqual([{ rework: "pass" }]);
-  });
-
-  test("the parent's first check after the child fails it; later checks write nothing", async () => {
-    const id = await returned([editA]);
-    handlers.tool_result({ toolName: "bash", input: { command: "git diff a.go" }, details: { exitCode: 0 }, isError: false }, ctxOf());
-    handlers.tool_result({ toolName: "bash", input: { command: "cd src && go test ./..." }, details: { exitCode: 1 }, isError: false }, ctxOf());
-    handlers.tool_result({ toolName: "bash", input: { command: "go test ./..." }, details: { exitCode: 0 }, isError: false }, ctxOf());
-    turns(6);
-    expect(grades(id)).toEqual([{ tests: { ran: true, passed: false, command: "cd src && go test ./..." } }, { rework: "pass" }]);
-  });
-
-  test("a read-only child whose paths the parent searches again fails rediscovery", async () => {
-    const id = await returned([
-      { toolName: "read", input: { path: "src/x.go:10-20" } },
-      { toolName: "grep", input: { pattern: "Verdict", path: "src/cost" } },
-    ]);
-    handlers.tool_result({ toolName: "read", input: { path: "src/x.go" }, details: {}, isError: false }, ctxOf());
-    handlers.tool_result({ toolName: "grep", input: { pattern: "Other" }, details: {}, isError: false }, ctxOf());
-    expect(grades(id)).toEqual([]);
-    handlers.tool_result({ toolName: "grep", input: { pattern: "Verdict", path: "src/cost;!**/*_test.go" }, details: {}, isError: false }, ctxOf());
-    turns(6);
-    expect(grades(id)).toEqual([{ rediscovery: "fail", rediscovered: "/repo/src/cost" }]);
-  });
-
-  test("a read-only child passes when the parent only reruns its commands", async () => {
-    const id = await returned([{ toolName: "bash", input: { command: "git status" }, details: { exitCode: 0 } }]);
-    handlers.tool_result({ toolName: "bash", input: { command: "git status" }, details: { exitCode: 0 }, isError: false }, ctxOf());
-    turns(6);
-    expect(grades(id)).toEqual([{ rediscovery: "pass" }]);
-  });
-
-  test("a crashed child opens no window: its exit code alone grades it", async () => {
-    const id = await returned([editA], 1);
-    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, ctxOf());
-    turns(6);
-    expect(grades(id)).toEqual([]);
-  });
-
-  test("a record spawned before a hot reload still gets its outcome, and no window", async () => {
-    handlers.tool_call({ toolName: "task", toolCallId: "g1", input: flat({ name: "Fix" }) });
-    await handlers.before_subagent_spawn(spawn("g1", 0, { spawnKey: "Fix" }), ctxOf());
-    const record = shared.records[0];
-    for (const key of ["paths", "seen", "window", "graded"]) delete record[key];
+describe("hot reload", () => {
+  test("a record spawned by the previous version of the extension still gets its outcome", async () => {
+    const previous = { decision: "ab".repeat(8), tier: "routine", model: "gw/hydrogen", agent: "task", name: "Fix", callId: "g1", index: 0, spawnKey: "Fix", parent: "", task: "do it", agentId: "", edited: false, paths: new Set(), seen: new Set(), window: null, graded: false };
+    shared = { records: [previous], tasks: new Map(), named: [], settled: new Set() };
     handlers = mount();
-    handlers.tool_result({ isError: false, ...editA }, ctxOf("sub", "Fix"));
+    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, ctxOf("sub", "Fix"));
     handlers.tool_result({ toolName: "task", toolCallId: "g1", details: { results: [{ id: "Fix", index: 0, exitCode: 0 }] } }, ctxOf());
-    handlers.tool_result({ toolName: "edit", input: {}, details: { path: "/repo/a.go" }, isError: false }, ctxOf());
-    turns(6);
     expect(outcomes()).toEqual([
-      { v: 1, decision: record.decision, kind: "route", signals: { exit_code: 0, aborted: false, cost_usd: 0, tokens: 0, requests: 0, duration_ms: 0, model: "gw/hydrogen" } },
+      { v: 1, decision: previous.decision, kind: "route", signals: { exit_code: 0, aborted: false, cost_usd: 0, tokens: 0, requests: 0, duration_ms: 0, model: "gw/hydrogen" } },
     ]);
-    expect(record.edited).toBe(true);
+    expect(previous.edited).toBe(true);
   });
 });

@@ -85,7 +85,6 @@ CREATE TABLE IF NOT EXISTS messages (
 	sha        TEXT NOT NULL DEFAULT '',
 	status     TEXT NOT NULL DEFAULT '',
 	body       TEXT NOT NULL,
-	proof      TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room, id);

@@ -314,33 +314,6 @@ func routeFixture(f *fixture) {
 	f.put(ompSub, a.lines[13:]...)
 }
 
-func TestArmStatsCountsVerifiedPassedAndCostPerModel(t *testing.T) {
-	f := newFixture(t)
-	routeFixture(f)
-	f.ingest()
-	l := f.ledger()
-	got, err := l.ArmStats(ctx, "route/1", "routine")
-	must(t, err)
-	const cheap, big = "agentgateway/gemini-4-hydrogen", "agentgateway/claude-opus-5-5"
-	want := map[string]ArmStat{
-		cheap: {N: 10, Verified: 8, Passed: 3, CostUSD: 0.5 + 0.25 + 0.125 + 0.0625 + 1 + 0.03125 + 2 + 4 + 0.0078125},
-		big:   {N: 1, Verified: 1, Passed: 1, CostUSD: 16},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("ArmStats = %+v, want %+v", got, want)
-	}
-	for model, w := range want {
-		if got[model] != w {
-			t.Errorf("%s = %+v, want %+v", model, got[model], w)
-		}
-	}
-	none, err := l.ArmStats(ctx, "route/9", "routine")
-	must(t, err)
-	if len(none) != 0 {
-		t.Errorf("unknown intervention = %+v, want none", none)
-	}
-}
-
 func TestInterventionRowsFollowConfigVersions(t *testing.T) {
 	f := newFixture(t)
 	clock := time.UnixMilli(1_000_000)
@@ -495,12 +468,12 @@ func TestReportBuildsExactFiguresFromTheLedger(t *testing.T) {
 	}
 }
 
-func TestReportByInterventionComparesVariantsAndGuardRefetches(t *testing.T) {
+func TestReportByInterventionComparesVariants(t *testing.T) {
 	f := newFixture(t)
 	routeFixture(f)
 	var a armFixture
 	for _, id := range []string{"g1", "g2", "g3"} {
-		a.lines = append(a.lines, ompCustom("c-"+id, "2026-12-09T10:10:00.000Z", "paddock.decision", decision(id, "guard.reduce", "guard.reduce/1", "reduce", "", "")))
+		a.lines = append(a.lines, ompCustom("c-"+id, "2026-12-09T10:10:00.000Z", "paddock.decision", decision(id, "guard.block", "guard.block/1", "block", "", "")))
 	}
 	a.outcome("g1", "10:20:00", m{"refetch": true})
 	a.outcome("g2", "10:20:00", m{"refetch": false})
@@ -523,25 +496,22 @@ func TestReportByInterventionComparesVariantsAndGuardRefetches(t *testing.T) {
 		t.Fatalf("variants = %d, want 5: %s", len(byKey), buf.String())
 	}
 	c := byKey["route/1|"+cheap]
-	if c.N != 10 || c.Verified != 8 || c.Passed != 3 {
+	if c.N != 10 || c.Verified != 6 || c.Passed != 1 {
 		t.Errorf("cheap counts = %+v", c)
 	}
-	approx(t, "cheap pass rate", *c.PassRate, 3.0/8)
+	approx(t, "cheap pass rate", *c.PassRate, 1.0/6)
 	approx(t, "cheap $", c.CostUSD, 7.9765625)
-	approx(t, "cheap $/pass", *c.USDPerPass, 7.9765625/3)
-	approx(t, "cheap wilson low", *c.WilsonLow, 0.1611723377606735)
-	approx(t, "cheap wilson high", *c.WilsonHigh, 0.6520085615952673)
+	approx(t, "cheap $/pass", *c.USDPerPass, 7.9765625)
+	approx(t, "cheap wilson low", *c.WilsonLow, 0.03810557007934287)
+	approx(t, "cheap wilson high", *c.WilsonHigh, 0.5024170841246)
 	b := byKey["route/1|"+big]
 	if b.N != 1 || b.Verified != 1 || b.Passed != 1 || *b.PassRate != 1 || *b.USDPerPass != 16 {
 		t.Errorf("big = %+v", b)
 	}
 	approx(t, "big wilson low", *b.WilsonLow, 0.2698659487840541)
-	if b.RefetchRate != nil {
-		t.Errorf("route row has a refetch rate: %+v", b)
-	}
-	rd := byKey["guard.reduce/1|reduce"]
-	if rd.N != 3 || rd.Outcomes != 2 || rd.Refetches != 1 || *rd.RefetchRate != 0.5 || rd.PassRate != nil || rd.USDPerPass != nil {
-		t.Errorf("reduce row = %+v", rd)
+	rd := byKey["guard.block/1|block"]
+	if rd.N != 3 || rd.PassRate != nil || rd.USDPerPass != nil {
+		t.Errorf("block row = %+v", rd)
 	}
 	if o := byKey["route/1|other"]; o.N != 1 || o.Passed != 1 {
 		t.Errorf("other variant = %+v", o)

@@ -32,7 +32,7 @@ func (omp) Spec() Spec {
 		Name: "omp", Flags: []string{"--omp"}, Bin: "omp", ModelFlag: "--model",
 		Modes: map[Mode][]string{Sandboxed: {"--approval-mode=yolo"}},
 		Judge: func(extension string) []string { return []string{"-e", extension} },
-		Env:   []string{"PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR", "PI_TUI_RESIZE_IN_PLACE", MainDecisionEnv},
+		Env:   []string{"PI_FORCE_IMAGE_PROTOCOL", "PI_NATIVES_DIR", "PI_TUI_RESIZE_IN_PLACE"},
 		// models.yml holds the key command, config.yml the extensions omp loads.
 		Protected: []string{"config.yml", "models.yml", "AGENTS.md", "APPEND_SYSTEM.md",
 			"WATCHDOG.yml", "extensions", "paddock", "skills"},
@@ -168,7 +168,7 @@ func (o omp) Sync(ctx *Ctx) error {
 	guard := ompGuardConfig()
 	routing, routed := ctx.Models.Routing("omp")
 	if !routed {
-		routing = config.Routing{Intervention: "route/1", Agents: []string{}, Order: []string{}, Tiers: map[string][]string{}}
+		routing = config.Routing{Intervention: "route/1", Agents: []string{}, Order: []string{}, Tiers: map[string]string{}}
 	}
 	// models.yaml owns the roles: replace them whole so a role the harness dropped doesn't linger.
 	fsx.Put(cfg, "modelRoles", fsx.OMap(kv...))

@@ -48,8 +48,7 @@ type SpendRow struct {
 
 // VariantRow is one variant of one intervention config version, split by tier for route decisions.
 // Version is the config version the decisions carry, "" for decisions written before versions.
-// Pass rate and its interval are over verified decisions; the refetch figures cover the decisions
-// of guard interventions that have an outcome. FailOpen rows are the decisions that kept omp's
+// Pass rate and its interval are over verified decisions. FailOpen rows are the decisions that kept omp's
 // model. Started and Ended (unix ms) say when the config version was first seen and when it left
 // config.json; both are absent for a version the ledger has no row for.
 type VariantRow struct {
@@ -69,15 +68,6 @@ type VariantRow struct {
 	WilsonHigh   *float64 `json:"wilson_high"`
 	CostUSD      float64  `json:"cost_usd"`
 	USDPerPass   *float64 `json:"usd_per_pass"`
-	Outcomes     int      `json:"outcomes"`
-	Refetches    int      `json:"refetches"`
-	RefetchRate  *float64 `json:"refetch_rate"`
-	// Reviews, ChangesNeeded, ChangesNeededRate and USDPerReview cover reviewer decisions (tier
-	// fixed:reviewer) that reported a verdict, so a reviewer that blocks everything shows.
-	Reviews           int      `json:"reviews"`
-	ChangesNeeded     int      `json:"changes_needed"`
-	ChangesNeededRate *float64 `json:"changes_needed_rate"`
-	USDPerReview      *float64 `json:"usd_per_review"`
 	// GradeBasis counts the verified decisions by the Basis* signal that graded them.
 	GradeBasis map[string]int `json:"grade_basis,omitempty"`
 }
@@ -223,14 +213,6 @@ func (l *Ledger) variants(ctx context.Context, since time.Time) ([]VariantRow, e
 	if err != nil {
 		return nil, err
 	}
-	sessionUSD, err := l.sessionSpend(ctx)
-	if err != nil {
-		return nil, err
-	}
-	grade, err := l.newGrader(ctx, decisions, signals)
-	if err != nil {
-		return nil, err
-	}
 	type key struct {
 		intervention, kind, tier, variant string
 		failOpen                          bool
@@ -242,23 +224,13 @@ func (l *Ledger) variants(ctx context.Context, since time.Time) ([]VariantRow, e
 		g := groups[k]
 		if g == nil {
 			g = &VariantRow{Intervention: d.intervention, Version: d.version, Kind: d.kind, Tier: d.tier, Variant: d.variant, FailOpen: d.failOpen}
-			if c := cfgs.rows[configKey{d.intervention, d.version}]; c != nil {
+			if c := cfgs[configKey{d.intervention, d.version}]; c != nil {
 				g.Started, g.Ended = &c.started, c.ended
 			}
 			groups[k] = g
 		}
 		g.N++
-		sig, hasOutcome := signals[d.id]
-		v := grade.of(d, sig)
-		if d.tier == reviewerTier {
-			switch sig["reviewer"] {
-			case "PASS":
-				g.Reviews++
-			case "CHANGES_NEEDED":
-				g.Reviews++
-				g.ChangesNeeded++
-			}
-		}
+		v := Verdict(signals[d.id])
 		if v.Verified {
 			g.Verified++
 			if g.GradeBasis == nil {
@@ -269,16 +241,7 @@ func (l *Ledger) variants(ctx context.Context, since time.Time) ([]VariantRow, e
 		if v.Passed {
 			g.Passed++
 		}
-		if d.kind == "main.model" {
-			v.CostUSD = sessionUSD[d.harness+"/"+d.session]
-		}
 		g.CostUSD += v.CostUSD
-		if hasOutcome {
-			g.Outcomes++
-			if refetch, _ := sig["refetch"].(bool); refetch {
-				g.Refetches++
-			}
-		}
 	}
 	out := make([]VariantRow, 0, len(groups))
 	for _, g := range groups {
@@ -290,15 +253,6 @@ func (l *Ledger) variants(ctx context.Context, since time.Time) ([]VariantRow, e
 		if g.Passed > 0 {
 			c := g.CostUSD / float64(g.Passed)
 			g.USDPerPass = &c
-		}
-		if strings.HasPrefix(g.Kind, "guard.") && g.Outcomes > 0 {
-			r := float64(g.Refetches) / float64(g.Outcomes)
-			g.RefetchRate = &r
-		}
-		if g.Reviews > 0 {
-			r := float64(g.ChangesNeeded) / float64(g.Reviews)
-			c := g.CostUSD / float64(g.Reviews)
-			g.ChangesNeededRate, g.USDPerReview = &r, &c
 		}
 		out = append(out, *g)
 	}
@@ -318,26 +272,6 @@ func (v VariantRow) sortKey() string {
 		failOpen = "1"
 	}
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%020d\x00%s", v.Intervention, v.Kind, v.Tier, failOpen, v.Variant, started, v.Version)
-}
-
-// sessionSpend is what every request of each session cost, keyed harness/session: a main-model
-// decision owns its whole session.
-func (l *Ledger) sessionSpend(ctx context.Context) (map[string]float64, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT harness || '/' || session, sum(cost_usd) FROM request GROUP BY 1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]float64{}
-	for rows.Next() {
-		var key string
-		var usd float64
-		if err := rows.Scan(&key, &usd); err != nil {
-			return nil, err
-		}
-		out[key] = usd
-	}
-	return out, rows.Err()
 }
 
 // z90 is the two-sided 90% normal quantile.
@@ -386,14 +320,14 @@ func (r Report) WriteText(w io.Writer) error {
 		}
 		fmt.Fprintf(tw, "total\t%d\t\t\t\t\t\t\t\t\t\t%.2f\t\t\n", total.Requests, total.CostUSD)
 	case []VariantRow:
-		fmt.Fprintln(tw, "INTERVENTION\tVERSION\tKIND\tTIER\tVARIANT\tN\tVERIFIED\tPASSED\tPASS-RATE\t90% INTERVAL\t$\t$/PASS\tREFETCH\tCHANGES-NEEDED\t$/REVIEW\tGRADE-BASIS")
+		fmt.Fprintln(tw, "INTERVENTION\tVERSION\tKIND\tTIER\tVARIANT\tN\tVERIFIED\tPASSED\tPASS-RATE\t90% INTERVAL\t$\t$/PASS\tGRADE-BASIS")
 		for _, v := range rows {
 			variant := v.Variant
 			if v.FailOpen {
 				variant = "(fail-open)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%.2f\t%s\t%s\t%s\t%s\t%s\n", v.Intervention, v.Version, v.Kind, v.Tier, variant, v.N, v.Verified, v.Passed,
-				percent(v.PassRate), interval(v.WilsonLow, v.WilsonHigh), v.CostUSD, dollars(v.USDPerPass), refetch(v), changesNeeded(v), dollars(v.USDPerReview), gradeBasis(v.GradeBasis))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%.2f\t%s\t%s\n", v.Intervention, v.Version, v.Kind, v.Tier, variant, v.N, v.Verified, v.Passed,
+				percent(v.PassRate), interval(v.WilsonLow, v.WilsonHigh), v.CostUSD, dollars(v.USDPerPass), gradeBasis(v.GradeBasis))
 		}
 	}
 	return tw.Flush()
@@ -427,21 +361,7 @@ func dollars(d *float64) string {
 	return fmt.Sprintf("%.4f", *d)
 }
 
-func refetch(v VariantRow) string {
-	if v.RefetchRate == nil {
-		return "-"
-	}
-	return fmt.Sprintf("%d/%d (%.1f%%)", v.Refetches, v.Outcomes, *v.RefetchRate*100)
-}
-
-func changesNeeded(v VariantRow) string {
-	if v.ChangesNeededRate == nil {
-		return "-"
-	}
-	return fmt.Sprintf("%d/%d (%.1f%%)", v.ChangesNeeded, v.Reviews, *v.ChangesNeededRate*100)
-}
-
-var basisOrder = []string{BasisManual, BasisCrash, BasisRetry, BasisTests, BasisReviewer, BasisReviewed, BasisRework, BasisRediscovery}
+var basisOrder = []string{BasisCrash, BasisRetry, BasisTests}
 
 func gradeBasis(counts map[string]int) string {
 	var parts []string

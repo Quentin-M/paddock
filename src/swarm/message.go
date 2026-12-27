@@ -2,10 +2,7 @@ package swarm
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -54,19 +51,6 @@ type SendOpts struct {
 	SHA     string
 	Status  string
 	Body    string
-	// TurnToken is the secret the host gave the turn posting this (SWARM_TURN_TOKEN). The post
-	// then carries a proof of it, which the host checks before a verdict grades anything.
-	TurnToken string
-}
-
-// Proof binds a post's content to a turn's token: HMAC-SHA256 over the fields a grade reads.
-// The store is readable from every sandbox, so a copied proof cannot vouch for other content.
-func Proof(token string, o SendOpts) string {
-	mac := hmac.New(sha256.New, []byte(token))
-	for _, f := range []string{o.Room, o.From, o.To, o.CC, o.Kind, o.Status, o.SHA, o.Body} {
-		fmt.Fprintf(mac, "%d:%s;", len(f), f)
-	}
-	return hex.EncodeToString(mac.Sum(nil))
 }
 
 type ReadOpts struct {
@@ -109,10 +93,6 @@ func (s *Store) send(ctx context.Context, opts SendOpts) (Message, error) {
 		}
 	}
 	now := s.nowMs()
-	proof := ""
-	if opts.TurnToken != "" {
-		proof = Proof(opts.TurnToken, opts)
-	}
 	urgentInt := 0
 	if opts.Urgent {
 		urgentInt = 1
@@ -123,9 +103,9 @@ func (s *Store) send(ctx context.Context, opts SendOpts) (Message, error) {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO messages(room, sender, to_list, cc_list, topic, kind, urgent, reply_to, sha, status, body, proof, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			opts.Room, opts.From, opts.To, opts.CC, opts.Topic, opts.Kind, urgentInt, opts.ReplyTo, opts.SHA, opts.Status, opts.Body, proof, now)
+			INSERT INTO messages(room, sender, to_list, cc_list, topic, kind, urgent, reply_to, sha, status, body, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			opts.Room, opts.From, opts.To, opts.CC, opts.Topic, opts.Kind, urgentInt, opts.ReplyTo, opts.SHA, opts.Status, opts.Body, now)
 		if err != nil {
 			return err
 		}

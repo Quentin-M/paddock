@@ -130,14 +130,3 @@ func TestReportGivesTTFTAndDecodePercentilesPerModelAndAgent(t *testing.T) {
 		t.Errorf("day table has decode columns:\n%s", out.String())
 	}
 }
-
-func TestSubagentDecodeP50IsPerModelOverSubagentRequests(t *testing.T) {
-	f := newFixture(t)
-	speedFixture(f)
-	f.ingest()
-	got, err := f.ledger().SubagentDecodeP50(ctx)
-	must(t, err)
-	if len(got) != 1 || got["gw/gemini"] != 150 {
-		t.Errorf("SubagentDecodeP50 = %v, want only gw/gemini at 150", got)
-	}
-}

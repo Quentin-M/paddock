@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/Quentin-M/paddock/agents"
@@ -52,8 +51,8 @@ roles: {default: opus, fast: sonnet, review: sol, router: hydrogen}
 routing:
   classifier: "@router"
   floor: 0.7
-  tiers: {routine: [hydrogen], standard: [neon, sonnet], demanding: [opus]}
-  fixed: {reviewer: [sol]}
+  tiers: {routine: hydrogen, standard: sonnet, demanding: opus}
+  fixed: {reviewer: sol}
 `
 	path := filepath.Join(dir, "models.yaml")
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
@@ -89,8 +88,8 @@ func TestSwarmSpawnRoutesByTheClassifiedTier(t *testing.T) {
 	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":0.9}]}`, http.StatusOK)
 	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "worker", Track: "schema"}
 	routeSwarmSeat(ctx, s, &req)
-	if req.Harness != "omp" || !slices.Contains([]string{"gw/neon", "gw/sonnet"}, req.Model) || req.Decision == "" {
-		t.Fatalf("routed %+v: want omp on a standard arm with a decision", req)
+	if req.Harness != "omp" || req.Model != "gw/sonnet" || req.Decision == "" {
+		t.Fatalf("routed %+v: want omp on the standard model with a decision", req)
 	}
 	j := journal(t, ctx.State)
 	if len(j) != 1 {
@@ -98,8 +97,8 @@ func TestSwarmSpawnRoutesByTheClassifiedTier(t *testing.T) {
 	}
 	routing, _ := ctx.Models.Routing("omp")
 	action := j[0]["action"].(map[string]any)
-	if j[0]["id"] != req.Decision || j[0]["intervention"] != swarm.Intervention || j[0]["version"] != agents.RouteVersion(routing) || action["tier"] != "standard" || action["model"] != req.Model || action["policy"] != "uniform" {
-		t.Fatalf("decision %v does not match the pick %+v", j[0], req)
+	if j[0]["id"] != req.Decision || j[0]["intervention"] != swarm.Intervention || j[0]["version"] != agents.RouteVersion(routing) || action["tier"] != "standard" || action["model"] != req.Model || action["basis"] != "code" {
+		t.Fatalf("decision %v does not match the placement %+v", j[0], req)
 	}
 }
 
@@ -112,7 +111,7 @@ func TestSwarmSpawnBelowTheFloorRunsStandard(t *testing.T) {
 	}
 }
 
-func TestSwarmVerifierDrawsTheReviewerArmsWithoutTheClassifier(t *testing.T) {
+func TestSwarmVerifierRunsTheReviewerWithoutTheClassifier(t *testing.T) {
 	ctx, s, calls := routedCtx(t, "unused", http.StatusOK)
 	req := swarm.SpawnRequest{Room: "r", Agent: "v", Role: "verifier"}
 	routeSwarmSeat(ctx, s, &req)
@@ -124,14 +123,21 @@ func TestSwarmVerifierDrawsTheReviewerArmsWithoutTheClassifier(t *testing.T) {
 	}
 }
 
-func TestSwarmClaudeSpawnDrawsOnlyAnthropicArms(t *testing.T) {
+func TestSwarmClaudeSpawnRunsOnlyAnthropicModels(t *testing.T) {
 	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":1}]}`, http.StatusOK)
-	for i := range 20 {
-		req := swarm.SpawnRequest{Room: "r", Agent: "a" + string(rune('a'+i)), Role: "worker", Harness: "claude"}
-		routeSwarmSeat(ctx, s, &req)
-		if req.Model != "sonnet" {
-			t.Fatalf("claude drew %q", req.Model)
-		}
+	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "worker", Harness: "claude"}
+	routeSwarmSeat(ctx, s, &req)
+	if req.Model != "sonnet" || req.Decision == "" {
+		t.Fatalf("claude routed %+v", req)
+	}
+	req = swarm.SpawnRequest{Room: "r", Agent: "v", Role: "verifier", Harness: "claude"}
+	routeSwarmSeat(ctx, s, &req)
+	if req.Model != "sol" || req.Decision != "" {
+		t.Fatalf("claude verifier %+v: want the review role after failing open", req)
+	}
+	j := journal(t, ctx.State)
+	if a := j[len(j)-1]["action"].(map[string]any); a["fail_open"] != true {
+		t.Fatalf("a non-anthropic reviewer on claude journaled %v", a)
 	}
 }
 
@@ -140,7 +146,7 @@ func TestSwarmSpawnFailsOpenToTheRoleModel(t *testing.T) {
 	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "deep", Harness: "claude"}
 	routeSwarmSeat(ctx, s, &req)
 	if req.Model != "opus" || req.Decision == "" {
-		t.Fatalf("deep %+v: want the demanding arm without the classifier", req)
+		t.Fatalf("deep %+v: want the demanding model without the classifier", req)
 	}
 	req = swarm.SpawnRequest{Room: "r", Agent: "b", Role: "worker"}
 	routeSwarmSeat(ctx, s, &req)

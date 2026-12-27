@@ -137,8 +137,8 @@
   </g>
   <rect x="352" y="466" width="296" height="132" rx="12" fill="none" stroke="#fab387" stroke-width="1.5"/>
   <text x="370" y="496" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#fab387">Model router &amp; cost ledger</text>
-  <text x="370" y="523" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Cheap classifier + A/B tiers</text>
-  <text x="370" y="546" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Thompson sampling &amp; retries</text>
+  <text x="370" y="523" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Cheap classifier, 1 model per tier</text>
+  <text x="370" y="546" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Failed task retries 1 tier up</text>
   <text x="370" y="569" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Cost guards &amp; versioned stats</text>
 
   <!-- Subsystem 3: Swarm -->
@@ -150,5 +150,5 @@
   <text x="686" y="496" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#f5c2e7">Agent swarms</text>
   <text x="686" y="523" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Daemonless SQLite rooms</text>
   <text x="686" y="546" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Sandboxed worktree workers</text>
-  <text x="686" y="569" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Signed verdicts &amp; live board</text>
+  <text x="686" y="569" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#cdd6f4">• Verdicts &amp; live board</text>
 </svg>

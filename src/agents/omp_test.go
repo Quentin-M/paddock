@@ -17,7 +17,6 @@ import (
 
 	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/route"
-	"github.com/Quentin-M/paddock/sys"
 )
 
 func readYAML(t *testing.T, path string) map[string]any {
@@ -432,8 +431,8 @@ func TestGrantsProtectNativeHomes(t *testing.T) {
 func TestOmpSyncRendersCostProgram(t *testing.T) {
 	m := gateway()
 	m.Raw["routing"] = map[string]any{"agents": []any{"task"}, "classifier": "@router", "floor": 0.7,
-		"tiers": map[string]any{"routine": []any{"small"}, "standard": []any{"big"}},
-		"fixed": map[string]any{"reviewer": []any{"big", "small"}}}
+		"tiers": map[string]any{"routine": "small", "standard": "big"},
+		"fixed": map[string]any{"reviewer": "big"}}
 	ctx := fixture(t, m)
 	write(t, filepath.Join(ctx.Root, "rules", "engineering.md"), "RULE-A\n", 0o644)
 	d := (omp{}).Home(ctx)
@@ -493,7 +492,7 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 			t.Errorf("swarm/1 kind = %q, want route", iv.Kind)
 		}
 	}
-	want := []string{"guard.cap/1", "guard.block/1", "guard.reduce/1", "guard.brief/1", "route/1", "swarm/1",
+	want := []string{"guard.cap/1", "guard.block/1", "guard.brief/1", "route/1", "swarm/1",
 		"compaction.subagent/1", "mcp.eval/1", "role.task/1", "context.dedupe/1"}
 	if !slices.Equal(ids, want) {
 		t.Errorf("interventions = %v, want %v", ids, want)
@@ -524,8 +523,8 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRoute := `{"intervention":"route/1","agents":["task"],"classifier":"gw/big","floor":0.7,"timeout_ms":4000,` +
-		`"order":["routine","standard"],"tiers":{"routine":["gw/small"],"standard":["gw/big"]},` +
-		`"fixed":{"reviewer":["gw/big","gw/small"]},"version":"` + versions["route/1"] + `","paddock":`
+		`"order":["routine","standard"],"tiers":{"routine":"gw/small","standard":"gw/big"},` +
+		`"fixed":{"reviewer":"gw/big"},"version":"` + versions["route/1"] + `","paddock":`
 	if !strings.Contains(string(routeCfg), wantRoute) {
 		t.Errorf("route.json = %q, want prefix %s", routeCfg, wantRoute)
 	}
@@ -534,7 +533,6 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantGuard := `{"block":{"intervention":"guard.block/1","version":"` + versions["guard.block/1"] + `","enabled":true},` +
-		`"reduce":{"intervention":"guard.reduce/1","version":"` + versions["guard.reduce/1"] + `","enabled":true},` +
 		`"brief":{"intervention":"guard.brief/1","version":"` + versions["guard.brief/1"] + `","agents":["sonic"]}}`
 	if strings.TrimSpace(string(guardCfg)) != wantGuard {
 		t.Errorf("guard.json = %q, want %s", guardCfg, wantGuard)
@@ -551,7 +549,7 @@ func TestOmpSyncRendersCostProgram(t *testing.T) {
 }
 
 func TestExtVersionChangesWhenOnlyImplSourceChanges(t *testing.T) {
-	r := config.Routing{Intervention: "route/1", Agents: []string{"task"}, Order: []string{"routine"}, Tiers: map[string][]string{"routine": {"gw/small"}}}
+	r := config.Routing{Intervention: "route/1", Agents: []string{"task"}, Order: []string{"routine"}, Tiers: map[string]string{"routine": "gw/small"}}
 	base := RouteVersion(r)
 	if want := extVersion(r, ompRouteTS, ompReloadTS, route.Prompt); base != want {
 		t.Fatalf("RouteVersion = %q, want %q", base, want)
@@ -567,11 +565,11 @@ func TestExtVersionChangesWhenOnlyImplSourceChanges(t *testing.T) {
 	}
 	gBase := ompGuardConfigFor(ompGuardTS, ompReloadTS)
 	gImpl := ompGuardConfigFor(ompGuardTS+"\n// tweak\n", ompReloadTS)
-	if gBase.Block.Version == gImpl.Block.Version || gBase.Reduce.Version == gImpl.Reduce.Version || gBase.Brief.Version == gImpl.Brief.Version {
+	if gBase.Block.Version == gImpl.Block.Version || gBase.Brief.Version == gImpl.Brief.Version {
 		t.Fatalf("guard versions did not change when paddock-guard.ts changed: %+v vs %+v", gBase, gImpl)
 	}
 	gReload := ompGuardConfigFor(ompGuardTS, ompReloadTS+"\n// tweak\n")
-	if gBase.Block.Version == gReload.Block.Version || gBase.Reduce.Version == gReload.Reduce.Version || gBase.Brief.Version == gReload.Brief.Version {
+	if gBase.Block.Version == gReload.Block.Version || gBase.Brief.Version == gReload.Brief.Version {
 		t.Fatalf("guard versions did not change when paddock-reload.ts changed: %+v vs %+v", gBase, gReload)
 	}
 }
@@ -601,7 +599,7 @@ func TestOmpHotReloadLoadersAreByteStableAcrossSyncs(t *testing.T) {
 	// Sync again with a different routing config.
 	m2 := gateway()
 	m2.Raw["routing"] = map[string]any{"agents": []any{"task"}, "classifier": "@router", "floor": 0.85,
-		"tiers": map[string]any{"routine": []any{"small"}, "standard": []any{"big"}}}
+		"tiers": map[string]any{"routine": "small", "standard": "big"}}
 	ctx.Models = m2
 	if err := (omp{}).Sync(ctx); err != nil {
 		t.Fatal(err)
@@ -621,14 +619,14 @@ func TestOmpHotReloadLoadersAreByteStableAcrossSyncs(t *testing.T) {
 	}
 }
 
-func TestRouteVersionFollowsTheFixedArms(t *testing.T) {
+func TestRouteVersionFollowsTheFixedModels(t *testing.T) {
 	base := config.Routing{Intervention: "route/1", Agents: []string{"task"}}
 	a := base
-	a.Fixed = map[string][]string{"reviewer": {"gw/a", "gw/b"}}
+	a.Fixed = map[string]string{"reviewer": "gw/a"}
 	b := base
-	b.Fixed = map[string][]string{"reviewer": {"gw/a", "gw/c"}}
+	b.Fixed = map[string]string{"reviewer": "gw/b"}
 	if costVersion(base) == costVersion(a) || costVersion(a) == costVersion(b) {
-		t.Fatalf("versions %s %s %s: fixed arms must change the version", costVersion(base), costVersion(a), costVersion(b))
+		t.Fatalf("versions %s %s %s: fixed models must change the version", costVersion(base), costVersion(a), costVersion(b))
 	}
 }
 
@@ -639,108 +637,5 @@ func TestCostVersionNamesTheConfig(t *testing.T) {
 	}
 	if b := costVersion(map[string]any{"head": 4, "tail": 8}); a == b {
 		t.Errorf("a changed value kept version %s", a)
-	}
-}
-
-func TestMainABPicksOneModelAndRecordsIt(t *testing.T) {
-	m := gateway()
-	m.Raw["main_ab"] = []any{"big", "rev"}
-	ctx := fixture(t, m)
-	old := pickArm
-	defer func() { pickArm = old }()
-	pickArm = func(n int) int { return 1 }
-	p, err := Prepare(ctx, omp{}, Launch{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Argv[1] != "--model" || p.Argv[2] != "gw/rev" {
-		t.Fatalf("argv = %v", p.Argv)
-	}
-	var d map[string]any
-	if err := json.Unmarshal([]byte(p.Env[MainDecisionEnv]), &d); err != nil {
-		t.Fatal(err)
-	}
-	if d["kind"] != "main.model" || d["intervention"] != "main.model/1" || d["variant"] != "gw/rev" || len(d["id"].(string)) != 16 ||
-		d["version"] != costVersion(mainModelConfig([]string{"gw/big", "gw/rev"})) {
-		t.Errorf("decision = %v", d)
-	}
-	if err := (omp{}).Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	cfgRaw, err := os.ReadFile(filepath.Join(ctx.State, "cost", "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var registered struct {
-		Interventions []struct{ ID, Kind, Version string }
-	}
-	if err := json.Unmarshal(cfgRaw, &registered); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, iv := range registered.Interventions {
-		if iv.ID == "main.model/1" {
-			found = true
-			if iv.Version != d["version"] || iv.Kind != "main.model" {
-				t.Errorf("config.json main.model = %+v, decision version %v", iv, d["version"])
-			}
-		}
-	}
-	if !found {
-		t.Errorf("main.model/1 not registered in config.json: %s", cfgRaw)
-	}
-	for _, args := range [][]string{{"--model", "gw/big"}, {"-m", "gw/big"}, {"--model=gw/big"}, {"--resume", "abc"}, {"--resume=abc"}, {"-r", "abc"}, {"--continue"}, {"-c"}, {"--restore", "abc"}, {"--restore=abc"}} {
-		p, err = Prepare(ctx, omp{}, Launch{Args: args})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, set := p.Env[MainDecisionEnv]; set || !slices.Equal(p.Argv[len(p.Argv)-len(args):], args) || slices.Contains(p.Argv, "gw/rev") {
-			t.Errorf("%v: A/B must stay off, got argv %v, decision %q", args, p.Argv, p.Env[MainDecisionEnv])
-		}
-	}
-}
-
-func TestOmpJava(t *testing.T) {
-	for _, c := range []struct {
-		name, have, found, home, path string
-	}{
-		{name: "keeps JAVA_HOME", have: "/mine", found: "/jdk21", home: "/mine", path: "/usr/bin"},
-		{name: "sets the probed JDK", found: "/jdk21", home: "/jdk21", path: "/jdk21/bin:/usr/bin"},
-		{name: "no JDK", path: "/usr/bin"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			env := sys.Env{"PATH": "/usr/bin"}
-			if c.have != "" {
-				env["JAVA_HOME"] = c.have
-			}
-			ompJava(env, func() string { return c.found })
-			if env["JAVA_HOME"] != c.home || env["PATH"] != c.path {
-				t.Fatalf("JAVA_HOME=%q PATH=%q", env["JAVA_HOME"], env["PATH"])
-			}
-		})
-	}
-}
-
-func TestFindNixJDK21(t *testing.T) {
-	store := t.TempDir()
-	for _, name := range []string{"aaaa-temurin-bin-21.0.12", "bbbb-temurin-bin-21.0.13.1", "cccc-temurin-bin-21.0.13.1.drv"} {
-		if strings.HasSuffix(name, ".drv") {
-			if err := os.WriteFile(filepath.Join(store, name), nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		bin := filepath.Join(store, name, "bin")
-		if err := os.MkdirAll(bin, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(bin, "java"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got := findNixJDK21(store, sys.New(sys.Env{}))
-	want := filepath.Join(store, "bbbb-temurin-bin-21.0.13.1")
-	if got != want {
-		t.Fatalf("findNixJDK21 = %q, want %q", got, want)
 	}
 }

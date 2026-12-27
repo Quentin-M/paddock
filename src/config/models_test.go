@@ -198,18 +198,17 @@ func TestKeyValue(t *testing.T) {
 	}
 }
 
-func TestRoutingAndMainABQualifyModels(t *testing.T) {
+func TestRoutingQualifiesModels(t *testing.T) {
 	d := t.TempDir()
 	write(t, filepath.Join(d, "models.yaml"), models+`routing:
   agents: [task]
   classifier: "@fast"
   floor: 0.7
   tiers:
-    routine: [small, rev]
-    standard: [big]
+    routine: small
+    standard: big
   fixed:
-    reviewer: [rev, big]
-main_ab: [big, small]
+    reviewer: rev
 `)
 	c, err := Load(filepath.Join(d, "models.yaml"), filepath.Join(d, "none"))
 	if err != nil {
@@ -218,20 +217,14 @@ main_ab: [big, small]
 	c.Gateway = Gateway{URL: "https://gw.example"}
 	got, ok := c.Routing("omp")
 	want := Routing{Intervention: "route/1", Agents: []string{"task"}, Classifier: "gw/small:low", Floor: 0.7, TimeoutMS: 4000,
-		Order: []string{"routine", "standard"}, Tiers: map[string][]string{"routine": {"gw/small", "gw/rev"}, "standard": {"gw/big"}},
-		Fixed: map[string][]string{"reviewer": {"gw/rev", "gw/big"}}}
+		Order: []string{"routine", "standard"}, Tiers: map[string]string{"routine": "gw/small", "standard": "gw/big"},
+		Fixed: map[string]string{"reviewer": "gw/rev"}}
 	if !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("routing = %+v, %v; want %+v", got, ok, want)
-	}
-	if ab := c.MainAB("omp"); !reflect.DeepEqual(ab, []string{"gw/big", "gw/small"}) {
-		t.Fatalf("main_ab = %v", ab)
 	}
 	c.Gateway = Gateway{}
 	if _, ok := c.Routing("omp"); ok {
 		t.Fatal("no gateway and no subscription model: nothing to route")
-	}
-	if c.MainAB("omp") != nil {
-		t.Fatal("main_ab without reachable models")
 	}
 }
 
@@ -245,7 +238,7 @@ models:
   big: {}
   nano: {provider: sushi}
 roles: {default: big, local: "nano:high"}
-routing: {tiers: {routine: [nano, big]}}
+routing: {tiers: {routine: nano}}
 `)
 	c, err := Load(filepath.Join(d, "models.yaml"), "")
 	if err != nil {
@@ -261,7 +254,7 @@ routing: {tiers: {routine: [nano, big]}}
 			t.Errorf("%s %s = %q, want %q", tc.agent, tc.role, got, tc.want)
 		}
 	}
-	if r, _ := c.Routing("omp"); !reflect.DeepEqual(r.Tiers["routine"], []string{"sushi/nano", "gw/big"}) {
+	if r, _ := c.Routing("omp"); r.Tiers["routine"] != "sushi/nano" {
 		t.Errorf("routine tier = %v", r.Tiers["routine"])
 	}
 }

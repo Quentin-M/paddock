@@ -51,20 +51,13 @@ class ReviewTests(unittest.TestCase):
     def test_panel_diversity_and_exclusions(self):
         old = {k: os.environ.pop(k, None) for k in ("REVIEW_MODEL", "REVIEW_AUTHOR_MODEL")}
         try:
-            no_route = lambda: []
-            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES, no_route), ["gw/gpt-6.1-sol:high", "gw/claude-opus-5-5:high"])
+            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES), ["gw/gpt-6.1-sol:high"])
             os.environ["REVIEW_AUTHOR_MODEL"] = "claude-opus-5-5[1m]"
-            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES, no_route), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high"])
-            self.assertEqual(rv.resolve_panel("", "", True, lambda: self.ROLES, no_route), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high", "gw/claude-opus-5-5:high"])
-            self.assertEqual(rv.resolve_panel("gw/a, gw/b:low", "", False, lambda: self.ROLES, no_route), ["gw/a:high", "gw/b:low"])
-
-            # Configured fixed.reviewer wins over advisor/slow (no Ergo or Fable on the panel).
-            real_roles = {"default": "gw/gemini-4-neon", "review": "gw/gpt-6.1-sol", "advisor": "gw/amazon-ergo-1.0", "slow": "gw/claude-fable-5-2", "fast": "gw/gemini-helium"}
-            fixed = lambda: ["gw/claude-opus-5-5", "gw/gpt-6.1-sol"]
-            os.environ.pop("REVIEW_AUTHOR_MODEL", None)
-            self.assertEqual(rv.resolve_panel("", "", False, lambda: real_roles, fixed), ["gw/claude-opus-5-5:high", "gw/gpt-6.1-sol:high"])
-            os.environ["REVIEW_AUTHOR_MODEL"] = "claude-opus-5-5[1m]"
-            self.assertEqual(rv.resolve_panel("", "", False, lambda: real_roles, fixed), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high"])
+            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high"])
+            os.environ["REVIEW_AUTHOR_MODEL"] = "gpt-6.1-sol"
+            self.assertEqual(rv.resolve_panel("", "", False, lambda: self.ROLES), ["gw/gemini-4-neon:high"])
+            self.assertEqual(rv.resolve_panel("", "", True, lambda: self.ROLES), ["gw/gpt-6.1-sol:high", "gw/gemini-4-neon:high"])
+            self.assertEqual(rv.resolve_panel("gw/a, gw/b:low", "", False, lambda: self.ROLES), ["gw/a:high", "gw/b:low"])
         finally:
             for k, v in old.items():
                 if v is not None:
@@ -99,7 +92,7 @@ class ReviewTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-q", "-m", "feat"], cwd=repo, check=True)
 
             p = subprocess.run([str(SCRIPT), "run", "--dry-run"], cwd=repo, env=env, text=True, capture_output=True, check=True)
-            self.assertIn("gw/gpt-6.1-sol:high, gw/claude-opus-5-5:high", p.stdout)
+            self.assertIn("[gw/gpt-6.1-sol:high]", p.stdout)
 
             (repo / "a.txt").write_text("v3\n")
             p = subprocess.run([str(SCRIPT), "run", "--dry-run"], cwd=repo, env=env, text=True, capture_output=True, check=True)

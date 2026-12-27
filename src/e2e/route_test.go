@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Quentin-M/paddock/route"
 )
 
 type sessionEntry struct {
@@ -26,7 +28,7 @@ type routeRun struct {
 	outcomeFiles map[string]bool
 }
 
-// runRoute deploys the route hot-reload loader, impl and config JSON with a fake `paddock route pick`
+// runRoute deploys the route hot-reload loader, impl and config JSON with a fake `paddock route place`
 // running pickScript, then runs omp once with prompt in a temp git repo holding files.
 func runRoute(t *testing.T, routing map[string]any, pickScript, prompt string, files map[string]string) routeRun {
 	t.Helper()
@@ -35,7 +37,7 @@ func runRoute(t *testing.T, routing map[string]any, pickScript, prompt string, f
 
 	pick := filepath.Join(tmp, "paddock-bin")
 	must(t, os.WriteFile(pick, []byte("#!/bin/sh\nIN=$(cat)\n"+pickScript+"\n"), 0o755))
-	routing["intervention"], routing["classifier"], routing["floor"], routing["timeout_ms"], routing["paddock"] = "route/1", parent, 0.0, 30000, pick
+	routing["intervention"], routing["classifier"], routing["floor"], routing["timeout_ms"], routing["paddock"], routing["prompt"] = "route/1", parent, 0.0, 30000, pick, route.Prompt
 	if _, ok := routing["version"]; !ok {
 		routing["version"] = "e2e000000001"
 	}
@@ -123,8 +125,8 @@ func TestRouteExtensionRoutesARealSubagent(t *testing.T) {
 	const picked = "agentgateway/gemini-4-neon"
 	run := runRoute(t, map[string]any{
 		"agents": []string{"task"}, "order": []string{"routine", "standard", "demanding"},
-		"tiers": map[string][]string{"routine": {picked}, "standard": {picked}, "demanding": {picked}},
-	}, `echo '{"model":"`+picked+`","policy":"single","stats":{}}'`,
+		"tiers": map[string]string{"routine": picked, "standard": picked, "demanding": picked},
+	}, `echo '{"model":"`+picked+`","tier":"routine","basis":"code"}'`,
 		"Delegate exactly one task to the task agent with the task tool: have it run `echo ok` with bash and yield. Do nothing else yourself, then say done.", nil)
 
 	if len(run.decisions) != 1 || run.decisions[0]["kind"] != "route" {
@@ -155,16 +157,16 @@ func TestRouteExtensionRoutesARealSubagent(t *testing.T) {
 	}
 }
 
-func TestRouteExtensionABsAFixedReviewer(t *testing.T) {
+func TestRouteExtensionRunsTheFixedReviewer(t *testing.T) {
 	if os.Getenv("PADDOCK_E2E_OMP") != "1" {
 		t.Skip("set PADDOCK_E2E_OMP=1 to run omp against a real model")
 	}
 	const arm = "agentgateway/gemini-4-hydrogen"
 	run := runRoute(t, map[string]any{
 		"agents": []string{"task"}, "order": []string{"routine"},
-		"tiers": map[string][]string{"routine": {arm}},
-		"fixed": map[string][]string{"reviewer": {arm, "agentgateway/gemini-4-neon"}},
-	}, `case "$IN" in *fixed:reviewer*) echo '{"model":"`+arm+`","policy":"uniform","stats":{}}';; *) exit 1;; esac`,
+		"tiers": map[string]string{"routine": arm},
+		"fixed": map[string]string{"reviewer": arm},
+	}, `exit 1`,
 		"Delegate exactly one task to the reviewer agent with the task tool: it reads README.txt and replies with PASS on the first line if the file says hello, otherwise CHANGES_NEEDED. Do nothing else yourself, then say done.",
 		map[string]string{"README.txt": "hello\n"})
 
@@ -174,13 +176,13 @@ func TestRouteExtensionABsAFixedReviewer(t *testing.T) {
 	d := run.decisions[0]
 	action, _ := d["action"].(map[string]any)
 	if d["kind"] != "route" || action["tier"] != "fixed:reviewer" || action["model"] != arm || action["fail_open"] != nil || d["classifier"] != nil {
-		t.Fatalf("reviewer was not routed by its fixed arms: %v", d)
+		t.Fatalf("reviewer was not routed to its fixed model: %v", d)
 	}
 	delete(run.outcomeFiles, run.decisionFile)
 	if len(run.outcomeFiles) == 0 {
 		t.Fatal("the reviewer child wrote no paddock.outcome of its own")
 	}
-	var onArm, verdict bool
+	var onArm bool
 	for _, o := range run.outcomes {
 		if o["decision"] != d["id"] {
 			t.Fatalf("outcome for another decision: %v", o)
@@ -189,18 +191,9 @@ func TestRouteExtensionABsAFixedReviewer(t *testing.T) {
 		if m, _ := sig["model"].(string); strings.HasSuffix(m, "gemini-4-hydrogen") {
 			onArm = true
 		}
-		if v, _ := sig["reviewer"].(string); v == "PASS" || v == "CHANGES_NEEDED" {
-			if _, ok := sig["reviewed"]; !ok {
-				t.Fatalf("verdict outcome without reviewed: %v", o)
-			}
-			verdict = true
-		}
 	}
 	if !onArm {
 		t.Fatalf("no outcome reports the reviewer child on %s: %v", arm, run.outcomes)
-	}
-	if !verdict {
-		t.Fatalf("the reviewer's verdict never reached its own decision: %v", run.outcomes)
 	}
 }
 
@@ -226,9 +219,8 @@ func TestRouteExtensionHotReloadsLiveSession(t *testing.T) {
 
 	writeGuardCfg := func(ver string) {
 		cfg := map[string]any{
-			"block":  map[string]any{"intervention": "guard.block/1", "version": ver, "enabled": true},
-			"reduce": map[string]any{"intervention": "guard.reduce/1", "version": ver, "enabled": true},
-			"brief":  map[string]any{"intervention": "guard.brief/1", "version": ver, "agents": []string{"sonic"}},
+			"block": map[string]any{"intervention": "guard.block/1", "version": ver, "enabled": true},
+			"brief": map[string]any{"intervention": "guard.brief/1", "version": ver, "agents": []string{"sonic"}},
 		}
 		b, err := json.Marshal(cfg)
 		must(t, err)

@@ -57,7 +57,7 @@ func runOmpTurn(ctx context.Context, paddockBin string, env []string, req SpawnR
 		argv = append(argv, "--session-id", t.SessionID)
 	}
 
-	cmd, stdin, stdout, err := startTurnCmd(ctx, paddockBin, argv, env, req, t.Token)
+	cmd, stdin, stdout, err := startTurnCmd(ctx, paddockBin, argv, env, req)
 	if err != nil {
 		return err
 	}

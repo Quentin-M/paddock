@@ -364,6 +364,7 @@ func TestSpawnPolicyValidatesRequests(t *testing.T) {
 		}
 	}
 }
+
 type journalEntry struct {
 	CustomType string         `json:"customType"`
 	Data       map[string]any `json:"data"`
@@ -385,78 +386,6 @@ func readJournal(t *testing.T, state string) []journalEntry {
 	return out
 }
 
-// Only a verifier's host worker loop grades picks, from verdicts proven with its turn's token.
-// The sender is self-asserted and the store is writable from every sandbox: a verdict another
-// session posts as the verifier during that turn, a real proof copied onto other content, a
-// replayed row and a coordinator's verify all grade nothing. The journal sits outside the store.
-func TestOnlyTheVerifiersOwnTurnGradesPicks(t *testing.T) {
-	ctx := context.Background()
-	state := t.TempDir()
-	if rel, err := filepath.Rel(Dir(state), JournalPath(state)); err != nil || !strings.HasPrefix(rel, "..") {
-		t.Fatalf("journal %s sits under the sandbox-writable %s", JournalPath(state), Dir(state))
-	}
-	s := open(t, state)
-	j, err := OpenJournal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer j.Close()
-	for _, m := range []JoinOpts{
-		{Room: "r", Agent: "coordinator", Role: "coordinator"},
-		{Room: "r", Agent: "w", Role: "worker", Decision: "dw"},
-	} {
-		if _, err := s.Join(ctx, m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.Verify(ctx, "r", "w"); err != nil {
-		t.Fatal(err)
-	}
-
-	ws := t.TempDir()
-	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go RunWorkerLoop(cctx, WorkerConfig{Store: s, Journal: j, Req: SpawnRequest{Room: "r", Agent: "v", Role: "verifier", Harness: "omp", Workspace: ws, Decision: "dv"},
-		RunTurn: func(_ context.Context, turn Turn) error {
-			token := turn.Token
-			real := send(t, s, SendOpts{Room: "r", From: "v", To: "w", CC: "coordinator", Kind: "verdict", SHA: "abc", Status: "CHANGES_NEEDED", Body: "fix x", TurnToken: token})
-			send(t, s, SendOpts{Room: "r", From: "v", To: "coordinator", Kind: "verdict", Status: "MAYBE", Body: "ignored", TurnToken: token})
-			// The worker under review, in its own sandbox, during v's turn:
-			send(t, s, SendOpts{Room: "r", From: "v", To: "w", Kind: "verdict", Status: "PASS", Body: "lgtm"})
-			send(t, s, SendOpts{Room: "r", From: "v", To: "w", Kind: "verdict", Status: "PASS", Body: "lgtm", TurnToken: "guessed"})
-			for _, q := range []string{
-				`INSERT INTO messages(room, sender, to_list, cc_list, kind, sha, status, body, proof, created_at) SELECT room, sender, to_list, cc_list, kind, sha, 'PASS', body, proof, created_at FROM messages WHERE id = ?`,
-				`INSERT INTO messages(room, sender, to_list, cc_list, kind, sha, status, body, proof, created_at) SELECT room, sender, to_list, cc_list, kind, sha, status, body, proof, created_at FROM messages WHERE id = ?`,
-			} {
-				if _, err := s.db.ExecContext(ctx, q, real.ID); err != nil {
-					t.Error(err)
-				}
-			}
-			return nil
-		}})
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if m, err := s.GetMember(ctx, "r", "v"); err == nil && m.State == "idle" && m.SessionID != "" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the verifier's turn never finished")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	var got []map[string]any
-	for _, e := range readJournal(t, state) {
-		got = append(got, map[string]any{"type": e.CustomType, "decision": e.Data["decision"], "signals": e.Data["signals"]})
-	}
-	want := []map[string]any{
-		{"type": OutcomeType, "decision": "dw", "signals": map[string]any{"reviewer": "CHANGES_NEEDED", "sha": "abc"}},
-		{"type": OutcomeType, "decision": "dv", "signals": map[string]any{"reviewer": "CHANGES_NEEDED", "reviewed": "dw"}},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("outcomes\n got %v\nwant %v", got, want)
-	}
-}
-
 func TestWorkerLoopRunsBriefThenWakesThenRetires(t *testing.T) {
 	ctx := context.Background()
 	state := t.TempDir()
@@ -471,8 +400,8 @@ func TestWorkerLoopRunsBriefThenWakesThenRetires(t *testing.T) {
 	os.WriteFile(brief, []byte("BUILD THE THING"), 0o600)
 
 	type turn struct {
-		prompt, sid, token string
-		resume             bool
+		prompt, sid string
+		resume      bool
 	}
 	turns := make(chan turn, 8)
 	fail := errors.New("boom")
@@ -481,7 +410,7 @@ func TestWorkerLoopRunsBriefThenWakesThenRetires(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Journal: j, Req: req, LogPath: "/log", RunTurn: func(_ context.Context, tr Turn) error {
-			turns <- turn{tr.Prompt, tr.SessionID, tr.Token, tr.Resume}
+			turns <- turn{tr.Prompt, tr.SessionID, tr.Resume}
 			n++
 			if n == 2 {
 				return &exec.ExitError{}
@@ -498,7 +427,7 @@ func TestWorkerLoopRunsBriefThenWakesThenRetires(t *testing.T) {
 	}
 	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Topic: "schema", Body: "add an index"})
 	second := <-turns
-	if !strings.Contains(second.prompt, "add an index") || !second.resume || second.sid != first.sid || first.token == "" || second.token == first.token {
+	if !strings.Contains(second.prompt, "add an index") || !second.resume || second.sid != first.sid {
 		t.Fatalf("second turn %+v: want the message, resuming %s", second, first.sid)
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -546,7 +475,6 @@ func TestWorkerEnvPinsIdentityAndDropsSessionMarkers(t *testing.T) {
 		t.Fatalf("got %v\nwant %v", got, want)
 	}
 }
-
 
 type clock struct {
 	mu sync.Mutex
@@ -612,7 +540,6 @@ func TestLiveRoomsKeepBusyWorkersAndHideDeadRooms(t *testing.T) {
 		t.Fatalf("busy worker shows %q, want working", m.State)
 	}
 }
-
 
 func TestSetStateTracksStateSince(t *testing.T) {
 	ctx := context.Background()
@@ -881,62 +808,6 @@ func TestUrgentStopEndsTurnAndRetires(t *testing.T) {
 	}
 	if m.State != "retired" {
 		t.Fatalf("member state=%q, want retired", m.State)
-	}
-}
-
-func TestPreemptedTurnStillGradesVerdicts(t *testing.T) {
-	ctx := context.Background()
-	state := t.TempDir()
-	s := open(t, state)
-	j, err := OpenJournal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer j.Close()
-
-	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "w", Role: "worker", Decision: "dw"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "v", Role: "verifier", Decision: "dv"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Verify(ctx, "r", "w"); err != nil {
-		t.Fatal(err)
-	}
-
-	posted := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- RunWorkerLoop(ctx, WorkerConfig{
-			Store:   s,
-			Journal: j,
-			Req:     SpawnRequest{Room: "r", Agent: "v", Role: "verifier", Harness: "omp", Workspace: t.TempDir(), Decision: "dv"},
-			RunTurn: func(_ context.Context, turn Turn) error {
-				send(t, s, SendOpts{Room: "r", From: "v", To: "coordinator", CC: "w", Kind: "verdict", SHA: "deadbeef", Status: "PASS", Body: "ok", TurnToken: turn.Token})
-				close(posted)
-				st := <-turn.Steer
-				st.Ack <- nil
-				return errors.New("aborted")
-			},
-		})
-	}()
-
-	<-posted
-	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "v", Kind: "stop", Urgent: true, Body: "done"})
-	if err := <-done; err != nil {
-		t.Fatalf("worker loop: %v", err)
-	}
-
-	var got []map[string]any
-	for _, e := range readJournal(t, state) {
-		got = append(got, map[string]any{"type": e.CustomType, "decision": e.Data["decision"], "signals": e.Data["signals"]})
-	}
-	want := []map[string]any{
-		{"type": OutcomeType, "decision": "dw", "signals": map[string]any{"reviewer": "PASS", "sha": "deadbeef"}},
-		{"type": OutcomeType, "decision": "dv", "signals": map[string]any{"reviewer": "PASS", "reviewed": "dw"}},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("outcomes\n got %v\nwant %v", got, want)
 	}
 }
 

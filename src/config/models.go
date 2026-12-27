@@ -43,6 +43,15 @@ func Load(path, managed string) (*Models, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	m := &Models{Raw: raw}
+	routing := m.Map("routing")
+	for _, key := range []string{"tiers", "fixed"} {
+		set, _ := routing[key].(map[string]any)
+		for _, name := range fsx.Keys(set) {
+			if _, ok := set[name].([]any); ok {
+				return nil, fmt.Errorf("%s: routing.%s.%s: want one model id, not a list", path, key, name)
+			}
+		}
+	}
 	for _, ms := range m.Models() {
 		if p := str(ms.Attrs["provider"]); p != "" && m.LocalProvider(ms.ID) == "" {
 			return nil, fmt.Errorf("%s: model %s: provider %q is not in providers", path, ms.ID, p)
@@ -300,15 +309,15 @@ func (c *Models) KeyValue(s *sys.Sys) string {
 
 // Routing is the `routing:` block with every model qualified for one agent.
 type Routing struct {
-	Intervention string              `json:"intervention"`
-	Agents       []string            `json:"agents"`
-	Classifier   string              `json:"classifier"`
-	Floor        float64             `json:"floor"`
-	TimeoutMS    int                 `json:"timeout_ms"`
-	Order        []string            `json:"order"`
-	Tiers        map[string][]string `json:"tiers"`
-	// Fixed maps an agent kind outside Agents to the models its spawns are A/B'd across, no classifier.
-	Fixed map[string][]string `json:"fixed,omitempty"`
+	Intervention string            `json:"intervention"`
+	Agents       []string          `json:"agents"`
+	Classifier   string            `json:"classifier"`
+	Floor        float64           `json:"floor"`
+	TimeoutMS    int               `json:"timeout_ms"`
+	Order        []string          `json:"order"`
+	Tiers        map[string]string `json:"tiers"`
+	// Fixed maps an agent kind outside Agents to the model its spawns run on, no classifier.
+	Fixed map[string]string `json:"fixed,omitempty"`
 }
 
 const (
@@ -323,7 +332,7 @@ func (c *Models) Routing(agent string) (Routing, bool) {
 		return Routing{}, false
 	}
 	r := Routing{Intervention: routeIntervention, Agents: strList(raw["agents"]), Classifier: c.classifierRef(agent, str(raw["classifier"])),
-		TimeoutMS: routeTimeoutMS, Tiers: map[string][]string{}}
+		TimeoutMS: routeTimeoutMS, Tiers: map[string]string{}}
 	switch f := raw["floor"].(type) {
 	case float64:
 		r.Floor = f
@@ -332,30 +341,18 @@ func (c *Models) Routing(agent string) (Routing, bool) {
 	}
 	tiers, _ := raw["tiers"].(map[string]any)
 	for _, tier := range fsx.Keys(tiers) {
-		var refs []string
-		for _, id := range strList(tiers[tier]) {
-			if c.serves(agent, id) {
-				refs = append(refs, c.Ref(agent, id))
-			}
-		}
-		if len(refs) > 0 {
+		if id, _ := tiers[tier].(string); id != "" && c.serves(agent, id) {
 			r.Order = append(r.Order, tier)
-			r.Tiers[tier] = refs
+			r.Tiers[tier] = c.Ref(agent, id)
 		}
 	}
 	fixed, _ := raw["fixed"].(map[string]any)
 	for _, kind := range fsx.Keys(fixed) {
-		var refs []string
-		for _, id := range strList(fixed[kind]) {
-			if c.serves(agent, id) {
-				refs = append(refs, c.Ref(agent, id))
-			}
-		}
-		if len(refs) > 0 {
+		if id, _ := fixed[kind].(string); id != "" && c.serves(agent, id) {
 			if r.Fixed == nil {
-				r.Fixed = map[string][]string{}
+				r.Fixed = map[string]string{}
 			}
-			r.Fixed[kind] = refs
+			r.Fixed[kind] = c.Ref(agent, id)
 		}
 	}
 	return r, len(r.Order) > 0 || len(r.Fixed) > 0
@@ -371,20 +368,6 @@ func (c *Models) classifierRef(agent, ref string) string {
 		return ""
 	}
 	return c.Ref(agent, ref)
-}
-
-// MainAB is the `main_ab` model list qualified for agent, nil when unset or fewer than two are reachable.
-func (c *Models) MainAB(agent string) []string {
-	var refs []string
-	for _, id := range strList(c.Raw["main_ab"]) {
-		if c.serves(agent, id) {
-			refs = append(refs, c.Ref(agent, id))
-		}
-	}
-	if len(refs) < 2 {
-		return nil
-	}
-	return refs
 }
 
 func strList(v any) []string {

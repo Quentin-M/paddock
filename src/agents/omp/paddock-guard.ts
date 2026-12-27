@@ -1,7 +1,7 @@
 // Written by paddock at every launch; edits are lost.
-// Guard: rules that run in code. Bash file reads go through `read`, test and build output is
-// reduced, test-runner subagents get a narrow brief. Every decision and its outcome is appended to
-// the session transcript for `paddock cost`. A `!` handoff to Q is sent back to the agent to run with
+// Guard: rules that run in code. Bash file reads go through `read`, test-runner subagents get a
+// narrow brief. Every decision and its outcome is appended to the session transcript for
+// `paddock cost`. A `!` handoff to Q is sent back to the agent to run with
 // pty, a `!` run that fails (or that the agent asked for) starts a turn, and a bash command that
 // times out 3 times in a row is blocked until Q writes again. Also: an agent that waits or stops while
 // a job runs is sent back once to independent work, a push or a "tests pass" claim after unchecked
@@ -12,18 +12,12 @@
 
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import { GUARD_HOOKS, bindHooks, commandRunner, createGuardState, programOf, shellSegments } from "./paddock-reload.ts";
+import { GUARD_HOOKS, bindHooks, createGuardState, programOf, shellSegments } from "./paddock-reload.ts";
 
-const REFETCH_WINDOW_TURNS = 10;
-const REDUCE_MIN_BYTES = 4096;
-const MIN_REDUCED_BYTES = 64;
-const REDUCE_MAX_LINES = 150;
-const REDUCE_MAX_NAMES = 400;
-const REDUCE_MAX_LINE = 500;
 const BRIEF =
   "Run exactly the command(s) below. Return counts, failing test names and their assertion lines. Do not read source, edit files or diagnose.";
 const TIMEOUT_STRIKES = 3;
@@ -384,8 +378,6 @@ function handoffsIn(message) {
   return [...text.matchAll(HANDOFF)].map((m) => (m[1] ?? m[2]).trim());
 }
 
-const bytes = (text) => Buffer.byteLength(text, "utf8");
-
 function tokenize(command) {
   const tokens = [];
   let word = "";
@@ -484,101 +476,6 @@ function replacementRead(command, cwd) {
   return reads ? reads.join(", ") : null;
 }
 
-const GO_FAIL = { re: /^\s*--- FAIL: /, after: 12, cont: /^\s+\S/ };
-const PROFILES = {
-  go: {
-    shape: /^(ok|FAIL)\s+\S+\s+(\d|\(cached\))|^\s*--- FAIL: /m,
-    summary: /^(FAIL\b|exit status \d+|# \S+|\S+\.go:\d+:\d+: )/,
-    names: [GO_FAIL, { re: /^panic: /, after: 8, cont: /\S/ }],
-    evidence: /^\s+(\S+\.go:\d+(:\d+)?: |Error Trace:|Error:|Messages:|expected:|actual\s*:)/,
-  },
-  pytest: {
-    shape: /^={3,} (test session starts|FAILURES|short test summary)/m,
-    summary: /^(={3,} (?!test session starts).* ={3,}$|(FAILED|ERROR) \S+)/,
-    names: [{ re: /^_{3,} .+ _{3,}$/, after: 0 }],
-    evidence: /^(E\s|\S+\.py:\d+: )/,
-  },
-  js: {
-    shape: /^\s*(Tests:|Test Suites:|Test Files\s)|^\(fail\) |^bun test v/m,
-    summary: /^\s*(Tests?:|Test Suites:|Test Files\s|Snapshots:|Time:|Duration|Ran \d+ tests|\d+ (pass|fail|passing|failing|skipped)\b|Tests\s+\d)/,
-    names: [{ re: /^\s*(●|\(fail\)|FAIL\s|✕|×|✗)/, after: 0 }],
-    evidence: /^\s*(expect\(|Expected|Received|- Expected|\+ Received|AssertionError|\w*Error:|error:|>\s*\d+ \||at .*\.(test|spec)\.\w+:\d+)/,
-  },
-  cargo: {
-    shape: /^test result: /m,
-    summary: /^(test result:|error(\[E\d+\])?: |\s+--> )/,
-    names: [
-      { re: /^test .* \.\.\. FAILED$/, after: 0 },
-      { re: /^---- .* stdout ----$/, after: 10, cont: /\S/ },
-      { re: /^failures:$/, after: 30, cont: /^\s+\S/ },
-    ],
-    evidence: /^\s*(thread '.*' panicked at|assertion|left:|right:)/,
-  },
-  mvn: {
-    shape: /^\[INFO\] BUILD /m,
-    summary: /^(\[ERROR\] |\[INFO\] (BUILD|Results:|Reactor Summary)|BUILD |.*Tests run:.*Skipped: \d+$)/,
-    names: [],
-    evidence: /(?!)/,
-  },
-  gradle: {
-    shape: /^BUILD (SUCCESSFUL|FAILED)/m,
-    summary: /^(BUILD (SUCCESSFUL|FAILED)|\d+ tests? completed|FAILURE: |> Task \S+ FAILED|Execution failed for task)/,
-    names: [
-      { re: /^\S.* > .* FAILED$/, after: 6, cont: /^\s+\S/ },
-      { re: /^\* What went wrong:/, after: 3, cont: /\S/ },
-    ],
-    evidence: /(?!)/,
-  },
-};
-
-function runnerOf(command, text) {
-  const runner = commandRunner(command);
-  if (runner !== "wrapper") return runner;
-  for (const [name, p] of Object.entries(PROFILES)) if (p.shape.test(text)) return name;
-  return null;
-}
-
-/** The summary, failing names and bounded assertion lines of a test or build log; `recognized` counts the summary and failure-name lines among them. */
-function reduceLog(runner, text) {
-  const profile = PROFILES[runner];
-  const lines = text.split("\n");
-  const kept = [];
-  let window = null;
-  let remaining = 0;
-  let evidenceKept = 0;
-  let extra = 0;
-  let recognized = 0;
-  for (const line of lines) {
-    const clipped = line.length > REDUCE_MAX_LINE ? `${line.slice(0, REDUCE_MAX_LINE)}…` : line;
-    const named = profile.names.find((n) => n.re.test(line));
-    if (named) {
-      window = named;
-      remaining = named.after;
-      evidenceKept = 0;
-      recognized++;
-      if (kept.length < REDUCE_MAX_NAMES) kept.push(clipped);
-    } else if (profile.summary.test(line)) {
-      window = null;
-      recognized++;
-      if (kept.length < REDUCE_MAX_NAMES) kept.push(clipped);
-    } else if (window && remaining > 0 && window.cont.test(line)) {
-      remaining--;
-      if (extra < REDUCE_MAX_LINES) {
-        kept.push(clipped);
-        extra++;
-      }
-    } else {
-      window = null;
-      if (profile.evidence.test(line) && evidenceKept < 12 && extra < REDUCE_MAX_LINES) {
-        evidenceKept++;
-        extra++;
-        kept.push(clipped);
-      }
-    }
-  }
-  return { body: kept.join("\n"), dropped: lines.length - kept.length, recognized };
-}
-
 function textOf(content) {
   if (!Array.isArray(content) || content.length === 0 || content.some((c) => c?.type !== "text")) return null;
   return content.map((c) => c.text).join("");
@@ -609,7 +506,7 @@ export function create(pi, config, state = createGuardState()) {
   state.proven ??= new Set();
   state.blockers ??= [];
   state.blockerSeq ??= 0;
-  const { watches, pendingBlocks, warned, timeouts, handoffs } = state;
+  const { pendingBlocks, warned, timeouts, handoffs } = state;
 
   const failOpen = (hook) => (handler) => async (event, ctx) => {
     try {
@@ -636,109 +533,6 @@ export function create(pi, config, state = createGuardState()) {
   }
 
   const outcome = (decisionId, kind, signals) => pi.appendEntry("paddock.outcome", { v: 1, decision: decisionId, kind, signals });
-
-  function watch(decisionId, kind, files) {
-    watches.push({ decisionId, kind, files, turn: state.turn });
-  }
-
-  function settleWatches(final) {
-    for (let i = watches.length - 1; i >= 0; i--) {
-      if (final || state.turn - watches[i].turn > REFETCH_WINDOW_TURNS) {
-        const [w] = watches.splice(i, 1);
-        outcome(w.decisionId, w.kind, { refetch: false });
-      }
-    }
-  }
-
-  const verbatim = (pointer) => (pointer.startsWith("local://") ? `${pointer}:raw` : pointer);
-
-  const targets = (path, file) => path === file || (path.startsWith(file) && path[file.length] === ":");
-
-  /**
-   * Where the whole output of a result lives and how big it was. The `[raw output: ...]` footer names the stream's own
-   * spill; `details.meta.truncation` can name a second spill omp made of the already-capped text, so it ranks below the footer.
-   */
-  async function locateOutput(ctx, event, text) {
-    const truncation = event.details?.meta?.truncation;
-    const id =
-      /\[raw output: local:\/\/(\d+)\.log(?::raw)?\]/.exec(text)?.[1] ??
-      truncation?.artifactId ??
-      /Read local:\/\/(\d+)\.log for full output/.exec(text)?.[1];
-    if (id === undefined) return { size: bytes(text), raw: text, id: undefined, pointer: undefined, files: [] };
-    const pointer = `local://${id}.log`;
-    const real = await ctx.sessionManager.getArtifactPath?.(String(id));
-    let raw = null;
-    if (real) {
-      try {
-        raw = readFileSync(real, "utf8");
-      } catch {}
-    }
-    const reported = String(truncation?.artifactId) === String(id) ? truncation.totalBytes : undefined;
-    const size = reported ?? (raw === null ? bytes(text) : bytes(raw));
-    return { size, raw, id: String(id), pointer, files: real ? [pointer, real] : [pointer] };
-  }
-
-  async function spillOutput(ctx, located, text) {
-    if (located.pointer) return located;
-    const manager = ctx.sessionManager;
-    const id = await manager.saveArtifact?.(text);
-    if (id !== undefined) {
-      const real = await manager.getArtifactPath?.(id);
-      const pointer = `local://${id}.log`;
-      return { ...located, id, pointer, files: real ? [pointer, real] : [pointer] };
-    }
-    const session = manager.getSessionId?.() ?? "session";
-    const dir = join(tmpdir(), "paddock-guard", String(session));
-    mkdirSync(dir, { recursive: true });
-    const file = join(dir, `${Date.now()}-${state.spills++}.log`);
-    writeFileSync(file, text);
-    return { ...located, pointer: file, files: [file] };
-  }
-
-  async function reduceResult(event, ctx, text) {
-    const section = config.reduce;
-    if (!section?.enabled || event.toolName !== "bash") return null;
-    const command = String(event.input?.command ?? "");
-    const runner = runnerOf(command, text);
-    if (!runner) return null;
-    const located = await locateOutput(ctx, event, text);
-    const bytesIn = located.size;
-    if (bytesIn <= REDUCE_MIN_BYTES) return null;
-    const reduced = reduceLog(runner, located.raw ?? text);
-    const bytesOut = bytes(reduced.body);
-    const skip = reduced.recognized < 1
-      ? "no summary or failure lines recognised"
-      : bytesOut < MIN_REDUCED_BYTES && bytesIn > 1024
-        ? `reduction of ${bytesOut} bytes is too small`
-        : bytesOut >= bytesIn * 0.9
-          ? "reduction saves under 10%"
-          : null;
-    if (skip) {
-      decision(
-        ctx,
-        "guard.reduce",
-        section,
-        "skip",
-        { tool: "bash", command, runner, bytes: bytesIn },
-        { reduced: false, reason: skip, bytes_in: bytesIn, bytes_out: bytesOut },
-        { tool_call_id: event.toolCallId },
-      );
-      return null;
-    }
-    const log = await spillOutput(ctx, located, text);
-    const id = decision(
-      ctx,
-      "guard.reduce",
-      section,
-      "reduce",
-      { tool: "bash", command, runner, bytes: bytesIn },
-      { bytes_in: bytesIn, bytes_out: bytesOut, lines_dropped: reduced.dropped, log: log.pointer },
-      { tool_call_id: event.toolCallId },
-    );
-    watch(id, "guard.reduce", log.files);
-    const footer = `[paddock reduced ${runner} output ${bytesIn} → ${bytesOut} bytes, ${reduced.dropped} lines dropped. Full log: ${verbatim(log.pointer)}]`;
-    return [{ type: "text", text: `${reduced.body}\n${footer}` }];
-  }
 
   function briefTask(event, ctx) {
     const section = config.brief;
@@ -1041,17 +835,6 @@ export function create(pi, config, state = createGuardState()) {
     }
   }
 
-  function trackRefetch(event) {
-    const path = event.input?.path;
-    if ((event.toolName !== "read" && event.toolName !== "grep") || typeof path !== "string") return;
-    for (let i = watches.length - 1; i >= 0; i--) {
-      const w = watches[i];
-      if (!w.files.some((f) => targets(path, f))) continue;
-      watches.splice(i, 1);
-      outcome(w.decisionId, w.kind, { refetch: true, turns_after: state.turn - w.turn });
-    }
-  }
-
   const commandKey = (event) => String(event.input?.command ?? "").trim();
 
   function blockRetry(event) {
@@ -1126,38 +909,16 @@ export function create(pi, config, state = createGuardState()) {
   }
 
   const hooks = bindHooks(GUARD_HOOKS, {
-    session_start: failOpen("session_start")(async (_event, ctx) => {
-      await failOpen("session_start.agents")(() => {
-        state.agentsHashes = null;
-        checkAgents(ctx);
-      })();
-      if (state.decided || identity(ctx).kind !== "main" || !process.env.PADDOCK_MAIN_DECISION) return;
-      const entry = JSON.parse(process.env.PADDOCK_MAIN_DECISION);
-      const valid =
-        entry?.v === 1 &&
-        entry.kind === "main.model" &&
-        [entry.id, entry.intervention, entry.variant].every((s) => typeof s === "string" && s !== "") &&
-        entry.agent && typeof entry.agent === "object" &&
-        entry.input && typeof entry.input === "object" &&
-        entry.action && typeof entry.action === "object";
-      if (!valid) throw new Error("PADDOCK_MAIN_DECISION is not a main.model decision");
-      state.decided = true;
-      pi.appendEntry("paddock.decision", entry);
-    }),
-    turn_start: failOpen("turn_start")((_event, ctx) => {
-      state.turn++;
-      settleWatches(false);
+    session_start: failOpen("session_start")((_event, ctx) => {
+      state.agentsHashes = null;
       checkAgents(ctx);
     }),
+    turn_start: failOpen("turn_start")((_event, ctx) => checkAgents(ctx)),
     session_shutdown: failOpen("session_shutdown")(() => {
       stopBang();
-      settleWatches(true);
     }),
     tool_call: async (event, ctx) => {
-      await failOpen("tool_call.outcomes")(() => {
-        trackNextCall(event);
-        trackRefetch(event);
-      })(event, ctx);
+      await failOpen("tool_call.outcomes")(() => trackNextCall(event))(event, ctx);
       if (event.toolName === "edit" || event.toolName === "write" || event.toolName === "task") state.worked = true;
       if (event.toolName === "edit" || event.toolName === "write") state.callStarts.set(event.toolCallId, { ms: Date.now(), seq: ++state.editSeq });
       if (event.toolName === "bash" || event.toolName === "eval") state.callStarts.set(event.toolCallId, { ms: Date.now(), seq: state.editSeq });
@@ -1184,11 +945,9 @@ export function create(pi, config, state = createGuardState()) {
         state.gradleStale = true;
       }
       const strikes = event.toolName === "bash" ? resultStrikes(event, text) : 0;
-      const reduced = text === null ? null : await reduceResult(event, ctx, text);
       if (strikes >= TIMEOUT_STRIKES) {
-        return { content: [...(reduced ?? event.content ?? []), { type: "text", text: strikeNote(commandKey(event), strikes) }] };
+        return { content: [...(event.content ?? []), { type: "text", text: strikeNote(commandKey(event), strikes) }] };
       }
-      if (reduced) return { content: reduced };
     }),
     message_end: failOpen("message_end")(async (event, ctx) => {
       jobStrikes(event.message);

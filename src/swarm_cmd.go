@@ -537,7 +537,7 @@ func swarmState(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []s
 }
 
 func swarmSend(ctx context.Context, store *swarm.Store, g swarmGlobal, rest []string, defaultAgent string) (int, error) {
-	opts := swarm.SendOpts{Room: g.room, From: defaultAgent, To: "all", Kind: "msg", TurnToken: os.Getenv(swarm.TurnTokenEnv)}
+	opts := swarm.SendOpts{Room: g.room, From: defaultAgent, To: "all", Kind: "msg"}
 	var bodyParts []string
 	readStdin := false
 	for i := 0; i < len(rest); i++ {

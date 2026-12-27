@@ -1,25 +1,25 @@
 ---
 name: review
-description: "Use for \"/review\", \"review loop\", \"get this clean\", or a PR URL with review threads. Runs 2-3 cross-family headless reviewers over local changes or a PR, triages findings, and loops until clean."
+description: "Use for \"/review\", \"review loop\", \"get this clean\", or a PR URL with review threads. Runs a headless reviewer from another model family over local changes or a PR, triages findings, and loops until clean."
 argument-hint: "[--worktree | --branch <base> | <pr>] [--exclude <family> | --all-families] [--models m1,m2] [--focus text]"
 disable-model-invocation: true
 ---
 
 # review
 
-Local-first cross-family review loop (no GitHub PR required). 2-3 read-only headless reviewers from
-different model families audit the diff against `references/reviewer-prompt.md` and emit findings
-sorted by severity and location.
+Local-first cross-family review loop (no GitHub PR required). Read-only headless reviewers from
+another model family than the author audit the diff against `references/reviewer-prompt.md` and emit
+findings sorted by severity and location.
 
 ```
- scope ─▶ review.py run (diverse panel) ─▶ triage ─▶ fix batch ─▶ verify
-   ▲                                                                │
-   └───────────────────── re-run, cap 6 rounds ◀────────────────────┘
+ scope ─▶ review.py run ─▶ triage ─▶ fix batch ─▶ verify
+   ▲                                                │
+   └───────────── re-run, cap 6 rounds ◀────────────┘
 ```
 
 Tool: `$RV/review.py` (in `scripts/` next to this file; `--help` for flags).
 - **Scope:** defaults to `--worktree` if dirty, else `--branch <default>`; pass a PR number/URL for GitHub PRs.
-- **Diversity:** auto-excludes your session's model family via `REVIEW_AUTHOR_MODEL` (set by paddock per harness) so Opus gets GPT + Gemini, Gemini gets GPT + Opus, etc. Override with `--exclude`, `--all-families`, or `--models`.
+- **Reviewers:** omp's `review` and `default` roles, minus your session's model family (`REVIEW_AUTHOR_MODEL`, set by paddock per harness): a Gemini session gets GPT, a Claude session gets GPT + Gemini. Override with `--exclude`, `--all-families`, or `--models`.
 - **Exit 2:** too few usable reviewers; report failures and stop (never fake a pass).
 
 ## Loop

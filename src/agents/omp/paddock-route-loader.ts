@@ -4,7 +4,6 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ROUTE_COMMANDS,
   ROUTE_HOOKS,
   createHotLoader,
   createRouteShared,
@@ -29,6 +28,5 @@ export default createHotLoader({
   implPath: resolve(dir, "route.impl.ts"),
   configPath: resolve(dir, "route.json"),
   hooks: ROUTE_HOOKS,
-  commands: ROUTE_COMMANDS,
   createState: () => ({ ...createRouteState(shared), deps }),
 });

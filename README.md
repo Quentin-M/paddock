@@ -16,7 +16,7 @@ giving all of them one config, one sandbox boundary, one memory, and one cost-aw
 - [System overview](#system-overview)
 - [Sandbox on demand](#sandbox-on-demand)
 - [Memory that spans every session](#memory-that-spans-every-session)
-- [Automatic model routing with A/B testing](#automatic-model-routing-with-ab-testing)
+- [Automatic model routing](#automatic-model-routing)
 - [Cost ledger and guardrails](#cost-ledger-and-guardrails)
 - [Offline model evals](#offline-model-evals)
 - [Agent swarms](#agent-swarms)
@@ -74,30 +74,26 @@ FTS5, and surfaces relevant context automatically.
 - **Safe pruning and instant restore:** transcripts idle for three days are pruned from disk only
   after a byte-verified archive sync, and resuming any past session restores them transparently.
 
-## Automatic model routing with A/B testing
+## Automatic model routing
 
 Frontier models shine on open-ended design and debugging, while routine edits and command runs cost
-a fraction on smaller models. paddock routes each subagent spawn to the cheapest tier that passes
-and measures every pick against real outcomes.
+a fraction on smaller models. paddock routes each subagent spawn to the cheapest tier that fits.
 
 <p align="center">
-  <img src="docs/assets/router.svg" alt="Automatic subagent model routing, A/B testing, runtime cost guards, and versioned SQLite cost ledger" width="100%">
+  <img src="docs/assets/router.svg" alt="Automatic subagent model routing, runtime cost guards, and versioned SQLite cost ledger" width="100%">
 </p>
 
 - **Prompt cache stays intact:** routing runs per subagent spawn, so the main session keeps one
-  model for the whole conversation and holds its prompt cache. An optional launch-time A/B splits
-  new main sessions evenly across candidate models.
+  model for the whole conversation and holds its prompt cache.
 - **Cheap tier classification:** a small router model sorts each subagent assignment into routine,
   standard, or demanding by how open the solution is, falling back to standard when confidence is
   low.
-- **Uniform A/B to Thompson sampling:** inside a tier, candidate models split traffic evenly until
-  each arm reaches 30 graded outcomes, then shift to Thompson sampling with 10% ongoing exploration.
-  Any routing error fails open to the harness's default model.
+- **One model per tier:** `routing.tiers` in `models.yaml` names the model each tier runs on. Any
+  routing error fails open to the harness's default model.
 - **Automatic escalation:** if a routed subagent fails or gets canceled, retrying it skips the
-  classifier, moves one tier up, and records the rejection against the failed arm.
-- **Unbiased reviewer A/B:** code reviewers skip the classifier and stay on uniform splits, graded
-  only on evidence recorded after their verdict, so a rubber-stamp reviewer can never game the
-  bandit.
+  classifier and moves one tier up.
+- **One reviewer:** every code review runs on the `routing.fixed.reviewer` model, a different family
+  from the models that write the code.
 
 ## Cost ledger and guardrails
 
@@ -107,11 +103,9 @@ intervention, dollar spent, and latency sample.
 
 - **Version-scoped reporting:** every recorded decision carries a hash of the active routing and
   guard config, so reports compare apples to apples across pass rate (with 90% Wilson intervals),
-  cost per pass, refetch rate, review rates, median time to first token, and decode throughput.
+  cost per pass, median time to first token, and decode throughput.
 - **File-read redirect:** shell commands that only read worktree files are redirected to the native
   read tool so files stay structured and line-bounded.
-- **Test and build log reduction:** verbose output from Go, pytest, Jest, Vitest, Mocha, Bun,
-  Cargo, Maven, and Gradle collapses down to pass counts, failing test names, and assertion lines.
 - **Narrow runner briefs:** test-runner subagents receive a tight brief instructing them to run the
   command and return counts and failures without burning turns reading source or diagnosing.
 - **Keep working while a job runs:** an agent that waits or stops beside a running job gets one note
@@ -121,10 +115,9 @@ intervention, dollar spent, and latency sample.
 
 ## Offline model evals
 
-Live A/B data takes time to accumulate and only compares models already in a tier. `paddock eval`
-measures how well candidate models handle real systems engineering work before traffic reaches them,
-running each model pinned and headless inside an isolated git worktree and storing every trial in
-the same SQLite ledger.
+`paddock eval` measures how well candidate models handle real systems engineering work before a tier
+switches to one, running each model pinned and headless inside an isolated git worktree and storing
+every trial in the same SQLite ledger.
 
 - **Verified task bank:** tasks span Go, Zig, and Java across regression and capability suites, each
   shipping a compiling fixture repo, a reference solution, and hidden graders. A validation check
@@ -146,7 +139,7 @@ cross-engineer coordination, and drive external UIs like Herdr over a transactio
 API.
 
 <p align="center">
-  <img src="docs/assets/swarm.svg" alt="Swarm architecture: coordinator, daemonless SQLite room, host spawn relay, sandboxed worktree drones, verifier with signed verdicts, Overmind uplink, and JSON/NDJSON data API" width="100%">
+  <img src="docs/assets/swarm.svg" alt="Swarm architecture: coordinator, daemonless SQLite room, host spawn relay, sandboxed worktree drones, verifier with verdicts, Overmind uplink, and JSON/NDJSON data API" width="100%">
 </p>
 
 - **Daemonless SQLite swarms:** rooms, members, threads, per-member read cursors, search, and
@@ -155,10 +148,8 @@ API.
 - **Host or sandboxed coordinator:** a coordinator on the host spawns drones directly. A sandboxed
   one queues spawn requests, and the host launcher checks workspace grants, brief access, and
   allowed models before starting each drone in its own git worktree.
-- **Shared router and signed verdicts:** a drone spawned without a model goes through the same
-  router and ledger, and verifier drones draw from the reviewer models. Each turn gets a fresh
-  secret and signs its posts with it, so only verdicts with a valid signature grade the picks they
-  name.
+- **Shared router:** a drone spawned without a model goes through the same router and ledger, and
+  verifier drones run on the reviewer model.
 - **Overmind hubs (Queens-compatible):** attach local swarms to remote or local Overmind hubs
   (`~/.paddock/config/swarm.yaml`, `@hub/room` addressing) with automatic coordinator status sync,
   30s heartbeats, and an optional built-in Go hub server (`paddock swarm serve`). Peer questions,

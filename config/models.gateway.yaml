@@ -72,10 +72,10 @@ routing:
   classifier: "@router"
   floor: 0.7
   tiers:
-    routine: [amazon-ergo-1.0]
-    standard: [claude-sonnet-5-6:low]
-    demanding: [gemini-4-neon]
+    routine: amazon-ergo-1.0
+    standard: claude-sonnet-5-6:low
+    demanding: gemini-4-neon
   fixed:
-    reviewer: [claude-opus-5-6, gpt-6.1-sol]
-    scout: [amazon-ergo-1.0]
-    sonic: [amazon-ergo-1.0]
+    reviewer: gpt-6.1-sol
+    scout: amazon-ergo-1.0
+    sonic: amazon-ergo-1.0

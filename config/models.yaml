@@ -28,13 +28,10 @@
 # routing (omp, swarm): the `classifier` answers facts about each `task` spawn and paddock places it,
 # first match wins: a review goes to `fixed.reviewer`; security or design work to `demanding`; code,
 # a remote mutation, or confidence below `floor` to `standard`; everything else (discovery, search,
-# command readouts, log and data parsing, summaries, prose) to `routine`. A tier lists model ids;
-# several are an A/B within the tier.
-# routing.fixed (omp, optional): agent kind -> model ids; spawns of that kind skip the classifier and
-# A/B across the list. `reviewer` also takes verifier and security-reviewer spawns and task spawns
-# the classifier calls reviews: every arm outside every author's model family, else all arms.
-# main_ab (omp, optional): a list of model ids; a launch without --model picks one at random
-# and records the pick, e.g. `main_ab: [claude-opus-5-6, gemini-4-neon]`.
+# command readouts, log and data parsing, summaries, prose) to `routine`. A tier is one model id.
+# routing.fixed (omp, optional): agent kind -> model id; spawns of that kind skip the classifier.
+# `reviewer` also takes verifier and security-reviewer spawns and task spawns the classifier calls
+# reviews.
 # providers (omp): servers on this machine, beside the gateway. A model with `provider: <name>`
 # goes there as omp's `<name>/<id>`; claude and codex take its `fallback`, else default.
 # `serve` is the shell command `paddock serve [ROLE_OR_ID]` runs (default role `local`), {id} the model id.

@@ -37,7 +37,7 @@ func DefaultTurnRunner(paddockBin string, env []string, req SpawnRequest) TurnRu
 	}
 }
 
-func startTurnCmd(ctx context.Context, paddockBin string, argv, env []string, req SpawnRequest, token string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+func startTurnCmd(ctx context.Context, paddockBin string, argv, env []string, req SpawnRequest) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
 	cmd := exec.CommandContext(ctx, paddockBin, argv...)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -47,7 +47,7 @@ func startTurnCmd(ctx context.Context, paddockBin string, argv, env []string, re
 	}
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = req.Workspace
-	cmd.Env = append(workerEnv(env, req.Room, req.Agent), TurnTokenEnv+"="+token)
+	cmd.Env = workerEnv(env, req.Room, req.Agent)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -85,7 +85,7 @@ func runPlainTurn(ctx context.Context, paddockBin string, env []string, req Spaw
 	}
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = req.Workspace
-	cmd.Env = append(workerEnv(env, req.Room, req.Agent), TurnTokenEnv+"="+t.Token)
+	cmd.Env = workerEnv(env, req.Room, req.Agent)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 

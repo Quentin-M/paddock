@@ -82,18 +82,7 @@ def default_branch() -> str:
     return ""
 
 
-def route_reviewers() -> list[str]:
-    xdg = os.environ.get("XDG_DATA_HOME", "")
-    base = Path(xdg) / "omp" / "agent" if xdg and (Path(xdg) / "omp").is_dir() else Path.home() / ".omp" / "agent"
-    try:
-        data = json.loads((base / "paddock" / "route.json").read_text())
-        arms = data.get("fixed", {}).get("reviewer") or []
-        return [m for m in arms if isinstance(m, str) and m.strip()]
-    except (OSError, ValueError, AttributeError):
-        return []
-
-
-def resolve_panel(models_arg: str, exclude: str, all_families: bool, roles_loader=None, reviewers_loader=None) -> list[str]:
+def resolve_panel(models_arg: str, exclude: str, all_families: bool, roles_loader=None) -> list[str]:
     if models_arg:
         pool = [with_effort(m.strip()) for m in models_arg.split(",") if m.strip()]
     elif os.environ.get("REVIEW_MODEL"):
@@ -106,8 +95,7 @@ def resolve_panel(models_arg: str, exclude: str, all_families: bool, roles_loade
             if author:
                 excl = model_family(author)
                 print(f"excluding author family: {excl}", file=sys.stderr)
-        reviewers = reviewers_loader() if reviewers_loader is not None else route_reviewers()
-        candidates = [*reviewers, roles.get("review") or "", roles.get("default") or ""] if reviewers else [roles.get(k) or "" for k in ("review", "default", "advisor", "slow", "fast")]
+        candidates = [roles.get("review") or "", roles.get("default") or ""]
         pool, seen = [], set()
         for m in candidates:
             fam = model_family(m) if m else ""

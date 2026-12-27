@@ -19,13 +19,10 @@ func TestOpenReadOnlyServesStatsFromAReadOnlyLedgerDir(t *testing.T) {
 	l, err := OpenReadOnly(f.state)
 	must(t, err)
 	defer l.Close()
-	got, err := l.ArmStats(ctx, "route/1", "routine")
+	r, err := l.Report(ctx, ByIntervention, time.Time{})
 	must(t, err)
-	if want := (ArmStat{N: 1, Verified: 1, Passed: 1, CostUSD: 16}); got["agentgateway/claude-opus-5-5"] != want {
-		t.Errorf("big arm = %+v, want %+v", got["agentgateway/claude-opus-5-5"], want)
-	}
-	if cheap := got["agentgateway/gemini-4-hydrogen"]; cheap.N != 10 || cheap.Verified != 8 || cheap.Passed != 3 {
-		t.Errorf("cheap arm = %+v", cheap)
+	if len(r.Rows.([]VariantRow)) == 0 {
+		t.Error("read-only ledger reads empty")
 	}
 	entries, err := os.ReadDir(dir)
 	must(t, err)
@@ -39,12 +36,10 @@ func TestOpenReadOnlyWithoutALedgerReadsEmptyAndCreatesNothing(t *testing.T) {
 	l, err := OpenReadOnly(state)
 	must(t, err)
 	defer l.Close()
-	stats, err := l.ArmStats(ctx, "route/1", "routine")
-	must(t, err)
 	r, err := l.Report(ctx, ByIntervention, time.Time{})
 	must(t, err)
-	if len(stats) != 0 || len(r.Rows.([]VariantRow)) != 0 {
-		t.Errorf("empty ledger read %+v and %+v", stats, r.Rows)
+	if len(r.Rows.([]VariantRow)) != 0 {
+		t.Errorf("empty ledger read %+v", r.Rows)
 	}
 	if _, err := os.Stat(filepath.Join(state, "cost")); !os.IsNotExist(err) {
 		t.Errorf("read-only open created the cost dir: %v", err)
@@ -97,24 +92,22 @@ func TestIngestRedactsCredentialsBeforeStoring(t *testing.T) {
 	}
 }
 
-func TestVerdictCountsFailuresAndManualLabels(t *testing.T) {
+func TestVerdictGradesCrashThenRetryThenTests(t *testing.T) {
 	passTests := m{"ran": true, "passed": true}
 	for name, tc := range map[string]struct {
 		sig  m
 		want Result
 	}{
-		"nothing":                  {m{"exit_code": 0.0}, Result{}},
-		"manual accept alone":      {m{"manual": "accept"}, Result{Verified: true, Passed: true}},
-		"manual accept hard fail":  {m{"manual": "accept", "exit_code": 1.0}, Result{Verified: true}},
-		"manual accept rejected":   {m{"manual": "accept", "rejected_by": "d2", "exit_code": 0.0}, Result{Verified: true, Passed: true}},
-		"manual reject":            {m{"manual": "reject", "tests": passTests}, Result{Verified: true}},
-		"yield aborted":            {m{"yield_status": "aborted", "tests": passTests}, Result{Verified: true}},
-		"yield success with tests": {m{"yield_status": "success", "exit_code": 0.0, "tests": passTests}, Result{Verified: true, Passed: true}},
-		"reviewer changes":         {m{"reviewer": "CHANGES_NEEDED", "exit_code": 0.0}, Result{Verified: true}},
-		"aborted":                  {m{"aborted": true}, Result{Verified: true}},
+		"untested success":          {m{"exit_code": 0.0}, Result{}},
+		"tests pass":                {m{"yield_status": "success", "exit_code": 0.0, "tests": passTests}, Result{Verified: true, Passed: true, Basis: BasisTests}},
+		"tests fail":                {m{"tests": m{"ran": true, "passed": false}}, Result{Verified: true, Basis: BasisTests}},
+		"rejected beats tests":      {m{"rejected_by": "d2", "tests": passTests}, Result{Verified: true, Basis: BasisRetry}},
+		"crash beats a rejection":   {m{"exit_code": 1.0, "rejected_by": "d2", "cost_usd": 0.5}, Result{Verified: true, Basis: BasisCrash, CostUSD: 0.5}},
+		"yield aborted":             {m{"yield_status": "aborted", "tests": passTests}, Result{Verified: true, Basis: BasisCrash}},
+		"aborted":                   {m{"aborted": true}, Result{Verified: true, Basis: BasisCrash}},
+		"retired signals are inert": {m{"reviewer": "PASS", "manual": "reject", "rework": "fail", "rediscovery": "pass"}, Result{}},
 	} {
-		got := Verdict(tc.sig)
-		if got = (Result{Verified: got.Verified, Passed: got.Passed}); got != tc.want {
+		if got := Verdict(tc.sig); got != tc.want {
 			t.Errorf("%s: Verdict = %+v, want %+v", name, got, tc.want)
 		}
 	}
@@ -136,10 +129,10 @@ func TestMergedOutcomesKeepEveryFailure(t *testing.T) {
 	a.outcome("c4", "10:30:00", m{"yield_status": "success", "exit_code": 0, "tests": tests(true, true)})
 	f.put(ompMain, a.lines...)
 	f.ingest()
-	got, err := f.ledger().ArmStats(ctx, "route/1", "routine")
+	r, err := f.ledger().Report(ctx, ByIntervention, time.Time{})
 	must(t, err)
-	if want := (ArmStat{N: 4, Verified: 4, Passed: 0}); got["m"] != want {
-		t.Errorf("ArmStats = %+v, want %+v", got["m"], want)
+	if rows := r.Rows.([]VariantRow); len(rows) != 1 || rows[0].N != 4 || rows[0].Verified != 4 || rows[0].Passed != 0 {
+		t.Errorf("rows = %+v, want 4 verified failures", r.Rows)
 	}
 }
 
@@ -219,12 +212,6 @@ func TestDecisionsJoinTheirConfigVersionExactly(t *testing.T) {
 	f.ingest()
 
 	l := f.ledger()
-	got, err := l.ArmStats(ctx, "route/1", "routine")
-	must(t, err)
-	if want := (ArmStat{N: 1, Verified: 1, Passed: 1, CostUSD: 1}); len(got) != 1 || got[model] != want {
-		t.Errorf("ArmStats = %+v, want only %+v: the decision made before the ingest that saw v2, not the late v1 one", got, want)
-	}
-
 	r, err := l.Report(ctx, ByIntervention, time.Time{})
 	must(t, err)
 	type short struct {
@@ -256,28 +243,6 @@ func TestDecisionsJoinTheirConfigVersionExactly(t *testing.T) {
 	if js(gotRows) != js(wantRows) {
 		t.Errorf("rows:\n got %s\nwant %s", js(gotRows), js(wantRows))
 	}
-}
-
-func TestMainModelVariantTakesSpendFromTheSessionsRequests(t *testing.T) {
-	f := newFixture(t)
-	d := decision("mm1", "main.model", "main.model/1", "claude-opus-5-5", "", "")
-	d["action"] = m{"model": "claude-opus-5-5"}
-	f.put(ompMain,
-		ompCustom("c1", "2026-12-09T10:00:00.000Z", "paddock.decision", d),
-		ompCustom("o1", "2026-12-09T10:30:00.000Z", "paddock.outcome", outcome("mm1", "main.model", m{"exit_code": 0, "tests": tests(true, true), "cost_usd": 99})),
-		ompAssistant("a1", "2026-12-09T10:00:01.000Z", "claude-opus-5-5", ompUsageOf(1, 1, 1, 0, 0, m{"total": 0.5})),
-	)
-	f.put(ompSub, ompAssistant("s1", "2026-12-09T10:05:00.000Z", "gemini-4-neon", ompUsageOf(1, 1, 1, 0, 0, m{"total": 1.5})))
-	f.put(claudeMain, claudeAssistant("msg_1", "2026-12-09T11:00:00.000Z", "claude-opus-5-5", m{"input_tokens": 100, "output_tokens": 10}))
-	f.ingest()
-	r, err := f.ledger().Report(ctx, ByIntervention, time.Time{})
-	must(t, err)
-	rows := r.Rows.([]VariantRow)
-	if len(rows) != 1 || rows[0].Variant != "claude-opus-5-5" || rows[0].N != 1 || rows[0].Passed != 1 {
-		t.Fatalf("rows = %+v", rows)
-	}
-	approx(t, "main.model $", rows[0].CostUSD, 2)
-	approx(t, "main.model $/pass", *rows[0].USDPerPass, 2)
 }
 
 func TestRetiredInterventionIsDeletedAndSkippedWhileAbsentIdKeepsData(t *testing.T) {
@@ -383,10 +348,10 @@ func TestRetiredInterventionIsDeletedAndSkippedWhileAbsentIdKeepsData(t *testing
 		if absentDecisions != 2 {
 			t.Fatalf("%s absent id decisions = %d, want 2", step, absentDecisions)
 		}
-		got, err := l.ArmStats(ctx, "route/1", "routine")
-		must(t, err)
-		if want := (ArmStat{N: 2, Verified: 2, Passed: 2, CostUSD: 3}); got["gw/a"] != want {
-			t.Fatalf("%s live ArmStats = %+v, want %+v", step, got["gw/a"], want)
+		var live int
+		must(t, l.db.QueryRow(`SELECT count(*) FROM decision WHERE intervention = 'route/1'`).Scan(&live))
+		if live != 2 {
+			t.Fatalf("%s live decisions = %d, want 2", step, live)
 		}
 	}
 	// guard.brief/1 is merely absent: its open intervention row ended at clock=3_000_000, data kept.

@@ -1168,7 +1168,7 @@ func TestOmpCostProgramRendering(t *testing.T) {
 	for _, iv := range cost.Interventions {
 		ids = append(ids, iv.ID)
 	}
-	eq(t, ids, []string{"guard.cap/1", "guard.block/1", "guard.reduce/1", "guard.brief/1", "route/1", "swarm/1",
+	eq(t, ids, []string{"guard.cap/1", "guard.block/1", "guard.brief/1", "route/1", "swarm/1",
 		"compaction.subagent/1", "mcp.eval/1", "role.task/1", "context.dedupe/1"}, "cost interventions")
 }
 

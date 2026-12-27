@@ -5,7 +5,7 @@
 //	archive.db ── Ingest ──▶ ledger.db: intervention · decision · outcome · request
 //	config.json ─┘                         │
 //	                                       ▼
-//	                        ArmStats · Report · Dataset
+//	                        Report · Dataset
 package cost
 
 import (

@@ -23,16 +23,8 @@ export const ROUTE_HOOKS = [
   "agent_end",
 ];
 
-export const ROUTE_COMMANDS = {
-  route: "Label a routed subagent: /route reject|accept [decision id or agent name]",
-};
-
 export function createGuardState() {
   return {
-    turn: 0,
-    decided: false,
-    spills: 0,
-    watches: [],
     pendingBlocks: [],
     warned: new Set(),
     timeouts: new Map(),
@@ -62,7 +54,7 @@ export function createGuardState() {
 }
 
 export function createRouteShared() {
-  return { records: [], tasks: new Map(), named: [], settled: new Set() };
+  return { records: [], settled: new Set() };
 }
 
 export function createRouteState(shared) {
@@ -72,7 +64,6 @@ export function createRouteState(shared) {
     batches: new Map(),
     retries: new Map(),
     failed: new Set(),
-    decisions: new Map(),
     mine: undefined,
     tests: null,
     yieldStatus: "",
@@ -185,21 +176,13 @@ export function bindHooks(declared, handlers) {
   return handlers;
 }
 
-export function bindCommands(declared, handlers) {
-  const allowed = new Set(Object.keys(declared));
-  for (const name of Object.keys(handlers)) {
-    if (!allowed.has(name)) throw new Error(`unregistered command: ${name}`);
-  }
-  return handlers;
-}
-
 function stampOf(path) {
   const st = statSync(path, { bigint: true });
   return `${st.mtimeNs}:${st.ino}:${st.size}`;
 }
 
 /**
- * Stable extension loader that registers hooks and commands once on omp's `pi` and hot-reloads
+ * Stable extension loader that registers hooks once on omp's `pi` and hot-reloads
  * `implPath` and `configPath` on demand (at most once per `checkIntervalMs`). State owned by the
  * loader is passed into every impl factory so in-flight sessions survive reloads. Any import, parse
  * or init failure keeps the previous impl running and logs once per broken stamp.
@@ -209,7 +192,6 @@ export function createHotLoader({
   implPath,
   configPath,
   hooks,
-  commands = {},
   createState,
   checkIntervalMs = 1000,
   now = () => Date.now(),
@@ -239,7 +221,6 @@ export function createHotLoader({
       throw new Error("impl create must return { hooks }");
     }
     bindHooks(hooks, instance.hooks);
-    if (instance.commands) bindCommands(commands, instance.commands);
     return instance;
   }
 
@@ -330,12 +311,6 @@ export function createHotLoader({
     const binding = { pi, state: createState(), instance: null, gen: -1 };
     for (const hook of hooks) {
       pi.on(hook, (event, ctx) => dispatch(binding, (inst) => inst?.hooks?.[hook]?.(event, ctx)));
-    }
-    for (const [cmd, description] of Object.entries(commands)) {
-      pi.registerCommand(cmd, {
-        description,
-        handler: (args, ctx) => dispatch(binding, (inst) => inst?.commands?.[cmd]?.(args, ctx)),
-      });
     }
     const ready = refresh(binding);
     if (ready) ready.catch(() => {});

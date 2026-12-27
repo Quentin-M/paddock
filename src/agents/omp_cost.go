@@ -113,21 +113,18 @@ type guardBrief struct {
 
 // GuardConfig is what paddock-guard.ts reads.
 type GuardConfig struct {
-	Block  guardSwitch `json:"block"`
-	Reduce guardSwitch `json:"reduce"`
-	Brief  guardBrief  `json:"brief"`
+	Block guardSwitch `json:"block"`
+	Brief guardBrief  `json:"brief"`
 }
 
 func ompGuardConfig() GuardConfig { return ompGuardConfigFor(ompGuardTS, ompReloadTS) }
 
 func ompGuardConfigFor(guardSrc, reloadSrc string) GuardConfig {
 	g := GuardConfig{
-		Block:  guardSwitch{Intervention: "guard.block/1", Enabled: true},
-		Reduce: guardSwitch{Intervention: "guard.reduce/1", Enabled: true},
-		Brief:  guardBrief{Intervention: "guard.brief/1", Agents: []string{"sonic"}},
+		Block: guardSwitch{Intervention: "guard.block/1", Enabled: true},
+		Brief: guardBrief{Intervention: "guard.brief/1", Agents: []string{"sonic"}},
 	}
 	g.Block.Version = extVersion(g.Block, guardSrc, reloadSrc)
-	g.Reduce.Version = extVersion(g.Reduce, guardSrc, reloadSrc)
 	g.Brief.Version = extVersion(g.Brief, guardSrc, reloadSrc)
 	return g
 }
@@ -240,7 +237,6 @@ func ompCostConfig(ctx *Ctx, cfg map[string]any, g GuardConfig, r config.Routing
 		addMap("guard.cap", c)
 	}
 	add("guard.block", g.Block.Version, map[string]any{"enabled": g.Block.Enabled, "bashInterceptor.enabled": pick(ompOwned[4])["bashInterceptor.enabled"]})
-	add("guard.reduce", g.Reduce.Version, g.Reduce)
 	add("guard.brief", g.Brief.Version, g.Brief)
 	if routed {
 		v := RouteVersion(r)
@@ -253,9 +249,6 @@ func ompCostConfig(ctx *Ctx, cfg map[string]any, g GuardConfig, r config.Routing
 	if c := pick(ompOwned[0]); len(c) > 0 {
 		addMap("mcp.eval", c)
 	}
-	if arms := ctx.Models.MainAB("omp"); arms != nil {
-		addMap("main.model", mainModelConfig(arms))
-	}
 	addMap("role.task", map[string]any{"model": taskModel})
 	addMap("context.dedupe", map[string]any{"communication_once": true, "diagrams_skill": true, "skills.manualSkills": pick(ompOwned[6])["skills.manualSkills"]})
 	sha, _ := exec.Command("git", "-C", ctx.Root, "rev-parse", "HEAD").Output()
@@ -264,6 +257,3 @@ func ompCostConfig(ctx *Ctx, cfg map[string]any, g GuardConfig, r config.Routing
 }
 
 func ompCostConfigPath(ctx *Ctx) string { return filepath.Join(ctx.State, "cost", "config.json") }
-
-// mainModelConfig is the config of the main-model A/B: the arms a launch draws from.
-func mainModelConfig(arms []string) map[string]any { return map[string]any{"arms": arms} }

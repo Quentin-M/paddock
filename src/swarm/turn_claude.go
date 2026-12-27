@@ -34,7 +34,7 @@ func runClaudeTurn(ctx context.Context, paddockBin string, env []string, req Spa
 	}
 	argv = append(argv, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
 
-	cmd, stdin, stdout, err := startTurnCmd(ctx, paddockBin, argv, env, req, t.Token)
+	cmd, stdin, stdout, err := startTurnCmd(ctx, paddockBin, argv, env, req)
 	if err != nil {
 		return err
 	}

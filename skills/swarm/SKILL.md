@@ -56,14 +56,10 @@ expectations, who to report to. Add one verifier for every 2-4 workers.
 ### Models
 
 Leave `--model` off and the spawn goes through paddock's router, the one omp's task spawns use.
-The router classifies the brief into the `routing.tiers` of models.yaml, then draws a model in
-that tier from the outcomes of earlier swarm picks. A `deep` worker draws from the top tier, and a
-verifier draws from `routing.fixed.reviewer`. The verifier's verdicts grade the picks of the
-workers they name, and a failed turn fails its own. A verifier's pick is graded by what became of
-the work it judged. Senders are self-asserted, so a verdict grades only when the verifier's own
-turn proves it with a secret the host hands that turn alone; posts other sessions make in its name
-grade nothing. A routed spawn with no `--harness` runs omp, so the worker's
-own task spawns are routed too. With `--harness claude`, only Anthropic models are drawn.
+The router classifies the brief into one of the `routing.tiers` of models.yaml, each a single model.
+A `deep` worker runs on the top tier, a verifier on `routing.fixed.reviewer`. A routed spawn with no
+`--harness` runs omp, so the worker's own task spawns are routed too. `--harness claude` runs only
+Anthropic models; when the tier's model is another vendor's, the role below picks it.
 
 Without a gateway or a routing block, or when the classifier fails, the role picks the model:
 

@@ -2,7 +2,6 @@ package swarm
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -12,14 +11,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 )
 
 // The journal holds the routing decisions of swarm spawns and their outcomes, one omp-style
 // custom entry per row, so the cost ledger ingests them as it ingests a session's. It sits apart
 // from the room store, outside every sandbox grant: only host processes (the spawn relay, a host
-// spawn, the worker loops) write it, so no sandboxed session can forge a pick or its grade.
+// spawn, the worker loops) write it, so no sandboxed session can forge a decision or its outcome.
 const (
 	DecisionType = "paddock.decision"
 	OutcomeType  = "paddock.outcome"
@@ -110,72 +108,6 @@ func (j *Journal) Outcome(ctx context.Context, decision string, signals map[stri
 		return nil
 	}
 	return j.append(ctx, OutcomeType, map[string]any{"v": 1, "decision": decision, "kind": "route", "signals": signals})
-}
-
-func (s *Store) memberDecision(ctx context.Context, room, agent string) (decision, role string) {
-	_ = s.db.QueryRowContext(ctx, `SELECT decision, role FROM members WHERE room = ? AND agent = ?`, room, agent).Scan(&decision, &role)
-	return decision, role
-}
-
-// Verdicts are the verdicts agent posted in room after message id after whose proof matches
-// token, each once. The sender field is self-asserted and the store is writable from every
-// sandbox; only the turn holding token can prove its content, and a copied row grades nothing new.
-func (s *Store) Verdicts(ctx context.Context, room, agent, token string, after int64) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, room, sender, to_list, cc_list, topic, kind, reply_to, sha, status, body, created_at, proof
-		FROM messages WHERE room = ? AND sender = ? AND kind = 'verdict' AND id > ? AND proof != '' ORDER BY id`, room, agent, after)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Message
-	seen := map[string]bool{}
-	for rows.Next() {
-		var m Message
-		var proof string
-		if err := rows.Scan(&m.ID, &m.Room, &m.From, &m.To, &m.CC, &m.Topic, &m.Kind, &m.ReplyTo, &m.SHA, &m.Status, &m.Body, &m.CreatedAt, &proof); err != nil {
-			return nil, err
-		}
-		want := Proof(token, SendOpts{Room: m.Room, From: m.From, To: m.To, CC: m.CC, Kind: m.Kind, Status: m.Status, SHA: m.SHA, Body: m.Body})
-		if seen[proof] || !hmac.Equal([]byte(proof), []byte(want)) {
-			continue
-		}
-		seen[proof] = true
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-// LastID is the newest message id in room, 0 when it has none.
-func (s *Store) LastID(ctx context.Context, room string) (int64, error) {
-	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM messages WHERE room = ?`, room).Scan(&id)
-	return id, err
-}
-
-// GradeVerdicts journals what verdicts say about routed picks: each routed worker a verdict names,
-// in --to or --cc, gets it, and the verifier's own pick gets it with the work it judged.
-func (j *Journal) GradeVerdicts(ctx context.Context, s *Store, verdicts []Message) error {
-	var errs []error
-	for _, m := range verdicts {
-		if m.Status != "PASS" && m.Status != "CHANGES_NEEDED" {
-			continue
-		}
-		judge, _ := s.memberDecision(ctx, m.Room, m.From)
-		seen := map[string]bool{m.From: true}
-		for _, tok := range slices.Concat(splitTokens(m.To), splitTokens(m.CC)) {
-			if seen[tok] {
-				continue
-			}
-			seen[tok] = true
-			d, role := s.memberDecision(ctx, m.Room, tok)
-			if d == "" || role == "coordinator" || role == "verifier" || role == "verifier-lite" {
-				continue
-			}
-			errs = append(errs, j.Outcome(ctx, d, map[string]any{"reviewer": m.Status, "sha": m.SHA}))
-			errs = append(errs, j.Outcome(ctx, judge, map[string]any{"reviewer": m.Status, "reviewed": d}))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // ReadJournal calls fn for every journal row after seq, in order, and returns the last seq read.

@@ -91,9 +91,9 @@ parties).
 
 ## 5. Cross-family review
 
-Before shipping non-trivial work, run `/review` locally for 2-3 independent cross-family critiques
-on correctness, Pareto simplicity, test value, reuse and linting. Loop until clean; escalate design
-or scope changes to Q.
+Before shipping non-trivial work, run `/review` locally for an independent cross-family critique on
+correctness, Pareto simplicity, test value, reuse and linting. Loop until clean; escalate design or
+scope changes to Q.
 
 ## 6. Harden (enforcement over prose)
 

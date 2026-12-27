@@ -238,7 +238,7 @@ func StartWorker(paddockBin, stateDir string, env []string, req SpawnRequest) (S
 // workerEnv is the coordinator's environment for a worker on the host: without the markers of
 // the session it came from (sandbox, herdr pane), and with its own swarm identity.
 func workerEnv(env []string, room, agent string) []string {
-	drop := []string{"SBX_SESSION", "SBX_SANDBOXED", TurnTokenEnv, "SWARM_ROOM", "SWARM_AGENT", "HC_TERMINAL_ID"}
+	drop := []string{"SBX_SESSION", "SBX_SANDBOXED", "SWARM_ROOM", "SWARM_AGENT", "HC_TERMINAL_ID"}
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
@@ -261,23 +261,18 @@ type Turn struct {
 	Prompt    string
 	SessionID string
 	Resume    bool
-	Token     string
 	Steer     <-chan Steer
 }
 
-// TurnRunner runs one agent turn; Turn.Token goes into that turn's environment only, as TurnTokenEnv.
+// TurnRunner runs one agent turn.
 type TurnRunner func(ctx context.Context, t Turn) error
 
 // abortTimeout is how long the urgent watcher waits for an in-band abort before cancelling the turn.
 var abortTimeout = 10 * time.Second
 
-// TurnTokenEnv carries a turn's secret into its sandbox: `paddock swarm send` there proves its
-// posts with it, and no other session ever holds it.
-const TurnTokenEnv = "SWARM_TURN_TOKEN"
-
 type WorkerConfig struct {
 	Store   *Store
-	Journal *Journal // nil: grade nothing
+	Journal *Journal // nil: journal nothing
 	Req     SpawnRequest
 	LogPath string
 	RunTurn TurnRunner
@@ -369,8 +364,6 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 func runOneTurn(ctx context.Context, cfg WorkerConfig, prompt, sid string, resume bool, doing string) (preempted bool, pending []Message, err error) {
 	s, j, req := cfg.Store, cfg.Journal, cfg.Req
 	_ = s.SetState(ctx, req.Room, req.Agent, "working", doing)
-	mark, _ := s.LastID(ctx, req.Room)
-	token := randomID() + randomID()
 
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	defer cancelTurn()
@@ -497,17 +490,11 @@ func runOneTurn(ctx context.Context, cfg WorkerConfig, prompt, sid string, resum
 		Prompt:    prompt,
 		SessionID: sid,
 		Resume:    resume,
-		Token:     token,
 		Steer:     steerCh,
 	})
 	close(turnDone)
 	<-watcherDone
 
-	if j != nil {
-		if verdicts, verr := s.Verdicts(ctx, req.Room, req.Agent, token, mark); verr == nil {
-			_ = j.GradeVerdicts(ctx, s, verdicts)
-		}
-	}
 	if preempted {
 		return true, pending, nil
 	}
