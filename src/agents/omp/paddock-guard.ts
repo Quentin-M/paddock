@@ -47,6 +47,7 @@ const TASK_RUNNERS = new Set("npm pnpm yarn bun npx bunx pnpx make just tox nox 
 const CHECKERS = new Set("gotestsum pytest py.test jest vitest mocha tsc eslint golangci-lint staticcheck".split(" "));
 const CHECK_TASK = /^(\w*tests?|\w*check|vet|clippy|nextest|lint|build|verify|typecheck|compile\w*|pytest|vitest|jest|mocha|tsc|eslint)$/i;
 const CHECK_SCRIPT = /(^|[-_.])(tests?|checks?|verify|lint|guards|typecheck)([-_.]|$)/i;
+const FAILURE_OUTPUT = /^\s*(FAIL|--- FAIL:|FAILED|BUILD FAILED|ERROR)\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?fail(ed|ures?)?\b|\b[1-9]\d* failed\b|\berror TS\d+/m;
 const PASS_CLAIM =
   /\b(tests?|suite|build|CI|checks?|lint|typecheck)\b[^.\n|]{0,40}\b(pass(es|ed|ing)?|green|succeed(s|ed)?)\b|\b(all|everything)\b[^.\n|]{0,20}\bgreen\b|\b\d+\/\d+ (tests? )?(pass|green)/i;
 const HEDGED = /\b(once|when|until|after|if|not|isn't|still|waiting|pending|running|will|should|before|needs?)\b/i;
@@ -638,8 +639,12 @@ export function create(pi, config, state = createGuardState()) {
     return note;
   }
 
-  /** Records a check result; a pass proves only the edits made by the time that check started. */
-  function settleCheck(command, passed, startedAt = state.editSeq) {
+  /**
+   * Records a check result; a pass proves only the edits made by the time that check started. Output
+   * naming failures is a failure even at exit 0, which `| tail` or a trailing command can hide.
+   */
+  function settleCheck(command, exitedClean, text, startedAt = state.editSeq) {
+    const passed = exitedClean && !FAILURE_OUTPUT.test(text ?? "");
     state.pushHeld = false;
     state.claimNudged = false;
     state.failedCheck = passed ? null : command;
@@ -647,11 +652,11 @@ export function create(pi, config, state = createGuardState()) {
     for (const [path, seq] of state.edits) if (seq <= startedAt) state.edits.delete(path);
   }
 
-  function settleJob(id, status) {
+  function settleJob(id, status, text) {
     const check = state.checkJobs.get(id);
     if (check === undefined || (status !== "completed" && status !== "failed")) return;
     state.checkJobs.delete(id);
-    settleCheck(check.command, status === "completed", check.startedAt);
+    settleCheck(check.command, status === "completed", text, check.startedAt);
   }
 
   function trackEdits(event, ctx) {
@@ -670,14 +675,14 @@ export function create(pi, config, state = createGuardState()) {
     if (event.toolName === "edit" || event.toolName === "write") {
       if (!event.isError) trackEdits(event, ctx);
     } else if (event.toolName === "wait") {
-      for (const [, id, status] of (text ?? "").matchAll(FINISHED_JOB)) settleJob(id, status);
+      for (const [, id, status] of (text ?? "").matchAll(FINISHED_JOB)) settleJob(id, status, text);
     } else if (event.toolName === "bash") {
       const command = commandKey(event);
       const segments = shellSegments(command);
       if (segments ? segments.some((words) => isCheck(words)) : CHECK_SCRIPT.test(command)) {
         const job = text === null ? null : BACKGROUNDED.exec(text)?.[1];
         if (job) state.checkJobs.set(job, { command, startedAt: state.editSeq });
-        else settleCheck(command, !event.isError);
+        else settleCheck(command, !event.isError, text);
       }
     }
   }
@@ -948,7 +953,8 @@ export function create(pi, config, state = createGuardState()) {
     message_end: failOpen("message_end")((event, ctx) => {
       jobStrikes(event.message);
       if (event.message?.role === "custom" && event.message.customType === "async-result") {
-        for (const job of event.message.details?.jobs ?? []) settleJob(job.jobId, job.status);
+        const report = typeof event.message.content === "string" ? event.message.content : textOf(event.message.content);
+        for (const job of event.message.details?.jobs ?? []) settleJob(job.jobId, job.status, report);
         const content = event.message.content;
         if (typeof content === "string" && content.includes("STALE_CLASSES")) state.gradleStale = true;
       }

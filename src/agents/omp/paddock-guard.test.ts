@@ -868,6 +868,25 @@ describe("guardrails", () => {
       expect(await push()).toBeUndefined();
     });
 
+    for (const [command, output] of [
+      ["go test ./... | tail -6", "--- FAIL: TestA (0.00s)\nFAIL\tx/y\t0.1s"],
+      ["go test ./...; true", "FAIL"],
+      ["bun test 2>&1 | tail -4", " 229 pass\n 1 fail"],
+      ["./gradlew :app:test | tail", "12 tests completed, 1 failed\nBUILD FAILED in 3s"],
+    ]) {
+      test(`\`${command}\` that exits 0 over a failure is a failed check`, async () => {
+        await edit();
+        await ran(command, false, output);
+        expect((await push()).reason).toContain("the last check failed");
+      });
+    }
+
+    test("a clean summary behind a pipe still passes", async () => {
+      await edit();
+      await ran("bun test 2>&1 | tail -4", false, " 230 pass\n 0 fail\nTests: 0 failed, 12 passed");
+      expect(await push()).toBeUndefined();
+    });
+
     test("a failed check without edits of its own holds nothing", async () => {
       await ran("go test ./...", true);
       await says("PR 12: CI green.");
