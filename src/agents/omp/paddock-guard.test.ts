@@ -741,6 +741,7 @@ describe("guardrails", () => {
 
       for (const [name, body, isError, why] of [
         ["a failure", "--- FAIL: TestX", false, "the last check failed"],
+        ["a failure whose output went to a file", "ok  \tx/a\t0.1s\nb rc=1", false, "the last check failed"],
         ["an error", "ShellError", true, "the last check failed"],
         ["silence", "", false, "could fail and still exit 0"],
       ] as const) {
@@ -750,6 +751,14 @@ describe("guardrails", () => {
           expect((await pushFrom()).reason).toContain(why);
         });
       }
+
+      test("a file an eval cell writes beside its tests is not proven", async () => {
+        const code = 'sh("git status")\nsh("go test ./...")\nPath("a.go").write_text("x")';
+        await handlers.tool_call({ toolName: "eval", toolCallId: "t", input: { code } }, at());
+        put("a.go", "package a // 9\n");
+        await handlers.tool_result(resultOf("eval", "t", "ok  \tx/y\t0.1s", { code }), at());
+        expect((await pushFrom()).reason).toContain("a.go changed after the last passing check");
+      });
 
       test("a test command eval only mentions is not a check", async () => {
         await shell(() => put("a.go", "package a // 8\n"));

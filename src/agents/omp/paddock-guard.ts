@@ -45,7 +45,7 @@ const TASK_RUNNERS = new Set("npm pnpm yarn bun npx bunx pnpx make just tox nox 
 const CHECKERS = new Set("gotestsum pytest py.test jest vitest mocha tsc eslint golangci-lint staticcheck".split(" "));
 const CHECK_TASK = /^(\w*tests?|\w*check|vet|clippy|nextest|lint|build|verify|typecheck|compile\w*|pytest|vitest|jest|mocha|tsc|eslint)$/i;
 const CHECK_SCRIPT = /(^|[-_.])(tests?|checks?|verify|lint|guards|typecheck)([-_.]|$)/i;
-const FAILURE_OUTPUT = /^\s*(FAIL|--- FAIL|FAILED|BUILD FAILED|ERROR)\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?fail(ed|ures?)?\b(?!\s*[=:])|\b[1-9]\d* failed\b(?!\s*[=:])|\bfailed\s*[=:]\s*[1-9]|\berror TS\d+/m;
+const FAILURE_OUTPUT = /^\s*(FAIL|--- FAIL|FAILED|BUILD FAILED|ERROR)\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?fail(ed|ures?)?\b(?!\s*[=:])|\b[1-9]\d* failed\b(?!\s*[=:])|\bfailed\s*[=:]\s*[1-9]|\berror TS\d+|\brc=[1-9]/m;
 const PASS_OUTPUT = /^ok\s+\S+|\bBUILD SUCCESSFUL\b|^\s*(Tests:?\s+)?[1-9]\d* (tests? )?pass(ed|ing)?\b|\b[1-9]\d* passed\b|\btest result: ok\b|\bPASS\b/m;
 const FILTERED_OUTPUT = /\|\s*(head|grep|rg)\b/;
 const EVAL_PUSH = /(\bsh|\brun|Popen|check_call|check_output|\$)\s*[(`][^\n]*\bgit\b[^\n]*\bpush\b/;
@@ -698,7 +698,7 @@ export function create(pi, config, state = createGuardState()) {
         if (job) state.checkJobs.set(job, { command, startedAt: seq, startedMs: started });
         else {
           const first = segments?.find((words) => !["cd", "export", "set"].includes(programOf(words)[0]));
-          settleCheck(command, !event.isError, text, seq, first && isCheck(first) ? started : Date.now(), inEval || undefined);
+          settleCheck(command, !event.isError, text, seq, inEval || (first && isCheck(first)) ? started : Date.now(), inEval || undefined);
         }
       } else {
         state.shellRuns.push({ from: started, to: Date.now() });
