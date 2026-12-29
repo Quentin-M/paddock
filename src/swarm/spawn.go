@@ -284,6 +284,10 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 	s := cfg.Store
 	req := cfg.Req
 
+	// A finished member, or one idle past ColdAfter, starts a fresh conversation. Only a member that
+	// stopped mid-task with a warm cache resumes.
+	prior, err := s.GetMember(ctx, req.Room, req.Agent)
+	over := err == nil && (prior.State == "retired" || s.nowMs()-prior.StateSince >= ColdAfter.Milliseconds())
 	member, err := s.Join(ctx, JoinOpts{
 		Room:      req.Room,
 		Agent:     req.Agent,
@@ -303,6 +307,9 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 
 	// A member with a session id ran before: a respawn resumes that conversation.
 	sid := member.SessionID
+	if over {
+		sid = ""
+	}
 	resume := sid != ""
 	if sid == "" {
 		sid = newUUID()
@@ -315,6 +322,10 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 	}
 	doing := "reading the brief"
 	for {
+		before, err := s.lastMessageID(ctx, req.Room)
+		if err != nil {
+			return err
+		}
 		preempted, pending, turnErr := runOneTurn(ctx, cfg, prompt, sid, resume, doing)
 		if turnErr == nil {
 			if !resume {
@@ -334,7 +345,23 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 			}
 			continue
 		}
-		msgs, code, err := s.Wait(ctx, ReadOpts{Room: req.Room, Agent: req.Agent})
+		asked, err := s.askedSince(ctx, req.Room, req.Agent, before)
+		if err != nil {
+			return err
+		}
+		// A turn that ends with no open question or failure is finished: retire, then take only what already arrived.
+		var msgs []Message
+		var code int
+		if asked || turnErr != nil {
+			msgs, code, err = s.Wait(ctx, ReadOpts{Room: req.Room, Agent: req.Agent, Timeout: ColdAfter})
+		} else {
+			if err = s.SetState(ctx, req.Room, req.Agent, "retired", "done"); err == nil {
+				var wake bool
+				if _, wake, _, _, err = s.fetchUnread(ctx, ReadOpts{Room: req.Room, Agent: req.Agent}); err == nil && wake {
+					msgs, code, err = s.Wait(ctx, ReadOpts{Room: req.Room, Agent: req.Agent})
+				}
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				_ = s.SetState(context.Background(), req.Room, req.Agent, "retired", "cancelled")
@@ -346,8 +373,8 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 			_ = s.SetState(ctx, req.Room, req.Agent, "retired", "")
 			return nil
 		}
-		if len(msgs) == 0 {
-			continue
+		if code == ExitTimeout || len(msgs) == 0 {
+			return s.SetState(ctx, req.Room, req.Agent, "retired", "done")
 		}
 		prompt = buildWakePrompt(req, msgs)
 		last := msgs[len(msgs)-1]
@@ -529,7 +556,9 @@ const roomRules = `Talk to the room with the paddock swarm CLI (SWARM_ROOM and S
   paddock swarm notes -  <<'EOF' ... EOF          (what a restarted session must remember)
 Address only who must act (--to, at most 2); --cc or --kind fyi for who only needs to know.
 Ask with --kind question. A verifier posts --kind verdict --sha SHA --status PASS|CHANGES_NEEDED.
-End your turn when you are waiting: you are woken when a message for you arrives.
+You do one task. When your turn ends you are retired, unless you asked a --kind question in it:
+then you are woken by the answer, if it comes within 5 minutes. Wait for your own builds and checks
+inside the turn.
 `
 
 func buildInitialPrompt(req SpawnRequest, notes string, resume bool) (string, error) {

@@ -120,6 +120,9 @@ func swarmCmd(env sys.Env, argv []string) (int, error) {
 		return 1, err
 	}
 	defer store.Close()
+	store.Judge = func(ctx context.Context, brief, message string) (bool, error) {
+		return judgeNewTask(ctx, env, brief, message)
+	}
 
 	ctx := context.Background()
 

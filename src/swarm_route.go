@@ -12,6 +12,7 @@ import (
 	"github.com/Quentin-M/paddock/agents"
 	"github.com/Quentin-M/paddock/route"
 	"github.com/Quentin-M/paddock/swarm"
+	"github.com/Quentin-M/paddock/sys"
 )
 
 const swarmClassifierTimeout = 30 * time.Second
@@ -110,6 +111,19 @@ func swarmRole(role string) string {
 func classifierModel(ref string) string {
 	id, _, _ := strings.Cut(ref[strings.LastIndex(ref, "/")+1:], ":")
 	return id
+}
+
+// judgeNewTask asks omp's judge model, the tiny role, whether message is work outside a member's brief.
+func judgeNewTask(ctx context.Context, env sys.Env, brief, message string) (bool, error) {
+	pctx, err := newCtx(env)
+	if err != nil {
+		return false, err
+	}
+	m := pctx.Models
+	cctx, cancel := context.WithTimeout(ctx, swarmClassifierTimeout)
+	defer cancel()
+	return route.NewTask(cctx, route.Gateway{URL: m.OpenAIURL(), Key: m.KeyValue(pctx.Sys), HTTP: http.DefaultClient},
+		classifierModel(m.RoleModel("omp", "tiny")), brief, message)
 }
 
 // swarmTrackText is what the classifier reads of a spawn: its track, role and brief.

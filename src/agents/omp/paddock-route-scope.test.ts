@@ -15,7 +15,7 @@ const answered = { role: "assistant", stopReason: "stop" };
 function transcript(id: string, ...messages: object[]) {
 	const entries = [
 		{ type: "session_init", task: `brief of ${id}` },
-		...messages.map((message) => ({ type: "message", message })),
+		...messages.map((message) => ({ type: "message", timestamp: new Date().toISOString(), message })),
 		{ type: "custom", customType: "session_exit" },
 	];
 	writeFileSync(join(root, "session", `${id}.jsonl`), entries.map((entry) => JSON.stringify(entry)).join("\n"));
@@ -109,4 +109,32 @@ test("the judge reads the whole message, so no task hides past a prefix", async 
 	const content = `${"same task. ".repeat(2000)}and also migrate auth`;
 	await call("write", { path: "agent://Busy", content });
 	expect(judged[0]).toContain("and also migrate auth");
+});
+
+test("a run that stopped on an error is resumed only while its cache is warm", async () => {
+	const entry = { type: "message", timestamp: new Date(Date.now() - 6 * 60_000).toISOString() };
+	const old = { ...entry, message: { role: "assistant", stopReason: "error" } };
+	writeFileSync(join(root, "session", "Old.jsonl"), JSON.stringify(old));
+	expect((await send("Old"))?.reason).toContain("cold");
+	expect(judged).toEqual([]);
+});
+
+test("a subagent woken cold by a message aborts before any request", () => {
+	const wake = (kind: string, minutes: number) => {
+		let aborted = false;
+		const { hooks } = route.create({ appendEntry() {} }, { agents: [] });
+		const last = {
+			type: "message",
+			timestamp: new Date(Date.now() - minutes * 60_000).toISOString(),
+			message: { role: "assistant", stopReason: "stop" },
+		};
+		hooks.message_end(
+			{ message: { role: "custom", customType: "irc:incoming" } },
+			{ agent: { kind }, abort: () => (aborted = true), sessionManager: { getEntries: () => [last] } },
+		);
+		return aborted;
+	};
+	expect(wake("sub", 6)).toBe(true);
+	expect(wake("sub", 1)).toBe(false);
+	expect(wake("main", 6)).toBe(false);
 });

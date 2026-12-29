@@ -22,6 +22,7 @@ func open(t *testing.T, state string) *Store {
 		t.Fatal(err)
 	}
 	s.pollInterval = 10 * time.Millisecond
+	s.Judge = func(context.Context, string, string) (bool, error) { return false, nil }
 	t.Cleanup(func() { s.Close() })
 	return s
 }
@@ -178,52 +179,79 @@ func TestSendRefusesTheShutdownKind(t *testing.T) {
 	}
 }
 
-func TestWorkerLoopKeepsWorkingOnDoneAndRetiresOnFinish(t *testing.T) {
+// question keeps the member that runs a turn alive for the answer.
+func question(t *testing.T, s *Store, room, agent string) {
+	t.Helper()
+	send(t, s, SendOpts{Room: room, From: agent, To: "coordinator", Kind: "question", Body: "which?"})
+}
+
+func TestWorkerRetiresWhenItsTurnEndsAndTakesNoMoreWork(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, t.TempDir())
-	prompts := make(chan string, 8)
-	req := SpawnRequest{Room: "r", Agent: "verifier", Role: "verifier", Harness: "omp", Workspace: t.TempDir()}
-	exited := make(chan error, 1)
-	go func() {
-		exited <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Req: req, RunTurn: func(_ context.Context, tr Turn) error {
-			prompts <- tr.Prompt
-			return nil
-		}})
-	}()
-	<-prompts
-	for _, o := range []SendOpts{
-		{Room: "r", From: "w", To: "verifier,coordinator", Kind: "done", Body: "directed done"},
-		{Room: "r", From: "w", Kind: "done", Body: "broadcast done"},
-	} {
-		send(t, s, o)
-		select {
-		case p := <-prompts:
-			if !strings.Contains(p, o.Body) {
-				t.Fatalf("wake prompt %q, want %q", p, o.Body)
-			}
-		case err := <-exited:
-			t.Fatalf("worker exited on %q: %v", o.Body, err)
-		case <-time.After(3 * time.Second):
-			t.Fatalf("worker never woke on %q", o.Body)
+	req := SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir()}
+	turns := 0
+	err := RunWorkerLoop(ctx, WorkerConfig{Store: s, Req: req, RunTurn: func(context.Context, Turn) error {
+		turns++
+		return nil
+	}})
+	if err != nil || turns != 1 {
+		t.Fatalf("turns %d err %v, want one turn and a clean exit", turns, err)
+	}
+	if m, _ := s.GetMember(ctx, "r", "w"); m.State != "retired" {
+		t.Fatalf("state %q, want retired", m.State)
+	}
+	if _, err := s.Send(ctx, SendOpts{Room: "r", From: "coordinator", To: "w", Body: "one more"}); !errors.Is(err, ErrReuse) {
+		t.Fatalf("send to a finished member: %v, want refusal", err)
+	}
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Kind: "fyi", Body: "noted"})
+
+	first, _ := s.GetMember(ctx, "r", "w")
+	err = RunWorkerLoop(ctx, WorkerConfig{Store: s, Req: req, RunTurn: func(_ context.Context, tr Turn) error {
+		if tr.Resume || tr.SessionID == first.SessionID {
+			t.Errorf("respawn of a finished member resumed %s (resume %v)", tr.SessionID, tr.Resume)
 		}
-	}
-	if m, _ := s.GetMember(ctx, "r", "verifier"); m.State == "retired" {
-		t.Fatal("a done post retired the verifier")
-	}
-	if _, err := s.FinishRoom(ctx, "r", "coordinator", "end"); err != nil {
+		return nil
+	}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-exited:
-		if err != nil {
-			t.Fatal(err)
+}
+
+func TestSendRefusesColdNewTaskAndBroadcast(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "w", Track: "pagination", PID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(o SendOpts, want string) {
+		t.Helper()
+		_, err := s.Send(ctx, o)
+		if !errors.Is(err, ErrReuse) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("send %+v: %v, want refusal saying %q", o, err, want)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("worker did not retire on room shutdown")
 	}
-	if m, _ := s.GetMember(ctx, "r", "verifier"); m.State != "retired" {
-		t.Fatalf("state %q after room shutdown, want retired", m.State)
+	msg := SendOpts{Room: "r", From: "coordinator", To: "w", Body: "and migrate auth"}
+	send(t, s, msg)
+	refused(SendOpts{Room: "r", From: "coordinator", Body: "all hands"}, "broadcast")
+	s.Judge = func(_ context.Context, brief, body string) (bool, error) {
+		if brief != "pagination" || body != msg.Body {
+			t.Errorf("judge got %q / %q", brief, body)
+		}
+		return true, nil
 	}
+	refused(msg, "outside its brief")
+	s.Judge = func(context.Context, string, string) (bool, error) { return false, errors.New("gateway down") }
+	refused(msg, "gateway down")
+	s.Judge = nil
+	refused(msg, "no judge")
+	now = now.Add(ColdAfter)
+	if err := s.TouchPresence(ctx, "r", "w"); err != nil {
+		t.Fatal(err)
+	}
+	refused(msg, "cold")
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Kind: "stop", Body: "bye"})
 }
 
 func TestWaitWakesOnAPostFromAnotherProcess(t *testing.T) {
@@ -412,6 +440,9 @@ func TestWorkerLoopRunsBriefThenWakesThenRetires(t *testing.T) {
 		done <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Journal: j, Req: req, LogPath: "/log", RunTurn: func(_ context.Context, tr Turn) error {
 			turns <- turn{tr.Prompt, tr.SessionID, tr.Resume}
 			n++
+			if n == 1 {
+				question(t, s, "r", "w")
+			}
 			if n == 2 {
 				return &exec.ExitError{}
 			}

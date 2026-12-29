@@ -92,6 +92,9 @@ func (s *Store) send(ctx context.Context, opts SendOpts) (Message, error) {
 			return Message{}, errors.New("swarm: --urgent cannot be used with --to all")
 		}
 	}
+	if err := s.checkReuse(ctx, opts); err != nil {
+		return Message{}, err
+	}
 	now := s.nowMs()
 	urgentInt := 0
 	if opts.Urgent {

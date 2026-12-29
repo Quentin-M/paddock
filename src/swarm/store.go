@@ -164,6 +164,9 @@ CREATE TABLE IF NOT EXISTS hub_cursors (
 `
 
 type Store struct {
+	// Judge reads messages to spawned members; without one they are refused.
+	Judge JudgeFunc
+
 	db           *sql.DB
 	state        string
 	now          func() time.Time

@@ -51,7 +51,12 @@ paddock sandboxes that worker automatically).
 
 Split the work into 2-6 independent tracks that touch different files. Give each worker its own
 worktree and a standalone brief file: goal, owned files, acceptance criteria, commit and PR
-expectations, who to report to. Add one verifier for every 2-4 workers.
+expectations, who to report to.
+
+**One agent, one task.** A member is retired when its turn ends, and `send` refuses a message to one
+that finished, sat idle over 5 minutes, or would take on work outside its brief. Give a fix round, a
+follow-up or the next task to a fresh member under a new id with a standalone brief. Spawn a verifier
+per track, when that track is ready to verify.
 
 ### Models
 
@@ -108,8 +113,9 @@ Each call prints JSON with `agent`, `harness`, `model`, `pid` and `log`. Give wo
 the same `--track`. A spawn that fails names the reason: a bad workspace path, a missing brief, or a
 model `models.yaml` lacks.
 
-Each worker runs one headless turn on its brief, then sleeps until a message wakes it. Its log is
-`paddock swarm logs <agent>`.
+Each worker runs one headless turn on its brief and is retired. It stays only if it asked a `--kind
+question` in that turn (or the turn failed), and only for 5 minutes, so answer at once. A respawn of a
+member idle longer than that starts a new conversation. Its log is `paddock swarm logs <agent>`.
 
 ## 5. Watch, answer, and Overmind uplinks
 
@@ -161,16 +167,14 @@ room follows the move, and running workers switch on their next wake.
 
 ## 6. Reap members you are done with
 
-Stop a worker once its branch is pushed or merged (check `git status` in its worktree) and nobody
-waits on it:
+Finished workers retire on their own. Stop one only to end a turn you no longer want:
 
 ```bash
 paddock swarm stop auth-db "shipped in #41"
 ```
 
 `stop` lets a running turn finish; `stop --urgent <agent>` aborts the turn and retires it. Never
-`kill` a worker. A respawn with the same `--as` resumes its session. Keep the verifier until the
-last track is verified.
+`kill` a worker.
 
 ## 7. Verify and finish
 

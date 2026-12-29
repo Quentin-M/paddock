@@ -183,6 +183,8 @@ function jobText(text, job, jobs) {
 // One agent, one task: a finished subagent takes no more messages, and a running one takes no new
 // task. Reused agents resend their whole context for work that shares none of it. This lives here
 // because running sessions hot-reload this file.
+// The provider's short prompt-cache lifetime: waking an agent idle longer pays for its context again.
+const COLD_MS = 5 * 60_000;
 const JUDGE_MODEL = "@judge";
 const JUDGE_TIMEOUT_MS = 10_000;
 const PROMPT = `A subagent was started with a BRIEF. While it works, someone sends it a MESSAGE.
@@ -222,7 +224,14 @@ async function readAgent(ctx, id) {
     if (line.startsWith('{"type":"session_init"')) brief = JSON.parse(line).task ?? "";
     else if (line.startsWith('{"type":"message"')) last = line;
   }
-  return { brief, finished: isFinal(last && JSON.parse(last).message) };
+  const entry = last ? JSON.parse(last) : undefined;
+  return { brief, finished: isFinal(entry?.message), cold: isCold(entry?.message, Date.parse(entry?.timestamp)) };
+}
+
+// A run that stopped, not one waiting on a long tool call, and past the cache lifetime.
+function isCold(message, at) {
+  const stopped = isFinal(message) || message?.stopReason === "error" || message?.stopReason === "aborted";
+  return stopped && Date.now() - at >= COLD_MS;
 }
 
 // A run that was aborted or errored delivered nothing, so it may still be resumed.
@@ -263,6 +272,7 @@ async function refusal(ctx, { id, text }, complete) {
   if (!agent) return undefined;
   const fresh = `Spawn a fresh agent with a standalone brief and point it at history://${id}.`;
   if (agent.finished) return `[paddock: ${id} already delivered its result and takes no more messages. ${fresh}]`;
+  if (agent.cold) return `[paddock: ${id} stopped over 5 minutes ago and its context is cold. ${fresh}]`;
   try {
     if (!(await isNewTask(ctx, agent.brief, text, complete))) return undefined;
   } catch (error) {
@@ -596,8 +606,14 @@ export function create(pi, config, state = createRouteState(shared)) {
       } catch {}
     },
 
-    message_end: event => {
+    message_end: (event, ctx) => {
       const message = event.message;
+      // The receiving side of the same rule, for wakes no tool call of ours sent.
+      if (ctx?.agent?.kind === "sub" && message?.role === "custom" && message.customType === "irc:incoming") {
+        const last = ctx.sessionManager.getEntries().findLast(e => e.type === "message" && e.message.role === "assistant");
+        if (last && isCold(last.message, Date.parse(last.timestamp))) ctx.abort();
+        return;
+      }
       if (message?.role !== "custom" || message.customType !== "async-result") return;
       try {
         const text = typeof message.content === "string" ? message.content : textOf(message);

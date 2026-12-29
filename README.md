@@ -178,9 +178,10 @@ its prompt cache. paddock manages both automatically across harnesses.
   cache alive with short pings while idle, requests a clean handoff on the final cycle, and then
   compacts.
 - **Reboot recovery:** sessions running inside Herdr panes resume cleanly after a machine reboot.
-- **One agent, one task (omp):** a subagent that has delivered its result takes no more messages.
-  While it runs, the `judge` role reads each message sent to it and refuses one that adds work
-  outside its brief. The sender spawns a fresh agent instead.
+- **One agent, one task:** an omp subagent or swarm member that has delivered its result takes no
+  more messages, and nothing wakes one that has been idle over 5 minutes, when its prompt cache is
+  gone. While it runs, the `judge` role refuses a message that adds work outside its brief. Swarm
+  members are retired when their turn ends.
 
 ## One config for every harness
 
