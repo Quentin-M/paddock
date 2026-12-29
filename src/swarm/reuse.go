@@ -21,7 +21,8 @@ var ErrReuse = errors.New("swarm: one agent, one task")
 type JudgeFunc func(ctx context.Context, brief, message string) (newTask bool, err error)
 
 // checkReuse refuses a waking message to a spawned member that finished, went cold, or would take on
-// a new task. Members joined by hand (no PID) are peers and are not checked.
+// a new task. Members joined by hand are peers, and members spawned before the rule keep the one they
+// were briefed under: neither is checked.
 func (s *Store) checkReuse(ctx context.Context, opts SendOpts) error {
 	if !isWakeKind(opts.Kind, nil) || opts.Kind == "stop" || opts.Kind == "system" || opts.Kind == KindShutdown {
 		return nil
@@ -30,9 +31,13 @@ func (s *Store) checkReuse(ctx context.Context, opts SendOpts) error {
 	if err != nil {
 		return err
 	}
+	held, err := s.oneTaskMembers(ctx, opts.Room)
+	if err != nil {
+		return err
+	}
 	targets := splitTokens(opts.To)
 	for _, m := range roster {
-		if m.PID <= 0 || m.Agent == opts.From || !matchesTarget(opts.To, m.Agent, m.Group) {
+		if !held[m.Agent] || m.Agent == opts.From || !matchesTarget(opts.To, m.Agent, m.Group) {
 			continue
 		}
 		fresh := "Spawn a fresh member under a new id with a standalone brief."
@@ -67,10 +72,35 @@ func (s *Store) checkReuse(ctx context.Context, opts SendOpts) error {
 	return nil
 }
 
-// askedSince reports whether agent posted a question after message id.
-func (s *Store) askedSince(ctx context.Context, room, agent string, id int64) (bool, error) {
+func (s *Store) oneTaskMembers(ctx context.Context, room string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT agent FROM members WHERE room = ? AND one_task = 1`, room)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var agent string
+		if err := rows.Scan(&agent); err != nil {
+			return nil, err
+		}
+		out[agent] = true
+	}
+	return out, rows.Err()
+}
+
+// awaitsAnswer reports whether a question agent posted after message id is still open: nothing from
+// anyone it asked has been read since.
+func (s *Store) awaitsAnswer(ctx context.Context, room, agent string, id int64) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE room = ? AND sender = ? AND kind = 'question' AND id > ?`, room, agent, id).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM messages q JOIN members m ON m.room = q.room AND m.agent = q.sender
+		WHERE q.room = ? AND q.sender = ? AND q.kind = 'question' AND q.id > ?
+		AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.room = q.room AND a.id > q.id
+			AND a.id <= MAX(m.cursor, m.urgent_cursor)
+			AND instr(',' || replace(q.to_list, ' ', '') || ',', ',' || a.sender || ',') > 0
+			AND instr(',' || replace(a.to_list, ' ', '') || ',', ',' || q.sender || ',') > 0)`,
+		room, agent, id).Scan(&n)
 	return n > 0, err
 }
 

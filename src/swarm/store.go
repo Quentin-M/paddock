@@ -221,6 +221,7 @@ func migrateSchema(db *sql.DB) error {
 	for _, m := range []struct{ table, col, ddl string }{
 		{"members", "state_since", "INTEGER NOT NULL DEFAULT 0"},
 		{"members", "urgent_cursor", "INTEGER NOT NULL DEFAULT 0"},
+		{"members", "one_task", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "urgent", "INTEGER NOT NULL DEFAULT 0"},
 		{"uplinks", "session_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
@@ -296,6 +297,9 @@ type Member struct {
 }
 
 type JoinOpts struct {
+	// OneTask holds the member to one task: set by the worker loop for members it spawns.
+	OneTask bool
+
 	Room      string
 	Agent     string
 	Role      string
@@ -521,8 +525,8 @@ func (s *Store) RollRoom(ctx context.Context, oldRoom, newRoom string) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO members(room, agent, role, grp, track, harness, model, workspace, brief, state, doing, verified, cursor, pid, session_id, decision, notes, joined_at, last_seen, state_since)
-		SELECT ?, agent, role, grp, track, harness, model, workspace, brief, state, doing, verified, 0, pid, session_id, decision, notes, joined_at, last_seen, state_since
+		INSERT INTO members(room, agent, role, grp, track, harness, model, workspace, brief, state, doing, verified, cursor, pid, session_id, decision, notes, joined_at, last_seen, state_since, one_task)
+		SELECT ?, agent, role, grp, track, harness, model, workspace, brief, state, doing, verified, 0, pid, session_id, decision, notes, joined_at, last_seen, state_since, one_task
 		FROM members WHERE room = ?`, newRoom, oldRoom); err != nil {
 		return err
 	}
@@ -575,6 +579,11 @@ func (s *Store) Join(ctx context.Context, opts JoinOpts) (Member, error) {
 			opts.Workspace, opts.Brief, cursor, opts.PID, opts.SessionID, opts.Decision, now, now, now)
 		if err != nil {
 			return err
+		}
+		if opts.OneTask {
+			if _, err := tx.ExecContext(ctx, `UPDATE members SET one_task = 1 WHERE room = ? AND agent = ?`, opts.Room, opts.Agent); err != nil {
+				return err
+			}
 		}
 		var verified int
 		if err := tx.QueryRowContext(ctx, `

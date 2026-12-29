@@ -14,7 +14,7 @@ const answered = { role: "assistant", stopReason: "stop" };
 
 function transcript(id: string, ...messages: object[]) {
 	const entries = [
-		{ type: "session_init", task: `brief of ${id}` },
+		{ type: "session_init", timestamp: new Date().toISOString(), task: `brief of ${id}` },
 		...messages.map((message) => ({ type: "message", timestamp: new Date().toISOString(), message })),
 		{ type: "custom", customType: "session_exit" },
 	];
@@ -113,8 +113,9 @@ test("the judge reads the whole message, so no task hides past a prefix", async 
 
 test("a run that stopped on an error is resumed only while its cache is warm", async () => {
 	const entry = { type: "message", timestamp: new Date(Date.now() - 6 * 60_000).toISOString() };
+	const init = { type: "session_init", timestamp: new Date().toISOString(), task: "t" };
 	const old = { ...entry, message: { role: "assistant", stopReason: "error" } };
-	writeFileSync(join(root, "session", "Old.jsonl"), JSON.stringify(old));
+	writeFileSync(join(root, "session", "Old.jsonl"), `${JSON.stringify(init)}\n${JSON.stringify(old)}`);
 	expect((await send("Old"))?.reason).toContain("cold");
 	expect(judged).toEqual([]);
 });
@@ -130,11 +131,18 @@ test("a subagent woken cold by a message aborts before any request", () => {
 		};
 		hooks.message_end(
 			{ message: { role: "custom", customType: "irc:incoming" } },
-			{ agent: { kind }, abort: () => (aborted = true), sessionManager: { getEntries: () => [last] } },
+			{ agent: { kind }, abort: () => (aborted = true), sessionManager: { getEntries: () => [{ type: "session_init", timestamp: new Date().toISOString() }, last] } },
 		);
 		return aborted;
 	};
 	expect(wake("sub", 6)).toBe(true);
 	expect(wake("sub", 1)).toBe(false);
 	expect(wake("main", 6)).toBe(false);
+});
+
+test("a subagent spawned before the rule is left alone", async () => {
+	const init = { type: "session_init", timestamp: "2026-01-01T00:00:00Z", task: "t" };
+	const answer = { type: "message", timestamp: init.timestamp, message: { role: "assistant", stopReason: "stop" } };
+	writeFileSync(join(root, "session", "Before.jsonl"), `${JSON.stringify(init)}\n${JSON.stringify(answer)}`);
+	expect(await send("Before")).toBeUndefined();
 });

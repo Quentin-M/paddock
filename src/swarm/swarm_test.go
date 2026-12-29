@@ -217,12 +217,45 @@ func TestWorkerRetiresWhenItsTurnEndsAndTakesNoMoreWork(t *testing.T) {
 	}
 }
 
+func TestWorkerWhoseQuestionWasAnsweredRetiresAtTurnEnd(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	join(t, s, "r", "coordinator", "coordinator", "")
+	req := SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir()}
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Req: req, RunTurn: func(context.Context, Turn) error {
+			question(t, s, "r", "w")
+			send(t, s, SendOpts{Room: "r", From: "coordinator", To: "w", Body: "the left one"})
+			_, _, err := s.Poll(ctx, ReadOpts{Room: "r", Agent: "w"})
+			return err
+		}})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("an answered question kept the worker waiting")
+	}
+}
+
+func TestSendLeavesMembersSpawnedBeforeTheRuleAlone(t *testing.T) {
+	s := open(t, t.TempDir())
+	if _, err := s.Join(context.Background(), JoinOpts{Room: "r", Agent: "old", PID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s.Judge = nil
+	send(t, s, SendOpts{Room: "r", From: "coordinator", To: "old", Body: "one more"})
+}
+
 func TestSendRefusesColdNewTaskAndBroadcast(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, t.TempDir())
 	now := time.Now()
 	s.now = func() time.Time { return now }
-	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "w", Track: "pagination", PID: 1}); err != nil {
+	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "w", Track: "pagination", OneTask: true}); err != nil {
 		t.Fatal(err)
 	}
 	refused := func(o SendOpts, want string) {

@@ -299,6 +299,7 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 		Workspace: req.Workspace,
 		Brief:     req.Brief,
 		PID:       os.Getpid(),
+		OneTask:   true,
 		Decision:  req.Decision,
 	})
 	if err != nil {
@@ -345,7 +346,7 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 			}
 			continue
 		}
-		asked, err := s.askedSince(ctx, req.Room, req.Agent, before)
+		asked, err := s.awaitsAnswer(ctx, req.Room, req.Agent, before)
 		if err != nil {
 			return err
 		}

@@ -185,6 +185,8 @@ function jobText(text, job, jobs) {
 // because running sessions hot-reload this file.
 // The provider's short prompt-cache lifetime: waking an agent idle longer pays for its context again.
 const COLD_MS = 5 * 60_000;
+// Subagents spawned before the rule keep the one they were briefed under.
+const ENFORCE_FROM = Date.parse("2026-12-29T21:59:00Z");
 const JUDGE_MODEL = "@judge";
 const JUDGE_TIMEOUT_MS = 10_000;
 const PROMPT = `A subagent was started with a BRIEF. While it works, someone sends it a MESSAGE.
@@ -219,11 +221,16 @@ async function readAgent(ctx, id) {
     throw error;
   }
   let brief = "";
+  let spawned = 0;
   let last;
   for (const line of transcript.split("\n")) {
-    if (line.startsWith('{"type":"session_init"')) brief = JSON.parse(line).task ?? "";
-    else if (line.startsWith('{"type":"message"')) last = line;
+    if (line.startsWith('{"type":"session_init"')) {
+      const init = JSON.parse(line);
+      brief = init.task ?? "";
+      spawned = Date.parse(init.timestamp);
+    } else if (line.startsWith('{"type":"message"')) last = line;
   }
+  if (!(spawned >= ENFORCE_FROM)) return undefined;
   const entry = last ? JSON.parse(last) : undefined;
   return { brief, finished: isFinal(entry?.message), cold: isCold(entry?.message, Date.parse(entry?.timestamp)) };
 }
@@ -610,8 +617,10 @@ export function create(pi, config, state = createRouteState(shared)) {
       const message = event.message;
       // The receiving side of the same rule, for wakes no tool call of ours sent.
       if (ctx?.agent?.kind === "sub" && message?.role === "custom" && message.customType === "irc:incoming") {
-        const last = ctx.sessionManager.getEntries().findLast(e => e.type === "message" && e.message.role === "assistant");
-        if (last && isCold(last.message, Date.parse(last.timestamp))) ctx.abort();
+        const entries = ctx.sessionManager.getEntries();
+        const init = entries.find(e => e.type === "session_init");
+        const last = entries.findLast(e => e.type === "message" && e.message.role === "assistant");
+        if (Date.parse(init?.timestamp) >= ENFORCE_FROM && last && isCold(last.message, Date.parse(last.timestamp))) ctx.abort();
         return;
       }
       if (message?.role !== "custom" || message.customType !== "async-result") return;
