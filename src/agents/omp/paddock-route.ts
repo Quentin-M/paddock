@@ -8,6 +8,8 @@
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { ROUTE_HOOKS, bindHooks, commandRunner, createRouteShared, createRouteState } from "./paddock-reload.ts";
 const TEXT_CAP = 4000;
 const CLASSIFIER_TIMEOUT_MS = 30000;
@@ -178,6 +180,97 @@ function jobText(text, job, jobs) {
   return String(text).split(/── Job /).find(part => part.startsWith(job.jobId)) ?? "";
 }
 
+// One agent, one task: a finished subagent takes no more messages, and a running one takes no new
+// task. Reused agents resend their whole context for work that shares none of it. This lives here
+// because running sessions hot-reload this file.
+const JUDGE_MODEL = "@judge";
+const JUDGE_TIMEOUT_MS = 10_000;
+const PROMPT = `A subagent was started with a BRIEF. While it works, someone sends it a MESSAGE.
+Answer NEW if the message asks it to take on a deliverable the brief does not cover: another pull request, bug, component or topic, or extra work to do after or besides the brief.
+Answer SAME if the message corrects, narrows or answers questions about the brief's own work, brings review findings on it, shares information, asks for status, or tells it to stop.
+Reply with one word: SAME or NEW.`;
+
+// `agent://<id>` is a message; `agent://<id>/model` and `/effort` are settings.
+const MESSAGE_PATH = /^agent:\/\/([A-Za-z0-9_.-]+)$/;
+const BASH_MESSAGE = />\s*["']?agent:\/\/([A-Za-z0-9_.-]+)(?![\w./-])/g;
+
+function messages(toolName, input) {
+  if (toolName === "write") {
+    const id = MESSAGE_PATH.exec(input?.path ?? "")?.[1];
+    return id ? [{ id, text: String(input.content ?? "") }] : [];
+  }
+  if (toolName !== "bash") return [];
+  const command = String(input?.command ?? "");
+  return Array.from(command.matchAll(BASH_MESSAGE), (match) => ({ id: match[1], text: command }));
+}
+
+// A subagent's transcript sits beside its siblings', in the folder named after the main session.
+async function readAgent(ctx, id) {
+  const session = ctx.sessionManager.getSessionFile();
+  if (!session) return undefined;
+  const folder = ctx.agent?.kind === "sub" ? dirname(session) : session.replace(/\.jsonl$/, "");
+  let transcript;
+  try {
+    transcript = await readFile(join(folder, `${id}.jsonl`), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  let brief = "";
+  let last;
+  for (const line of transcript.split("\n")) {
+    if (line.startsWith('{"type":"session_init"')) brief = JSON.parse(line).task ?? "";
+    else if (line.startsWith('{"type":"message"')) last = line;
+  }
+  return { brief, finished: isFinal(last && JSON.parse(last).message) };
+}
+
+// A run that was aborted or errored delivered nothing, so it may still be resumed.
+function isFinal(message) {
+  if (message?.role === "toolResult") return message.toolName === "yield";
+  return message?.role === "assistant" && message.stopReason === "stop";
+}
+
+async function isNewTask(ctx, brief, text, complete) {
+  const model = ctx.models.resolve(JUDGE_MODEL);
+  if (!model) throw new Error(`${JUDGE_MODEL} resolves to no model`);
+  const content = `<brief>${brief}</brief>\n<message>${text}</message>`;
+  const reply = await complete(
+    model,
+    { systemPrompt: [PROMPT], messages: [{ role: "user", content, timestamp: Date.now() }] },
+    {
+      apiKey: ctx.modelRegistry.resolver(model, ctx.sessionManager.getSessionId()),
+      // The gateway rejects the "minimal" effort that completeSimple sends when none is set.
+      reasoning: "low",
+      maxTokens: 2000,
+      signal: AbortSignal.timeout(JUDGE_TIMEOUT_MS),
+    },
+  );
+  const verdict = reply.content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("")
+    .trim()
+    .toUpperCase();
+  if (verdict.startsWith("SAME")) return false;
+  if (verdict.startsWith("NEW")) return true;
+  throw new Error(`judge replied ${JSON.stringify(verdict.slice(0, 80))} (${reply.stopReason}) ${reply.errorMessage ?? ""}`);
+}
+
+async function refusal(ctx, { id, text }, complete) {
+  if (id === "all") return "[paddock: a broadcast reaches agents on unrelated tasks. Message each one by its id.]";
+  const agent = await readAgent(ctx, id);
+  if (!agent) return undefined;
+  const fresh = `Spawn a fresh agent with a standalone brief and point it at history://${id}.`;
+  if (agent.finished) return `[paddock: ${id} already delivered its result and takes no more messages. ${fresh}]`;
+  try {
+    if (!(await isNewTask(ctx, agent.brief, text, complete))) return undefined;
+  } catch (error) {
+    return `[paddock: could not check that this message stays within ${id}'s task (${error.message}), so it was not sent. Retry, or stop ${id} with write proc://${id}/kill.]`;
+  }
+  return `[paddock: this asks ${id} for work outside its brief. One agent, one task. ${fresh}]`;
+}
+
 export function create(pi, config, state = createRouteState(shared)) {
   const paddock = config.paddock ?? "";
   const proc = state.shared;
@@ -341,8 +434,15 @@ export function create(pi, config, state = createRouteState(shared)) {
   }
 
   const hooks = bindHooks(ROUTE_HOOKS, {
-    tool_call: event => {
-      if (event.toolName !== "task") return;
+    tool_call: async (event, ctx) => {
+      if (event.toolName !== "task") {
+        const complete = state.deps?.complete ?? deps.complete;
+        for (const message of messages(event.toolName, event.input)) {
+          const reason = await refusal(ctx, message, complete);
+          if (reason) return { block: true, reason };
+        }
+        return;
+      }
       try {
         taskItems(event.input).forEach((item, index) => {
           const name = typeof item.name === "string" ? item.name : "";
