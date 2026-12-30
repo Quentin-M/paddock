@@ -42,7 +42,7 @@ func TestOmpSyncGateway(t *testing.T) {
 	cfg := readYAML(t, filepath.Join(d, "config.yml"))
 	roles := cfg["modelRoles"].(map[string]any)
 	for k, want := range map[string]string{"default": "gw/big", "slow": "gw/big:high", "review": "gw/rev", "commit": "gw/small:low", "vision": "gw/rev",
-		"advisor": "gw/rev:high", "plan": "gw/big", "task": "gw/small",
+		"advisor": "gw/rev:high", "plan": "gw/big:high", "task": "gw/small",
 		"smol": "gw/small:low", "fast": "gw/small", "memory": "gw/small", "judge": "gw/small", "extra": "gw/rev"} {
 		if roles[k] != want {
 			t.Errorf("modelRoles.%s = %v, want %s", k, roles[k], want)

@@ -50,7 +50,7 @@ models:
                                          input: [text, image], cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}}
 
 roles:
-  default: claude-opus-5-6
+  default: claude-sonnet-5-6
   review: gpt-6.2-sol
   fast: claude-sonnet-5-6
   vision: gpt-6-luna
@@ -61,7 +61,7 @@ roles:
 overrides:
   # Effort is part of the pick: each role and tier runs the level where its model's cost curve is still steep.
   omp:
-    default: claude-opus-5-6:low
+    default: claude-sonnet-5-6:low
     smol: amazon-ergo-1.0:low
     tiny: amazon-ergo-1.0:low
     fast: claude-sonnet-5-6:low

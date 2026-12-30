@@ -46,7 +46,7 @@ func (omp) Spec() Spec {
 
 // OmpRoles maps omp modelRoles keys to models.yaml roles.
 var OmpRoles = [][2]string{
-	{"default", "default"}, {"smol", "smol"}, {"slow", "slow"}, {"plan", "default"}, {"task", "fast"},
+	{"default", "default"}, {"smol", "smol"}, {"slow", "slow"}, {"plan", "slow"}, {"task", "fast"},
 	{"advisor", "advisor"}, {"vision", "vision"}, {"commit", "smol"}, {"tiny", "tiny"},
 	{"memory", "tiny"}, {"judge", "tiny"}, {"review", "review"}, {"fast", "fast"},
 }
