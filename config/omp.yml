@@ -125,6 +125,9 @@ read:
   summarize:
     enabled: false
     prose: false
+providers:
+  # A stalled request otherwise holds its agent for omp's default 15 minutes before the retry.
+  streamFirstEventTimeoutSeconds: 300
 modelTags:
   review: {name: REVIEW}
   fast: {hidden: true}
