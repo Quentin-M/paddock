@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,6 +258,68 @@ func retriesOneTierUp(t *testing.T, async bool) {
 	}
 	if !strings.Contains(ranOn[first["id"]], "amazon-ergo-1.0") || !strings.Contains(ranOn[retry["id"]], "claude-sonnet-5-6") {
 		t.Fatalf("children ran on %v", ranOn)
+	}
+}
+
+func TestRouteExtensionRetriesAProviderFailureOnTheSameTier(t *testing.T) {
+	if os.Getenv("PADDOCK_E2E_OMP") != "1" {
+		t.Skip("set PADDOCK_E2E_OMP=1 to run omp against a real model")
+	}
+	for name, async := range map[string]bool{"background job": true, "direct job": false} {
+		t.Run(name, func(t *testing.T) { retriesOutageOnSameTier(t, async) })
+	}
+}
+
+func retriesOutageOnSameTier(t *testing.T, async bool) {
+	const down, standard = "downgw/down", "agentgateway/claude-sonnet-5-6"
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		http.Error(w, `{"error":{"message":"service unavailable"}}`, http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	provider, overlay := filepath.Join(dir, "down.ts"), filepath.Join(dir, "retry.yml")
+	must(t, os.WriteFile(provider, fmt.Appendf(nil, `export default function (pi) {
+	pi.registerProvider("downgw", { baseUrl: %q, apiKey: "test-key", api: "openai-completions", models: [{
+		id: "down", name: "Down", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 128000, maxTokens: 4096 }] });
+}
+`, srv.URL+"/v1"), 0o644))
+	must(t, os.WriteFile(overlay, fmt.Appendf(nil, "async:\n  enabled: %t\nretry:\n  maxRetries: 1\n  baseDelayMs: 50\n", async), 0o644))
+
+	run := runRoute(t, map[string]any{
+		"agents": []string{"task"}, "order": []string{"routine", "standard"},
+		"tiers": map[string]string{"routine": down, "standard": standard},
+	}, `echo '{"model":"`+down+`","tier":"routine","basis":"code"}'`,
+		"Delegate one task named Fix to the task agent with the task tool: have it run `echo ok` with bash and yield. Wait for its result. "+
+			"If it failed, delegate the same task exactly once more, under the retry name you were given for that failure, and wait for it. Then say done, whatever happened. Do nothing else yourself.",
+		nil, "-e", provider, "--config", overlay)
+
+	if hits.Load() == 0 {
+		t.Fatal("no child reached the failing provider")
+	}
+	if len(run.decisions) != 2 {
+		t.Fatalf("%d decisions, want the first try and one retry: %v", len(run.decisions), run.decisions)
+	}
+	first, retry := run.decisions[0], run.decisions[1]
+	links, _ := retry["links"].(map[string]any)
+	action, _ := retry["action"].(map[string]any)
+	if links["retry_of"] != first["id"] || action["tier"] != "routine" || action["model"] != down {
+		t.Fatalf("a retry after an outage was placed at %v, links %v", action, links)
+	}
+	failed := map[any]bool{}
+	for _, o := range run.outcomes {
+		sig := signalsOf(o)
+		if sig["rejected_by"] != nil {
+			t.Fatalf("an outage rejected the pick: %v", o)
+		}
+		if code, _ := sig["exit_code"].(float64); code != 0 {
+			failed[o["decision"]] = true
+		}
+	}
+	if !failed[first["id"]] || !failed[retry["id"]] {
+		t.Fatalf("outcomes %v, want both tries failed", run.outcomes)
 	}
 }
 
