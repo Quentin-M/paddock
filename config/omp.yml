@@ -68,6 +68,9 @@ find:
   enabled: 'on'
 mcp:
   evalNamespaces: true
+  # A server that misses this window joins the tool list only on resume, and the changed list discards
+  # the whole prompt cache. omp's default is 250.
+  startupTimeoutMs: 10000
 skills:
   manualSkills:
   - ambition
