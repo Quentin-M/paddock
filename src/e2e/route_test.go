@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -26,11 +27,13 @@ type routeRun struct {
 	outcomes     []map[string]any
 	decisionFile string
 	outcomeFiles map[string]bool
+	// directResults holds the decisions whose finished child came back in the task call itself.
+	directResults map[any]bool
 }
 
 // runRoute deploys the route hot-reload loader, impl and config JSON with a fake `paddock route place`
 // running pickScript, then runs omp once with prompt in a temp git repo holding files.
-func runRoute(t *testing.T, routing map[string]any, pickScript, prompt string, files map[string]string) routeRun {
+func runRoute(t *testing.T, routing map[string]any, pickScript, prompt string, files map[string]string, ompArgs ...string) routeRun {
 	t.Helper()
 	const parent = "agentgateway/claude-sonnet-5-6"
 	tmp := t.TempDir()
@@ -72,13 +75,14 @@ func runRoute(t *testing.T, routing map[string]any, pickScript, prompt string, f
 	sessions := filepath.Join(tmp, "sessions")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	c := exec.CommandContext(ctx, "omp", "-p", "--wait-async", "--session-dir", sessions, "--model", parent, "--no-extensions", "-e", extPath, prompt)
+	args := []string{"-p", "--wait-async", "--session-dir", sessions, "--model", parent, "--no-extensions", "-e", extPath}
+	c := exec.CommandContext(ctx, "omp", append(append(args, ompArgs...), prompt)...)
 	c.Dir = repo
 	if out, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("omp: %v\n%s", err, out)
 	}
 
-	run := routeRun{outcomeFiles: map[string]bool{}}
+	run := routeRun{outcomeFiles: map[string]bool{}, directResults: map[any]bool{}}
 	must(t, filepath.WalkDir(sessions, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || filepath.Ext(path) != ".jsonl" {
 			return err
@@ -106,6 +110,9 @@ func runRoute(t *testing.T, routing map[string]any, pickScript, prompt string, f
 			case "paddock.outcome":
 				run.outcomes = append(run.outcomes, data)
 				run.outcomeFiles[path] = true
+				if _, ok := signalsOf(data)["requests"]; ok && filepath.Dir(path) == sessions {
+					run.directResults[data["decision"]] = true
+				}
 			}
 		}
 		return sc.Err()
@@ -201,13 +208,21 @@ func TestRouteExtensionRetriesWrongFinishedWorkOneTierUp(t *testing.T) {
 	if os.Getenv("PADDOCK_E2E_OMP") != "1" {
 		t.Skip("set PADDOCK_E2E_OMP=1 to run omp against a real model")
 	}
+	for name, async := range map[string]bool{"background job": true, "direct job": false} {
+		t.Run(name, func(t *testing.T) { retriesOneTierUp(t, async) })
+	}
+}
+
+func retriesOneTierUp(t *testing.T, async bool) {
+	overlay := filepath.Join(t.TempDir(), "async.yml")
+	must(t, os.WriteFile(overlay, fmt.Appendf(nil, "async:\n  enabled: %t\n", async), 0o644))
 	const routine, standard = "agentgateway/amazon-ergo-1.0", "agentgateway/claude-sonnet-5-6"
 	run := runRoute(t, map[string]any{
 		"agents": []string{"task"}, "order": []string{"routine", "standard"},
 		"tiers": map[string]string{"routine": routine, "standard": standard},
 	}, `echo '{"model":"`+routine+`","tier":"routine","basis":"code"}'`,
 		"Delegate one task named Fix to the task agent with the task tool: have it run `echo ok` with bash and yield. Wait until it has finished. "+
-			"Then treat its finished work as wrong and delegate the same task once more, under the name the task tool result gave for that case. Wait for it, then say done. Do nothing else yourself.", nil)
+			"Then treat its finished work as wrong and delegate the same task once more, under the name the task tool result gave for that case. Wait for it, then say done. Do nothing else yourself.", nil, "--config", overlay)
 
 	if len(run.decisions) != 2 {
 		t.Fatalf("decisions: %v", run.decisions)
@@ -217,6 +232,9 @@ func TestRouteExtensionRetriesWrongFinishedWorkOneTierUp(t *testing.T) {
 	action, _ := retry["action"].(map[string]any)
 	if links["retry_of"] != first["id"] || action["model"] != standard || action["tier"] != "standard" {
 		t.Fatalf("retry was not placed one tier up: %v", retry)
+	}
+	if direct := run.directResults[first["id"]]; direct == async {
+		t.Fatalf("async %t, but direct result is %t", async, direct)
 	}
 	ranOn := map[any]string{}
 	var rejectedBy []any
