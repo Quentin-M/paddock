@@ -291,12 +291,12 @@ describe("retry and escalation", () => {
     ]);
   });
 
-  test("failure reasons: aborted, retry failure, yield abort; success returns nothing", async () => {
+  test("failure reasons: aborted, retry failure, yield abort; success only offers the retry name", async () => {
     await firstAttempt();
     expect(handlers.tool_result(failedResult({ exitCode: 0, aborted: true }), ctxOf()).additionalContext).toContain("failed (aborted)");
     expect(handlers.tool_result(failedResult({ exitCode: 0, retryFailure: { attempt: 3, errorMessage: "429" } }), ctxOf()).additionalContext).toContain("failed (retries gave up)");
     expect(handlers.tool_result(failedResult({ exitCode: 0, extractedToolData: { yield: [{ status: "aborted" }] } }), ctxOf()).additionalContext).toContain("failed (yield aborted)");
-    expect(handlers.tool_result(failedResult({ exitCode: 0, extractedToolData: { yield: [{ status: "success" }] } }), ctxOf())).toBeUndefined();
+    expect(handlers.tool_result(failedResult({ exitCode: 0, extractedToolData: { yield: [{ status: "success" }] } }), ctxOf()).additionalContext).toStartWith("If finished work turns out wrong");
     const last = outcomes().at(-1).signals;
     expect(last).toMatchObject({ exit_code: 0, aborted: false, yield_status: "success" });
     expect(outcomes()[1].signals).toMatchObject({ retry_failure: true, retry_error: "429" });
@@ -331,7 +331,9 @@ describe("retry and escalation", () => {
   test("a retry of finished work runs one tier up and rejects the first pick", async () => {
     const id = await firstAttempt();
     const done = handlers.tool_result({ toolName: "task", toolCallId: "r1", details: { results: [{ id: "Agent0", index: 0, exitCode: 0 }] } }, ctxOf());
-    expect(done).toBeUndefined();
+    expect(done).toEqual({
+      additionalContext: "If finished work turns out wrong, run that task again one model tier up, under this name: Fix~2.",
+    });
     handlers.tool_call({ toolName: "task", toolCallId: "r5", input: flat({ name: "Fix~2" }) });
     const r = await handlers.before_subagent_spawn(spawn("r5", 0, { spawnKey: "Agent6" }), ctxOf());
     expect(r.model).toBe("gw/neon");

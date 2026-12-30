@@ -585,13 +585,12 @@ export function create(pi, config, state = createRouteState(shared)) {
           return lines.length > 0 ? { additionalContext: lines.join("\n") } : undefined;
         }
         const lines = [];
-        const names = (event.details?.progress ?? [])
-          .map(row => items.get(`${event.toolCallId}:${row?.index}`))
-          .filter(item => item?.name && config.agents.includes(item.agent) && !explicitModel(item))
-          .map(item => retryName(item.name));
-        if (names.length > 0) {
-          lines.push(`If finished work turns out wrong, run that task again one model tier up, under this name: ${names.join(", ")}.`);
-        }
+        const names = new Set();
+        const offer = row => {
+          const item = items.get(`${event.toolCallId}:${row?.index}`);
+          if (item?.name && config.agents.includes(item.agent) && !explicitModel(item)) names.add(retryName(item.name));
+        };
+        event.details?.progress?.forEach(offer);
         for (const row of event.details?.progress ?? []) {
           if (!row?.id) continue;
           const record = bySlot(event.toolCallId, row.index);
@@ -621,6 +620,10 @@ export function create(pi, config, state = createRouteState(shared)) {
           });
           const line = settled(record, reason);
           if (line) lines.push(line);
+          else offer(result);
+        }
+        if (names.size > 0) {
+          lines.push(`If finished work turns out wrong, run that task again one model tier up, under this name: ${[...names].join(", ")}.`);
         }
         if (lines.length > 0) return { additionalContext: lines.join("\n") };
       } catch {}
