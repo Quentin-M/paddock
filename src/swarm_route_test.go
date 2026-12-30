@@ -221,6 +221,21 @@ func TestSwarmPinFlag(t *testing.T) {
 	}
 }
 
+func TestSwarmRetryOfACrashStaysOnItsTierAndRejectsNothing(t *testing.T) {
+	ctx, s, calls := routedCtx(t, "unused", http.StatusOK)
+	req := swarm.SpawnRequest{Room: "r", Agent: "b", Retry: &swarm.Retry{Agent: "a", Model: "gw/sonnet:low", Decision: "d1", Crashed: true}}
+	if _, err := startSwarmSeat(ctx, s, &req, func(swarm.SpawnRequest) (swarm.SpawnResult, error) { return swarm.SpawnResult{}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if req.Model != "gw/sonnet" || *calls != 0 {
+		t.Fatalf("ran %q after %d classifier calls, want gw/sonnet after none", req.Model, *calls)
+	}
+	j := journal(t, ctx.State)
+	if len(j) != 1 || j[0]["links"].(map[string]any)["retry_of"] != "d1" {
+		t.Fatalf("journal %v, want one decision that links d1", j)
+	}
+}
+
 func TestSwarmRetryRunsOneTierAboveTheFailedWorker(t *testing.T) {
 	for name, c := range map[string]struct {
 		req          swarm.SpawnRequest

@@ -604,7 +604,7 @@ func (s *Store) Join(ctx context.Context, opts JoinOpts) (Member, error) {
 // RetryOf is the pick agent ran on, for the worker that takes its failed task over.
 func (s *Store) RetryOf(ctx context.Context, room, agent string) (Retry, error) {
 	r := Retry{Agent: agent}
-	err := s.db.QueryRowContext(ctx, `SELECT model, decision FROM members WHERE room = ? AND agent = ?`, room, agent).Scan(&r.Model, &r.Decision)
+	err := s.db.QueryRowContext(ctx, `SELECT model, decision, doing = ? FROM members WHERE room = ? AND agent = ?`, turnFailed, room, agent).Scan(&r.Model, &r.Decision, &r.Crashed)
 	if err != nil {
 		return Retry{}, fmt.Errorf("swarm spawn: --retry-of %s: no such member in %s: %w", agent, room, err)
 	}

@@ -58,6 +58,8 @@ type Retry struct {
 	Agent    string `json:"agent"`
 	Model    string `json:"model"`
 	Decision string `json:"decision,omitempty"`
+	// Crashed: its turn died, which says nothing about the work its model does.
+	Crashed bool `json:"crashed,omitempty"`
 }
 
 // SpawnPolicy is what a spawn request may name.
@@ -402,11 +404,11 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 			return err
 		}
 		if code == ExitShutdown {
-			_ = s.SetState(ctx, req.Room, req.Agent, "retired", "")
+			_ = s.SetState(ctx, req.Room, req.Agent, "retired", endedAs(turnErr, ""))
 			return nil
 		}
 		if code == ExitTimeout || len(msgs) == 0 {
-			return s.SetState(ctx, req.Room, req.Agent, "retired", "done")
+			return s.SetState(ctx, req.Room, req.Agent, "retired", endedAs(turnErr, "done"))
 		}
 		prompt = buildWakePrompt(req, msgs)
 		last := msgs[len(msgs)-1]
@@ -414,6 +416,16 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 			doing = "replying to " + last.From
 		}
 	}
+}
+
+// turnFailed is what a member whose turn died was doing, kept when it retires so that a retry knows.
+const turnFailed = "turn failed"
+
+func endedAs(turnErr error, doing string) string {
+	if turnErr != nil {
+		return turnFailed
+	}
+	return doing
 }
 
 // runOneTurn runs one turn, watches for urgent messages to steer or preempt it, then journals what
@@ -560,7 +572,7 @@ func runOneTurn(ctx context.Context, cfg WorkerConfig, prompt, sid string, resum
 	if runErr == nil {
 		return false, nil, nil
 	}
-	_ = s.SetState(ctx, req.Room, req.Agent, "blocked", "turn failed")
+	_ = s.SetState(ctx, req.Room, req.Agent, "blocked", turnFailed)
 	if j != nil {
 		code := 1
 		if exit, ok := errors.AsType[*exec.ExitError](runErr); ok {
@@ -573,7 +585,7 @@ func runOneTurn(ctx context.Context, cfg WorkerConfig, prompt, sid string, resum
 		From: req.Agent,
 		To:   "coordinator",
 		Kind: "system",
-		Body: fmt.Sprintf("worker %s turn failed: %v\nlog: %s\nretry one model tier up: spawn a new id with --retry-of %s", req.Agent, runErr, cfg.LogPath, req.Agent),
+		Body: fmt.Sprintf("worker %s turn failed: %v\nlog: %s\nfix the cause if it is not a passing one, then spawn a new id with --retry-of %s: it runs on the same model tier", req.Agent, runErr, cfg.LogPath, req.Agent),
 	})
 	return false, nil, runErr
 }

@@ -18,8 +18,8 @@ import (
 
 const swarmClassifierTimeout = 30 * time.Second
 
-// startSwarmSeat routes a spawn and starts it. A retry rejects the failed worker's pick once its own
-// worker has started.
+// startSwarmSeat routes a spawn and starts it. A retry of wrong work rejects the failed worker's
+// pick once its own worker has started.
 func startSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest, start func(swarm.SpawnRequest) (swarm.SpawnResult, error)) (swarm.SpawnResult, error) {
 	routeSwarmSeat(ctx, j, req)
 	res, err := start(*req)
@@ -29,7 +29,7 @@ func startSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest, 
 		}
 		return res, err
 	}
-	if req.Retry == nil {
+	if req.Retry == nil || req.Retry.Crashed {
 		return res, nil
 	}
 	by := req.Decision
@@ -44,7 +44,8 @@ func startSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest, 
 
 // routeSwarmSeat picks a spawn's harness and model. A pinned model wins. Otherwise, with a gateway
 // and a routing block, the router places the spawn, and an asked-for model replaces the placement
-// only when it costs less. A retry always runs where the router puts it, one tier above the failure.
+// only when it costs less. A retry always runs where the router puts it, above wrong work or
+// level with a crash.
 func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) {
 	m, asked := ctx.Models, req.Model
 	if req.Retry != nil && !req.Pinned {
@@ -136,7 +137,7 @@ func placeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 
 	r, _ := m.Routing(req.Harness)
 	var p route.Placement
-	retry, retried := tierAbove(m, r, req.Retry)
+	retry, retried := retryTier(m, r, req.Retry)
 	switch {
 	case strings.HasPrefix(req.Role, "verifier"):
 		p = route.Place(route.Facts{Review: true, Confidence: 1}, r.Floor, r.Tiers, r.Fixed["reviewer"])
@@ -170,15 +171,18 @@ func placeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 	}
 }
 
-// tierAbove places a retry one tier above the model the failed worker ran on, or on the top tier
-// again. It reports false when there is no retry or that model is on no tier.
-func tierAbove(m *config.Models, r config.Routing, failed *swarm.Retry) (route.Placement, bool) {
+// retryTier places a retry of wrong work one tier above the model that did it, or on the top tier
+// again. A crash is retried on its own tier. It reports false when there is no retry or that model is on no tier.
+func retryTier(m *config.Models, r config.Routing, failed *swarm.Retry) (route.Placement, bool) {
 	if failed == nil {
 		return route.Placement{}, false
 	}
 	for i, tier := range slices.Backward(r.Order) {
 		if r.Tiers[tier] == "" || catalogID(m, r.Tiers[tier]) != catalogID(m, failed.Model) {
 			continue
+		}
+		if failed.Crashed {
+			return route.Placement{Model: r.Tiers[tier], Tier: tier, Basis: "retry of " + failed.Agent + ", whose turn crashed"}, true
 		}
 		for _, up := range r.Order[i+1:] {
 			if r.Tiers[up] != "" {

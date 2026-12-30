@@ -1487,3 +1487,38 @@ func TestWorkerJournalsSuccessOnlyWhenItsTaskIsDone(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryOfAWorkerWhoseTurnFailedIsACrash(t *testing.T) {
+	for _, kind := range []string{"", "stop"} {
+		t.Run("wake "+kind, func(t *testing.T) {
+			ctx := context.Background()
+			s := open(t, t.TempDir())
+			done := make(chan error, 1)
+			go func() {
+				done <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Req: SpawnRequest{Room: "r", Agent: "a", Role: "worker", Harness: "omp", Workspace: t.TempDir()},
+					RunTurn: func(context.Context, Turn) error { return errors.New("no connection") }})
+			}()
+			for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if m, _ := s.GetMember(ctx, "r", "a"); m.State == "blocked" {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the failed turn never blocked the worker")
+				}
+			}
+			if kind != "" {
+				send(t, s, SendOpts{Room: "r", From: "coordinator", To: "a", Kind: kind, Body: "bye"})
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := s.RetryOf(ctx, "r", "a"); err != nil || !got.Crashed {
+				t.Fatalf("got %+v, %v; want a crash", got, err)
+			}
+			if kind == "" {
+				send(t, s, SendOpts{Room: "r", From: "coordinator", To: "a", Kind: "stop", Body: "bye"})
+				<-done
+			}
+		})
+	}
+}

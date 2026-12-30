@@ -45,6 +45,10 @@ advisor:
   maxNotesPerUpdate: 3
 prewalk:
   enabled: false
+eval:
+  envPassthrough:
+    # Without these, a swarm worker or script started from an eval cell cannot verify a gateway behind a private CA.
+    names: [NODE_EXTRA_CA_CERTS, NIX_SSL_CERT_FILE, SSL_CERT_FILE, REQUESTS_CA_BUNDLE, GIT_SSL_CAINFO]
 steeringMode: all
 followUpMode: all
 interruptMode: immediate
