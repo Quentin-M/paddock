@@ -320,6 +320,21 @@ describe("retry and escalation", () => {
     expect((await handlers.before_subagent_spawn(spawn("r3", 0, { spawnKey: "Agent10" }), ctxOf())).model).toBe("gw/opus");
   });
 
+  test("a task the provider failed is retried on its own tier and rejects nothing", async () => {
+    await firstAttempt();
+    const r = handlers.tool_result(
+      { toolName: "task", toolCallId: "r1", details: { results: [{ id: "Agent0", index: 0, exitCode: 1, retryFailure: { attempt: 3, errorMessage: "TLS certificate verification failed" } }] } },
+      ctxOf(),
+    );
+    expect(r).toEqual({ additionalContext: "task Fix failed (retries gave up); the provider failed, not the work: retry it as name Fix~2 to run it on the same tier." });
+    handlers.tool_call({ toolName: "task", toolCallId: "r2", input: flat({ name: "Fix~2" }) });
+    const again = await handlers.before_subagent_spawn(spawn("r2", 0, { spawnKey: "Agent9" }), ctxOf());
+    expect(again).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier (retry of Fix, which the provider failed)." });
+    expect(completions).toHaveLength(1);
+    expect(decisions()[1].links.retry_of).toBe(decisions()[0].id);
+    expect(outcomes().filter(o => o.signals.rejected_by)).toEqual([]);
+  });
+
   test("a name that looks like a retry of a task still running rejects nothing", async () => {
     await firstAttempt();
     handlers.tool_call({ toolName: "task", toolCallId: "r4", input: flat({ name: "Fix~2" }) });
@@ -536,6 +551,16 @@ describe("async jobs", () => {
     const r = await handlers.before_subagent_spawn(spawn("a2", 0, { spawnKey: "Fix~2" }), ctxOf());
     expect(r.model).toBe("gw/neon");
     expect(outcomes().at(-1)).toEqual({ v: 1, decision: id, kind: "route", signals: { rejected_by: decisions()[1].id } });
+  });
+
+  test("a job whose last request errored is retried on its own tier", async () => {
+    await dispatched();
+    const child = ctxOf("sub", "Fix");
+    handlers.agent_end({ messages: [{ role: "assistant", stopReason: "error", usage: {} }] }, child);
+    handlers.message_end(asyncResult([{ jobId: "Fix", type: "task", status: "failed", agentId: "Fix" }]), ctxOf());
+    expect(sent[0].message.content).toBe("task Fix failed (exit 1); the provider failed, not the work: retry it as name Fix~2 to run it on the same tier.");
+    handlers.tool_call({ toolName: "task", toolCallId: "a4", input: flat({ name: "Fix~2" }) });
+    expect((await handlers.before_subagent_spawn(spawn("a4", 0, { spawnKey: "Fix~2" }), ctxOf())).model).toBe("gw/hydrogen");
   });
 
   test("a cancelled job reads as aborted", async () => {

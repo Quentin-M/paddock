@@ -345,12 +345,13 @@ export function create(pi, config, state = createRouteState(shared)) {
 
   /** Opens a settled task's retry name. Returns the line that offers it when the task failed; finished
    * work can still be wrong, and only the parent can tell. */
-  function settled(record, reason) {
+  function settled(record, reason, providerFailed = record.providerFailed) {
     if (record.tier.startsWith("fixed:")) return "";
     const name = record.name || record.agentId;
     const next = retryName(name);
-    retries.set(next, { decision: record.decision, tier: record.tier, name });
+    retries.set(next, { decision: record.decision, tier: record.tier, name, providerFailed: Boolean(reason && providerFailed) });
     if (!reason) return "";
+    if (providerFailed) return `task ${name} failed (${reason}); the provider failed, not the work: retry it as name ${next} to run it on the same tier.`;
     return `task ${name} failed (${reason}); retry it as name ${next} to run it one tier up.`;
   }
 
@@ -531,7 +532,7 @@ export function create(pi, config, state = createRouteState(shared)) {
           agentId: "",
           edited: false,
         });
-        if (item?.retryOf) {
+        if (item?.retryOf && !item.retryOf.providerFailed) {
           outcome(item.retryOf.decision, { rejected_by: id });
         }
       };
@@ -542,11 +543,11 @@ export function create(pi, config, state = createRouteState(shared)) {
         } else if (!item) {
           throw new Error("task text was not seen");
         } else if (item.retryOf) {
-          const { tier: from, name, decision } = item.retryOf;
-          const tier = config.order[from ? Math.min(config.order.indexOf(from) + 1, config.order.length - 1) : config.order.indexOf("standard")];
+          const { tier: from, name, decision, providerFailed } = item.retryOf;
+          const tier = from && providerFailed ? from : config.order[from ? Math.min(config.order.indexOf(from) + 1, config.order.length - 1) : config.order.indexOf("standard")];
           links.retry_of = decision;
           if (!config.tiers[tier]) throw new Error(`tier ${tier} has no model`);
-          placed = { tier, model: config.tiers[tier], basis: `retry of ${name}, one tier above ${from || "the default model"}` };
+          placed = { tier, model: config.tiers[tier], basis: from && providerFailed ? `retry of ${name}, which the provider failed` : `retry of ${name}, one tier above ${from || "the default model"}` };
         } else {
           const batch = await classified(callId, ctx);
           const facts = batch.byIndex.get(index);
@@ -618,7 +619,7 @@ export function create(pi, config, state = createRouteState(shared)) {
             duration_ms: result.durationMs ?? 0,
             model: result.resolvedModel ?? record.model,
           });
-          const line = settled(record, reason);
+          const line = settled(record, reason, record.providerFailed || Boolean(result.retryFailure));
           if (line) lines.push(line);
           else offer(result);
         }
@@ -671,6 +672,7 @@ export function create(pi, config, state = createRouteState(shared)) {
         const total = sumUsage(event.messages);
         const exitCode = total.stopReason === "error" ? 1 : 0;
         const aborted = total.stopReason === "aborted";
+        record.providerFailed = exitCode === 1;
         const reason = failureOf({ exitCode, aborted, yieldStatus: state.yieldStatus });
         outcome(record.decision, {
           ...failureSignals(reason, exitCode, aborted),
