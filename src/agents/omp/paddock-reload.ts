@@ -64,7 +64,6 @@ export function createRouteState(shared) {
     items: new Map(),
     batches: new Map(),
     retries: new Map(),
-    failed: new Set(),
     mine: undefined,
     tests: null,
     yieldStatus: "",

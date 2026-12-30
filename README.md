@@ -90,8 +90,8 @@ a fraction on smaller models. paddock routes each subagent spawn to the cheapest
   low.
 - **One model per tier:** `routing.tiers` in `models.yaml` names the model each tier runs on. Any
   routing error fails open to the harness's default model.
-- **Automatic escalation:** if a routed subagent fails or gets canceled, retrying it skips the
-  classifier and moves one tier up.
+- **Automatic escalation:** a routed subagent that fails, gets canceled or finishes with wrong work can be
+  retried under the name paddock offers, which skips the classifier and moves one tier up.
 - **One reviewer:** every code review runs on the `routing.fixed.reviewer` model, a different family
   from the models that write the code.
 

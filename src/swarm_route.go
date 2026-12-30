@@ -23,8 +23,14 @@ const swarmClassifierTimeout = 30 * time.Second
 func startSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest, start func(swarm.SpawnRequest) (swarm.SpawnResult, error)) (swarm.SpawnResult, error) {
 	routeSwarmSeat(ctx, j, req)
 	res, err := start(*req)
-	if err != nil || req.Retry == nil {
+	if err != nil {
+		if jerr := j.Outcome(context.Background(), req.Decision, map[string]any{"started": false}); jerr != nil {
+			fmt.Fprintln(os.Stderr, "paddock swarm: failed start not journaled:", jerr)
+		}
 		return res, err
+	}
+	if req.Retry == nil {
+		return res, nil
 	}
 	by := req.Decision
 	if by == "" {

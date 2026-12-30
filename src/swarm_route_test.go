@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/Quentin-M/paddock/agents"
@@ -261,7 +262,8 @@ func TestSwarmRetryRejectsTheFailedPickOnceItStarts(t *testing.T) {
 				t.Fatalf("retry decision %v", j[0])
 			}
 			if startErr != nil {
-				if len(j) != 1 {
+				want := map[string]any{"started": false}
+				if len(j) != 2 || j[1]["decision"] != req.Decision || !reflect.DeepEqual(j[1]["signals"], want) {
 					t.Fatalf("a retry that never started journaled %v", j[1:])
 				}
 				return

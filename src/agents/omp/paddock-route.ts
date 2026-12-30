@@ -291,7 +291,7 @@ async function refusal(ctx, { id, text }, complete) {
 export function create(pi, config, state = createRouteState(shared)) {
   const paddock = config.paddock ?? "";
   const proc = state.shared;
-  const { items, batches, retries, failed } = state;
+  const { items, batches, retries } = state;
 
   const log = data => pi.appendEntry("paddock.decision", { v: 1, ...data });
   const outcome = (decision, signals) => pi.appendEntry("paddock.outcome", { v: 1, decision, kind: "route", signals });
@@ -338,13 +338,19 @@ export function create(pi, config, state = createRouteState(shared)) {
     return state.mine;
   }
 
-  function retryLine(record, reason) {
+  function retryName(name) {
+    const prior = RETRY_NAME.exec(name);
+    return `${prior ? prior[1] : name}~${prior ? Number(prior[2]) + 1 : 2}`;
+  }
+
+  /** Opens a settled task's retry name. Returns the line that offers it when the task failed; finished
+   * work can still be wrong, and only the parent can tell. */
+  function settled(record, reason) {
     if (record.tier.startsWith("fixed:")) return "";
     const name = record.name || record.agentId;
-    const prior = RETRY_NAME.exec(name);
-    const next = `${prior ? prior[1] : name}~${prior ? Number(prior[2]) + 1 : 2}`;
-    failed.add(record.decision);
+    const next = retryName(name);
     retries.set(next, { decision: record.decision, tier: record.tier, name });
+    if (!reason) return "";
     return `task ${name} failed (${reason}); retry it as name ${next} to run it one tier up.`;
   }
 
@@ -365,7 +371,7 @@ export function create(pi, config, state = createRouteState(shared)) {
         duration_ms: job.durationMs ?? 0,
         ...(job.model ? { model: job.model } : {}),
       });
-      const line = reason && retryLine(record, reason);
+      const line = settled(record, reason);
       if (line) lines.push(line);
     }
     return lines;
@@ -525,7 +531,7 @@ export function create(pi, config, state = createRouteState(shared)) {
           agentId: "",
           edited: false,
         });
-        if (item?.retryOf && failed.has(item.retryOf.decision)) {
+        if (item?.retryOf) {
           outcome(item.retryOf.decision, { rejected_by: id });
         }
       };
@@ -561,7 +567,11 @@ export function create(pi, config, state = createRouteState(shared)) {
         log({ ...base, variant: model, classifier, action: { model, tier, basis } });
         track(tier, model);
         const where = tier.startsWith("fixed:") ? `to ${model}` : `to the ${tier} tier`;
-        return { model, note: `Routed ${where} (${basis}).` };
+        const above = config.order.slice(config.order.indexOf(tier) + 1).some(t => config.tiers[t]);
+        const retry = item?.name && config.order.includes(tier) && above
+          ? ` If its finished work is wrong, run the task again as name ${retryName(item.name)}, one tier up.`
+          : "";
+        return { model, note: `Routed ${where} (${basis}).${retry}` };
       } catch (err) {
         log({ ...base, variant: "", classifier, action: { model: "", fail_open: true, reason: String(err?.message ?? err) } });
         track("", "");
@@ -606,7 +616,7 @@ export function create(pi, config, state = createRouteState(shared)) {
             duration_ms: result.durationMs ?? 0,
             model: result.resolvedModel ?? record.model,
           });
-          const line = reason && retryLine(record, reason);
+          const line = settled(record, reason);
           if (line) lines.push(line);
         }
         if (lines.length > 0) return { additionalContext: lines.join("\n") };
