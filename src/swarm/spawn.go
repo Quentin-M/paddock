@@ -385,6 +385,9 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 			msgs, code, err = s.Wait(ctx, ReadOpts{Room: req.Room, Agent: req.Agent, Timeout: ColdAfter})
 		} else {
 			if err = s.SetState(ctx, req.Room, req.Agent, "retired", "done"); err == nil {
+				if !preempted && cfg.Journal != nil {
+					_ = cfg.Journal.Outcome(ctx, req.Decision, map[string]any{"exit_code": 0})
+				}
 				var wake bool
 				if _, wake, _, _, err = s.fetchUnread(ctx, ReadOpts{Room: req.Room, Agent: req.Agent}); err == nil && wake {
 					msgs, code, err = s.Wait(ctx, ReadOpts{Room: req.Room, Agent: req.Agent})

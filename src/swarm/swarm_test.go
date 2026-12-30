@@ -1396,3 +1396,94 @@ func TestRetryOfReadsTheFailedMember(t *testing.T) {
 		t.Fatal("a retry of an unknown member was accepted")
 	}
 }
+
+func TestWorkerJournalsSuccessOnlyWhenItsTaskIsDone(t *testing.T) {
+	crash := errors.New("boom")
+	for name, c := range map[string]struct {
+		turn func(s *Store, n int, tr Turn) error
+		wake SendOpts
+		want []any
+	}{
+		"finished": {
+			turn: func(*Store, int, Turn) error { return nil },
+			want: []any{map[string]any{"exit_code": float64(0)}},
+		},
+		"finished after its question was answered": {
+			turn: func(s *Store, n int, _ Turn) error {
+				if n == 1 {
+					question(t, s, "r", "w")
+				}
+				return nil
+			},
+			wake: SendOpts{Topic: "answer", Body: "yes"},
+			want: []any{map[string]any{"exit_code": float64(0)}},
+		},
+		"stopped while its question was open": {
+			turn: func(s *Store, _ int, _ Turn) error { question(t, s, "r", "w"); return nil },
+			wake: SendOpts{Kind: "stop", Body: "bye"},
+		},
+		"stopped mid-turn": {
+			turn: func(_ *Store, _ int, tr Turn) error {
+				st := <-tr.Steer
+				st.Ack <- nil
+				return nil
+			},
+			wake: SendOpts{Kind: "stop", Urgent: true, Body: "halt"},
+		},
+		"finished after a crash": {
+			turn: func(_ *Store, n int, _ Turn) error {
+				if n == 1 {
+					return crash
+				}
+				return nil
+			},
+			wake: SendOpts{Topic: "again", Body: "try again"},
+			want: []any{map[string]any{"exit_code": float64(1)}, map[string]any{"exit_code": float64(0)}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			state := t.TempDir()
+			s := open(t, state)
+			j, err := OpenJournal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			req := SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: t.TempDir(), Decision: "d1"}
+			started, done := make(chan struct{}, 8), make(chan error, 1)
+			n := 0
+			go func() {
+				done <- RunWorkerLoop(ctx, WorkerConfig{Store: s, Journal: j, Req: req, RunTurn: func(_ context.Context, tr Turn) error {
+					n++
+					started <- struct{}{}
+					return c.turn(s, n, tr)
+				}})
+			}()
+			<-started
+			if c.wake.Body != "" {
+				if !c.wake.Urgent {
+					for {
+						if m, _ := s.GetMember(ctx, "r", "w"); m.State != "working" || ctx.Err() != nil {
+							break
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+				}
+				c.wake.Room, c.wake.From, c.wake.To = "r", "coordinator", "w"
+				send(t, s, c.wake)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			var got []any
+			for _, e := range readJournal(t, state) {
+				got = append(got, e.Data["signals"])
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("outcomes %v, want %v", got, c.want)
+			}
+		})
+	}
+}
