@@ -22,6 +22,13 @@ DONE     concrete check that proves it (command, test, or question answered)
 - **Hand off bulk reading.** Log, metric and data parsing, multi-file discovery, long command
   readouts and summaries go to a subagent that returns the answer: it runs on the cheap tier, and
   the raw output never enters the main context.
+- **Hand off PR upkeep.** Once a branch is committed, one `shepherd` per PR pushes it, opens the draft,
+  watches CI and reads failed logs, then reports once. The lead never polls CI or PR status itself:
+  each look re-reads its whole context. Fixes, merges, deploys and replies stay with the lead.
+- **Split by difficulty.** The router prices a whole brief by its hardest part. Decide the design first,
+  then give each fully specified edit (files named, change stated, check listed) its own `task`, apart
+  from open-ended, critical or deploying work, so it runs on the cheap tier. A handful of reads or one
+  small edit stays inline: the handoff costs more than the work.
 - **Parallelize cleanly.** Fan out independent slices in one batch with disjoint file or worktree
   ownership (`/principle-separate-before-serializing-shared-state`). Sequence only true
   dependencies; give shared edits a single integration owner.

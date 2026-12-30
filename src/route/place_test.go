@@ -6,7 +6,7 @@ var threeTiers = map[string]string{Routine: "gw/amazon-ergo-1.0", Standard: "gw/
 
 const reviewer = "gw/gpt-6.1-sol"
 
-func TestPlaceSendsOnlyNonCodeSafeWorkToRoutine(t *testing.T) {
+func TestPlaceSendsOnlySafeAndSpecifiedWorkToRoutine(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		facts Facts
@@ -15,7 +15,13 @@ func TestPlaceSendsOnlyNonCodeSafeWorkToRoutine(t *testing.T) {
 		{"parse logs and summarize", Facts{Confidence: 0.9}, Routine},
 		{"run the bench and report", Facts{Confidence: 0.7}, Routine},
 		{"unsure about all-false facts", Facts{Confidence: 0.69}, Standard},
-		{"implement a described fix", Facts{Code: true, Confidence: 0.9}, Standard},
+		{"implement a feature from its goal", Facts{Code: true, Confidence: 0.9}, Standard},
+		{"make the exact edits the brief lists", Facts{Code: true, Specified: true, Confidence: 0.9}, Routine},
+		{"unsure whether the edits are exact", Facts{Code: true, Specified: true, Confidence: 0.89}, Standard},
+		{"make the listed edits, then push", Facts{Code: true, Specified: true, Mutates: true, Confidence: 0.9}, Standard},
+		{"exact fix to the balance ledger", Facts{Code: true, Specified: true, Critical: true, Confidence: 0.9}, Standard},
+		{"exact fix to a race", Facts{Code: true, Specified: true, Design: true, Confidence: 0.9}, Demanding},
+		{"exact fix to an auth check", Facts{Code: true, Specified: true, Security: true, Confidence: 0.9}, Demanding},
 		{"merge and deploy", Facts{Mutates: true, Confidence: 0.9}, Standard},
 		{"read-only pen-test", Facts{Security: true, Confidence: 0.9}, Demanding},
 		{"pick an architecture", Facts{Design: true, Code: true, Confidence: 0.9}, Demanding},

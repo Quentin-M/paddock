@@ -10,7 +10,8 @@
 #     env: {LITELLM_URL: https://...}      what key_cmd reads to pick its gateway
 # Without a gateway every agent runs on its own subscription login: `subscription` names the
 # omp provider serving a model there (claude speaks anthropic, codex openai-codex). A role whose
-# model none serves takes the model's `fallback`, else default.
+# model none serves takes the model's `fallback`, else default. `retry_fallback` is separate: omp
+# switches to it while the model's requests fail (no credit, outage).
 #
 # role      used by
 # default   main session

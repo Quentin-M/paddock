@@ -188,6 +188,18 @@ func (c *Models) RoleModel(agent, role string) string {
 	return str(roles["default"])
 }
 
+// OmpFallbackChains is omp's retry.fallbackChains: each model with a `retry_fallback`, to the
+// model that takes over while its requests fail.
+func (c *Models) OmpFallbackChains() map[string]any {
+	chains := fsx.OMap()
+	for _, m := range c.Models() {
+		if fb := str(m.Attrs["retry_fallback"]); fb != "" && c.serves("omp", m.ID) && c.serves("omp", fb) {
+			fsx.Put(chains, c.Ref("omp", m.ID), []any{c.Ref("omp", fb)})
+		}
+	}
+	return chains
+}
+
 // serves reports whether agent reaches id: a model on a local provider only through omp; otherwise
 // any model through the gateway; without one, only a model whose `subscription` login the agent speaks.
 func (c *Models) serves(agent, id string) bool {

@@ -13,8 +13,8 @@ instructions: |
   untested path. paddock already questions stale and failed test runs in code, so do not repeat that.
 
 advisors:
-  - name: "reviewer [agent-end]"
+  - name: "reviewer [task-end]"
     model: "@review:high"
-    reviewMode: agent-end
+    reviewMode: task-end
   - name: "advisor [turn]"
     reviewInterval: 5

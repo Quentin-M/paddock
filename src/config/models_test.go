@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -310,4 +311,42 @@ func TestCatalogFollowsTheManagedGateway(t *testing.T) {
 	write(t, own, models)
 	check("home models.yaml, no gateway", none, own)
 	check("home models.yaml, gateway", managed, own)
+}
+
+func TestEveryGatewayRoleAndTierHasARetryFallback(t *testing.T) {
+	c, err := Load(realGatewayCatalog, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	picks := map[string]string{}
+	for role, id := range c.roles("omp") {
+		picks["role "+role] = str(id)
+	}
+	routing := c.Map("routing")
+	for _, block := range []string{"tiers", "fixed"} {
+		m, _ := routing[block].(map[string]any)
+		for name, id := range m {
+			picks[block+" "+name] = str(id)
+		}
+	}
+	if len(picks) < 10 {
+		t.Fatalf("read only %d roles and tiers: %v", len(picks), picks)
+	}
+	for name, id := range picks {
+		if c.LocalProvider(id) != "" {
+			continue
+		}
+		base, _, _ := strings.Cut(id, ":")
+		fb, _, _ := strings.Cut(str(c.Attrs(base)["retry_fallback"]), ":")
+		if fb == "" || fb == base || c.Attrs(fb) == nil {
+			t.Errorf("%s: %s has retry_fallback %q, want another catalog model", name, id, fb)
+			continue
+		}
+		have := strList(c.Attrs(fb)["input"])
+		for _, in := range strList(c.Attrs(base)["input"]) {
+			if !slices.Contains(have, in) {
+				t.Errorf("%s: %s takes %s input, its fallback %s does not", name, id, in, fb)
+			}
+		}
+	}
 }

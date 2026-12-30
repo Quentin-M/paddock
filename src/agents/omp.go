@@ -130,6 +130,9 @@ func pinnedKeyCmd(g config.Gateway) string {
 	return "/usr/bin/env -u LITELLM_URL " + base + " " + g.KeyCmd
 }
 
+// ompShepherd is the PR upkeep agent, under config/ in the repo and under omp's agent dir.
+const ompShepherd = "agents/shepherd.md"
+
 func (o omp) Sync(ctx *Ctx) error {
 	d := o.Home(ctx)
 	var keys []string
@@ -170,8 +173,9 @@ func (o omp) Sync(ctx *Ctx) error {
 	if !routed {
 		routing = config.Routing{Intervention: "route/1", Agents: []string{}, Order: []string{}, Tiers: map[string]string{}}
 	}
-	// models.yaml owns the roles: replace them whole so a role the harness dropped doesn't linger.
+	// models.yaml owns the roles and retry fallbacks: replace them whole so one the harness dropped doesn't linger.
 	fsx.Put(cfg, "modelRoles", fsx.OMap(kv...))
+	setPath(cfg, []string{"retry", "fallbackChains"}, ctx.Models.OmpFallbackChains())
 	files := []struct {
 		name string
 		data []byte
@@ -201,6 +205,16 @@ func (o omp) Sync(ctx *Ctx) error {
 		name string
 		data []byte
 	}{ompQueensExt, ompQueensExtension(ctx)})
+	if src := ctx.Layers.File(ompShepherd); src != "" {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		files = append(files, struct {
+			name string
+			data []byte
+		}{ompShepherd, b})
+	}
 	for _, f := range files {
 		if err := fsx.Write(filepath.Join(d, f.name), f.data); err != nil {
 			return err

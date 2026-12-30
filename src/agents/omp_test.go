@@ -116,6 +116,18 @@ func TestOmpSyncGateway(t *testing.T) {
 	}
 }
 
+func TestSyncInstallsTheShepherdAgent(t *testing.T) {
+	ctx := fixture(t, gateway())
+	want := "---\nname: shepherd\n---\nWatch it.\n"
+	write(t, filepath.Join(ctx.Root, "config", "agents", "shepherd.md"), want, 0o644)
+	if err := (omp{}).Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join((omp{}).Home(ctx), "agents", "shepherd.md")); string(b) != want {
+		t.Errorf("shepherd.md = %q, want %q", b, want)
+	}
+}
+
 // omp runs the apiKey command in a shell with its own env; the helper must still see the pair baseUrl came from.
 func TestKeyCmdRunsWithTheProviderPair(t *testing.T) {
 	helper := filepath.Join(t.TempDir(), "helper")

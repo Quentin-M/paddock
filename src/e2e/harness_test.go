@@ -34,7 +34,7 @@ var (
 var models = map[string]any{
 	"provider": "gw", "api": "openai", "disable_strict_tools": true,
 	"models": map[string]any{"big": map[string]any{"api": "anthropic", "context": 1000000, "subscription": "anthropic"},
-		"rev": map[string]any{"context": 500000, "subscription": "openai-codex"}, "small": map[string]any{"fallback": "rev"}},
+		"rev": map[string]any{"context": 500000, "subscription": "openai-codex", "retry_fallback": "big"}, "small": map[string]any{"fallback": "rev"}},
 	"roles":     map[string]any{"default": "big", "review": "rev", "fast": "small", "vision": "rev", "tiny": "small"},
 	"overrides": map[string]any{"omp": map[string]any{"smol": "small"}},
 }
@@ -420,6 +420,7 @@ func TestOmpRoles(t *testing.T) {
 	eq(t, roles["smol"], "gw/small", "smol")
 	eq(t, roles["fast"], "gw/small", "fast")
 	eq(t, cfg["personality"], "pragmatic", "config/omp.yml merged")
+	eq(t, get(cfg, "retry", "fallbackChains"), map[string]any{"gw/rev": []any{"gw/big"}}, "only retry_fallback makes a runtime chain; small's fallback does not")
 }
 
 func TestGatewayConfigs(t *testing.T) {
