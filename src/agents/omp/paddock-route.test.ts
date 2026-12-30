@@ -127,7 +127,7 @@ describe("spawn routing", () => {
     const r = await handlers.before_subagent_spawn(spawn("c1"), ctxOf());
     expect(r).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier (placed)." });
     expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8"))).toEqual({
-      facts: { confidence: 0.9, review: false, security: false, design: false, code: false, mutates: false, specified: false, critical: false },
+      facts: { confidence: 0.9, review: false, security: false, design: false, code: false, mutates: false, critical: false },
       floor: 0.7,
       tiers: ROUTING.tiers,
       reviewer: "gw/sol",

@@ -15,7 +15,7 @@ const TEXT_CAP = 4000;
 const CLASSIFIER_TIMEOUT_MS = 30000;
 const CLASSIFIER_MAX_TOKENS = 8192;
 const RETRY_NAME = /^(.+)~(\d+)$/;
-const FACTS = ["review", "security", "design", "code", "mutates", "specified", "critical"];
+const FACTS = ["review", "security", "design", "code", "mutates", "critical"];
 const REVIEW_TIER = "fixed:reviewer";
 
 /** Replaceable seams: tests swap the model call. */

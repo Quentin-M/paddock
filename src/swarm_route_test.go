@@ -85,7 +85,7 @@ func journal(t *testing.T, state string) []map[string]any {
 }
 
 func TestSwarmSpawnRoutesByTheClassifiedTier(t *testing.T) {
-	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":0.9}]}`, http.StatusOK)
+	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"critical":true,"confidence":0.9}]}`, http.StatusOK)
 	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "worker", Track: "schema"}
 	routeSwarmSeat(ctx, s, &req)
 	if req.Harness != "omp" || req.Model != "gw/sonnet" || req.Decision == "" {
@@ -97,7 +97,7 @@ func TestSwarmSpawnRoutesByTheClassifiedTier(t *testing.T) {
 	}
 	routing, _ := ctx.Models.Routing("omp")
 	action := j[0]["action"].(map[string]any)
-	if j[0]["id"] != req.Decision || j[0]["intervention"] != swarm.Intervention || j[0]["version"] != agents.RouteVersion(routing) || action["tier"] != "standard" || action["model"] != req.Model || action["basis"] != "code" {
+	if j[0]["id"] != req.Decision || j[0]["intervention"] != swarm.Intervention || j[0]["version"] != agents.RouteVersion(routing) || action["tier"] != "standard" || action["model"] != req.Model || action["basis"] != "critical code" {
 		t.Fatalf("decision %v does not match the placement %+v", j[0], req)
 	}
 }
@@ -124,7 +124,7 @@ func TestSwarmVerifierRunsTheReviewerWithoutTheClassifier(t *testing.T) {
 }
 
 func TestSwarmClaudeSpawnRunsOnlyAnthropicModels(t *testing.T) {
-	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":1}]}`, http.StatusOK)
+	ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"critical":true,"confidence":1}]}`, http.StatusOK)
 	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "worker", Harness: "claude"}
 	routeSwarmSeat(ctx, s, &req)
 	if req.Model != "sonnet" || req.Decision == "" {
@@ -160,7 +160,7 @@ func TestSwarmSpawnFailsOpenToTheRoleModel(t *testing.T) {
 }
 
 func TestSwarmModelOnlyMovesASpawnDown(t *testing.T) {
-	const code = `{"items":[{"index":0,"code":true,"confidence":1}]}`
+	const code = `{"items":[{"index":0,"code":true,"critical":true,"confidence":1}]}`
 	for name, c := range map[string]struct {
 		req         swarm.SpawnRequest
 		reply, want string
@@ -189,8 +189,8 @@ func TestSwarmModelOnlyMovesASpawnDown(t *testing.T) {
 
 func TestSwarmDeepRoleIsRoutedByItsBrief(t *testing.T) {
 	for reply, want := range map[string]string{
-		`{"items":[{"index":0,"code":true,"confidence":1}]}`:               "gw/sonnet",
-		`{"items":[{"index":0,"code":true,"design":true,"confidence":1}]}`: "gw/opus",
+		`{"items":[{"index":0,"code":true,"critical":true,"confidence":1}]}`:               "gw/sonnet",
+		`{"items":[{"index":0,"code":true,"design":true,"critical":true,"confidence":1}]}`: "gw/opus",
 	} {
 		ctx, s, _ := routedCtx(t, reply, http.StatusOK)
 		req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "deep"}

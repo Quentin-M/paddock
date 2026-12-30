@@ -16,9 +16,6 @@ const (
 // ReviewerTier is the tier every review spawn is logged under.
 const ReviewerTier = "fixed:reviewer"
 
-// codeFloor is how sure the classifier must be before code runs on routine: a wrong guess there ships an edit.
-const codeFloor = 0.9
-
 var ladder = []string{Routine, Standard, Demanding}
 
 // Request is the stdin of `paddock route place`.
@@ -36,31 +33,29 @@ type Placement struct {
 	Basis string `json:"basis"`
 }
 
-// Place maps facts to a tier, first match wins: review goes to the reviewer; security or design to
-// demanding; a mutation, critical code, code that leaves the worker decisions, or confidence below floor to
-// standard; everything else, fully specified code included, to routine. A tier with no model steps up
-// the ladder, never down, so sensitive work never lands on a cheaper tier; with none above it the Model
-// is empty and the spawn fails open.
+// Place maps facts to a tier, first match wins: review goes to the reviewer; security, and design that is
+// critical, changes shared state or is classified below floor, to demanding; other design, a mutation,
+// critical code or confidence below floor to standard; everything else, ordinary code included, to
+// routine. A tier with no model steps up the ladder, never down, so sensitive work never lands on a
+// cheaper tier; with none above it the Model is empty and the spawn fails open.
 func Place(f Facts, floor float64, tiers map[string]string, reviewer string) Placement {
 	if f.Review && reviewer != "" {
 		return Placement{Model: reviewer, Tier: ReviewerTier, Basis: "review"}
 	}
-	tier, why := Routine, "no design, security, mutation or open code work"
+	tier, why := Routine, "no design, security, mutation or critical code"
 	switch {
 	case f.Review:
 		tier, why = Standard, "review with no reviewer model"
 	case f.Security:
 		tier, why = Demanding, "security"
+	case f.Design && (f.Critical || f.Mutates || f.Confidence < floor):
+		tier, why = Demanding, "risky design"
 	case f.Design:
-		tier, why = Demanding, "design"
+		tier, why = Standard, "design"
 	case f.Mutates:
-		tier, why = Standard, "mutates remote state"
-	case f.Code && f.Critical:
+		tier, why = Standard, "mutates shared state"
+	case f.Critical:
 		tier, why = Standard, "critical code"
-	case f.Code && !f.Specified:
-		tier, why = Standard, "code"
-	case f.Code && f.Confidence < codeFloor:
-		tier, why = Standard, fmt.Sprintf("specified code, confidence %g below %g", f.Confidence, codeFloor)
 	case f.Confidence < floor:
 		tier, why = Standard, fmt.Sprintf("confidence %g below %g", f.Confidence, floor)
 	}
