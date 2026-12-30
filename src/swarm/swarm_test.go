@@ -1311,3 +1311,73 @@ func TestWorkerBriefIsFrozenAtSpawn(t *testing.T) {
 		t.Fatalf("worker's brief reads %q, %v after the original was edited", got, err)
 	}
 }
+
+func TestFreezeBriefKeepsEachVersionApart(t *testing.T) {
+	dir := t.TempDir()
+	src, log := filepath.Join(dir, "brief.md"), filepath.Join(dir, "a.log")
+	freeze := func(body string) string {
+		t.Helper()
+		if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		path, err := freezeBrief(src, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	first := freeze("fix the parser")
+	second := freeze("fix the parser, then the lexer")
+	if again := freeze("fix the parser"); again != first || second == first {
+		t.Fatalf("same text gave %s then %s, other text gave %s", first, again, second)
+	}
+	for path, want := range map[string]string{first: "fix the parser", second: "fix the parser, then the lexer"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("%s reads %q, %v; want %q", path, got, err, want)
+		}
+	}
+}
+
+func TestWarmRespawnResumesOnlyOnTheSameBrief(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit   string
+		resume bool
+	}{"same brief": {"fix the parser", true}, "edited brief": {"fix the parser, then the lexer", false}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			s := open(t, dir)
+			src := filepath.Join(dir, "brief.md")
+			spawn := func(body string, turn func(Turn)) {
+				t.Helper()
+				if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				frozen, err := freezeBrief(src, filepath.Join(dir, "w.log"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := SpawnRequest{Room: "r", Agent: "w", Role: "worker", Harness: "omp", Workspace: dir, Brief: frozen}
+				if err := RunWorkerLoop(ctx, WorkerConfig{Store: s, Req: req, RunTurn: func(_ context.Context, tr Turn) error {
+					turn(tr)
+					return nil
+				}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			spawn("fix the parser", func(Turn) {})
+			if err := s.SetState(ctx, "r", "w", "working", "killed mid-task"); err != nil {
+				t.Fatal(err)
+			}
+			prior, err := s.GetMember(ctx, "r", "w")
+			if err != nil || prior.SessionID == "" {
+				t.Fatalf("no session to resume: %+v, %v", prior, err)
+			}
+			spawn(c.edit, func(tr Turn) {
+				if tr.Resume != c.resume || (tr.SessionID == prior.SessionID) != c.resume {
+					t.Errorf("respawn ran session %s with resume %v; prior session %s, want resume %v", tr.SessionID, tr.Resume, prior.SessionID, c.resume)
+				}
+			})
+		})
+	}
+}

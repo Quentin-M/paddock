@@ -203,13 +203,9 @@ func StartWorker(paddockBin, stateDir string, env []string, req SpawnRequest) (S
 		argv = append(argv, "--model", req.Model)
 	}
 	if req.Brief != "" {
-		data, err := os.ReadFile(req.Brief)
+		frozen, err := freezeBrief(req.Brief, logPath)
 		if err != nil {
-			return SpawnResult{}, fmt.Errorf("swarm spawn: read brief: %w", err)
-		}
-		frozen := strings.TrimSuffix(logPath, ".log") + ".brief.md"
-		if err := os.WriteFile(frozen, data, 0o600); err != nil {
-			return SpawnResult{}, fmt.Errorf("swarm spawn: freeze brief: %w", err)
+			return SpawnResult{}, err
 		}
 		argv = append(argv, "--brief", frozen)
 	}
@@ -242,6 +238,21 @@ func StartWorker(paddockBin, stateDir string, env []string, req SpawnRequest) (S
 		PID:     pid,
 		Log:     logPath,
 	}, nil
+}
+
+// freezeBrief copies brief beside the worker's log, under a name its text determines: two spawns
+// share a path only when their briefs are identical.
+func freezeBrief(brief, logPath string) (string, error) {
+	data, err := os.ReadFile(brief)
+	if err != nil {
+		return "", fmt.Errorf("swarm spawn: read brief: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	frozen := fmt.Sprintf("%s-%s.brief.md", strings.TrimSuffix(logPath, ".log"), hex.EncodeToString(sum[:8]))
+	if err := os.WriteFile(frozen, data, 0o600); err != nil {
+		return "", fmt.Errorf("swarm spawn: freeze brief: %w", err)
+	}
+	return frozen, nil
 }
 
 // workerEnv is the coordinator's environment for a worker on the host: without the markers of
@@ -293,10 +304,10 @@ func RunWorkerLoop(ctx context.Context, cfg WorkerConfig) error {
 	s := cfg.Store
 	req := cfg.Req
 
-	// A finished member, or one idle past ColdAfter, starts a fresh conversation. Only a member that
-	// stopped mid-task with a warm cache resumes.
+	// A finished member, one idle past ColdAfter, or one given another brief starts a fresh
+	// conversation. Only a member that stopped mid-task with a warm cache resumes.
 	prior, err := s.GetMember(ctx, req.Room, req.Agent)
-	over := err == nil && (prior.State == "retired" || s.nowMs()-prior.StateSince >= ColdAfter.Milliseconds())
+	over := err == nil && (prior.State == "retired" || prior.Brief != req.Brief || s.nowMs()-prior.StateSince >= ColdAfter.Milliseconds())
 	member, err := s.Join(ctx, JoinOpts{
 		Room:      req.Room,
 		Agent:     req.Agent,
