@@ -20,10 +20,11 @@ models:
                   cost: {input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0}, subscription: openai-codex, retry_fallback: "claude-opus-5-6:medium"}
   # cost is the gateway's $/M; omp's cache warmer needs it and prompt_cache (TTL seconds) to fire.
   # compat.supportsLongCacheRetention makes omp send ttl 1h; without it a gateway model gets 5 min.
+  # Bedrock refuses another model's unsigned thinking, so omp must not replay it as thinking.
   claude-opus-5-6:      {name: Opus 5.6 (1M), api: anthropic, context: 1000000, max_tokens: 128000, reasoning: true, input: [text, image],
-                         cost: {input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5}, prompt_cache: {short: 300, long: 3600}, compat: {supportsLongCacheRetention: true}, subscription: anthropic, retry_fallback: "gpt-6.2-sol:high"}
+                         cost: {input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5}, prompt_cache: {short: 300, long: 3600}, compat: {supportsLongCacheRetention: true, replayUnsignedThinking: false}, subscription: anthropic, retry_fallback: "gpt-6.2-sol:high"}
   claude-sonnet-5-6:    {name: Sonnet 5.6 (1M), api: anthropic, context: 1000000, max_tokens: 128000, reasoning: true, input: [text, image],
-                         cost: {input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5}, prompt_cache: {short: 300, long: 3600}, compat: {supportsLongCacheRetention: true}, subscription: anthropic, retry_fallback: "gpt-6.2-sol:medium"}
+                         cost: {input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5}, prompt_cache: {short: 300, long: 3600}, compat: {supportsLongCacheRetention: true, replayUnsignedThinking: false}, subscription: anthropic, retry_fallback: "gpt-6.2-sol:medium"}
   deepseek-v4.1-flash-1017: {name: DeepSeek V4.1 Flash 1017, context: 1048576, max_tokens: 262144, reasoning: true, input: [text, image],
                              fallback: claude-sonnet-5-6}
   # DeepSeek V4.1 Flash 1214 through Requesty (TensorX); the gateway speaks only chat completions to it.
