@@ -62,7 +62,8 @@ per track, when that track is ready to verify.
 
 Leave `--model` off and the spawn goes through paddock's router, the one omp's task spawns use.
 The router classifies the brief into one of the `routing.tiers` of models.yaml, each a single model.
-A `deep` worker runs on the top tier, a verifier on `routing.fixed.reviewer`. A routed spawn with no
+A verifier runs on `routing.fixed.reviewer`, a role named in `routing.fixed` on that model, and a
+`deep` worker where its brief puts it. A routed spawn with no
 `--harness` runs omp, so the worker's own task spawns are routed too. `--harness claude` runs only
 Anthropic models; when the tier's model is another vendor's, the role below picks it.
 
@@ -74,7 +75,9 @@ Without a gateway or a routing block, or when the classifier fails, the role pic
 | `deep` | `default` |
 | `verifier` | `review`, the other model family |
 
-`--model ROLE_OR_ID` skips the router. `--harness claude|omp` picks the agent.
+`--model ROLE_OR_ID` counts only when it costs less than the routed model. `--pin ROLE_OR_ID` skips the
+router: use it only when the user named the model for that worker. When a routed model fails, spawn
+again without `--model` and tell the user. `--harness claude|omp` picks the agent.
 
 ## 2. Open the room
 

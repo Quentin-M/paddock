@@ -42,17 +42,17 @@ func routedCtx(t *testing.T, reply string, status int) (*agents.Ctx, *swarm.Jour
 	yaml := `provider: gw
 gateway: {url: ` + srv.URL + `}
 models:
-  hydrogen: {}
+  hydrogen: {cost: {output: 3}}
   neon: {}
-  opus: {api: anthropic}
-  sonnet: {api: anthropic}
-  sol: {}
+  opus: {api: anthropic, cost: {output: 20}}
+  sonnet: {api: anthropic, cost: {output: 10}}
+  sol: {cost: {output: 10}}
 roles: {default: opus, fast: sonnet, review: sol, router: hydrogen}
 routing:
   classifier: "@router"
   floor: 0.7
   tiers: {routine: hydrogen, standard: sonnet, demanding: opus}
-  fixed: {reviewer: sol}
+  fixed: {reviewer: sol, scout: hydrogen}
 `
 	path := filepath.Join(dir, "models.yaml")
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
@@ -145,8 +145,8 @@ func TestSwarmSpawnFailsOpenToTheRoleModel(t *testing.T) {
 	ctx, s, _ := routedCtx(t, "", http.StatusServiceUnavailable)
 	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "deep", Harness: "claude"}
 	routeSwarmSeat(ctx, s, &req)
-	if req.Model != "opus" || req.Decision == "" {
-		t.Fatalf("deep %+v: want the demanding model without the classifier", req)
+	if req.Model != "opus" || req.Decision != "" {
+		t.Fatalf("fail-open deep %+v: want the default role and no graded decision", req)
 	}
 	req = swarm.SpawnRequest{Room: "r", Agent: "b", Role: "worker"}
 	routeSwarmSeat(ctx, s, &req)
@@ -159,11 +159,62 @@ func TestSwarmSpawnFailsOpenToTheRoleModel(t *testing.T) {
 	}
 }
 
-func TestSwarmExplicitModelSkipsTheRouter(t *testing.T) {
+func TestSwarmModelOnlyMovesASpawnDown(t *testing.T) {
+	const code = `{"items":[{"index":0,"code":true,"confidence":1}]}`
+	for name, c := range map[string]struct {
+		req         swarm.SpawnRequest
+		reply, want string
+		status      int
+	}{
+		"costlier model loses to the router":  {swarm.SpawnRequest{Model: "gw/opus"}, code, "gw/sonnet", http.StatusOK},
+		"costlier role loses to the router":   {swarm.SpawnRequest{Model: "default"}, code, "gw/sonnet", http.StatusOK},
+		"same model takes the routed effort":  {swarm.SpawnRequest{Model: "sonnet:high"}, code, "gw/sonnet", http.StatusOK},
+		"cheaper model is kept":               {swarm.SpawnRequest{Model: "hydrogen"}, code, "hydrogen", http.StatusOK},
+		"unpriced model loses to the router":  {swarm.SpawnRequest{Model: "neon"}, code, "gw/sonnet", http.StatusOK},
+		"claude keeps to Anthropic models":    {swarm.SpawnRequest{Model: "hydrogen", Harness: "claude"}, code, "sonnet", http.StatusOK},
+		"costlier verifier runs the reviewer": {swarm.SpawnRequest{Role: "verifier", Model: "opus"}, "unused", "gw/sol", http.StatusOK},
+		"a dead classifier is no way up":      {swarm.SpawnRequest{Model: "opus"}, "", "sonnet", http.StatusServiceUnavailable},
+		"a pinned model is kept":              {swarm.SpawnRequest{Model: "opus", Pinned: true}, code, "opus", http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, s, _ := routedCtx(t, c.reply, c.status)
+			c.req.Room, c.req.Agent = "r", "a"
+			routeSwarmSeat(ctx, s, &c.req)
+			if c.req.Model != c.want {
+				t.Fatalf("ran %q, want %q", c.req.Model, c.want)
+			}
+		})
+	}
+}
+
+func TestSwarmDeepRoleIsRoutedByItsBrief(t *testing.T) {
+	for reply, want := range map[string]string{
+		`{"items":[{"index":0,"code":true,"confidence":1}]}`:               "gw/sonnet",
+		`{"items":[{"index":0,"code":true,"design":true,"confidence":1}]}`: "gw/opus",
+	} {
+		ctx, s, _ := routedCtx(t, reply, http.StatusOK)
+		req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "deep"}
+		routeSwarmSeat(ctx, s, &req)
+		if req.Model != want {
+			t.Fatalf("deep worker with facts %s ran %q, want %q", reply, req.Model, want)
+		}
+	}
+}
+
+func TestSwarmFixedRoleRunsItsModelWithoutTheClassifier(t *testing.T) {
 	ctx, s, calls := routedCtx(t, "unused", http.StatusOK)
-	req := swarm.SpawnRequest{Room: "r", Agent: "a", Model: "opus"}
+	req := swarm.SpawnRequest{Room: "r", Agent: "a", Role: "scout"}
 	routeSwarmSeat(ctx, s, &req)
-	if req.Model != "opus" || req.Decision != "" || *calls != 0 || len(journal(t, ctx.State)) != 0 {
-		t.Fatalf("explicit model was routed: %+v", req)
+	if req.Model != "gw/hydrogen" || *calls != 0 {
+		t.Fatalf("scout ran %q after %d classifier calls", req.Model, *calls)
+	}
+}
+
+func TestSwarmPinFlag(t *testing.T) {
+	if r := parseSpawnReq(swarmGlobal{}, []string{"--pin", "opus"}); r.Model != "opus" || !r.Pinned {
+		t.Fatalf("--pin parsed as %+v", r)
+	}
+	if r := parseSpawnReq(swarmGlobal{}, []string{"--model", "opus"}); r.Model != "opus" || r.Pinned {
+		t.Fatalf("--model parsed as %+v", r)
 	}
 }

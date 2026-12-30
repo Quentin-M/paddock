@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/Quentin-M/paddock/agents"
+	"github.com/Quentin-M/paddock/config"
 	"github.com/Quentin-M/paddock/route"
 	"github.com/Quentin-M/paddock/swarm"
 	"github.com/Quentin-M/paddock/sys"
@@ -17,13 +17,54 @@ import (
 
 const swarmClassifierTimeout = 30 * time.Second
 
-// routeSwarmSeat picks a spawn's harness and model. An explicit --model wins. Otherwise, with a
-// gateway and a routing block, the spawn goes through the same router as omp's task spawns: a
-// verifier is placed as a review, a deep worker in the top tier, any other worker where
-// route.Place puts the classifier's facts about its brief, and the decision is journaled for the
-// ledger. A routed spawn with no harness named runs omp, whose own task spawns the router then
-// picks too. Any failure falls back to the role's model from models.yaml, journaled as fail-open.
+// routeSwarmSeat picks a spawn's harness and model. A pinned model wins. Otherwise, with a gateway
+// and a routing block, the router places the spawn, and an asked-for model replaces the placement
+// only when it costs less.
 func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) {
+	m, asked := ctx.Models, req.Model
+	if _, routed := m.Routing("omp"); asked == "" || req.Pinned || !routed || m.Gateway.URL == "" {
+		placeSwarmSeat(ctx, j, req)
+		return
+	}
+	req.Model = ""
+	placeSwarmSeat(ctx, j, req)
+	id := catalogID(m, m.ResolveFlag(req.Harness, asked))
+	if id == catalogID(m, req.Model) {
+		return
+	}
+	price, priced := outputCost(m, id)
+	routed, _ := outputCost(m, catalogID(m, req.Model))
+	if priced && price < routed && (req.Harness != "claude" || m.Attrs(id)["api"] == "anthropic") {
+		req.Model, req.Decision = asked, ""
+		return
+	}
+	fmt.Fprintf(os.Stderr, "paddock swarm: %s runs on %s, not %s: --model only moves a worker to a cheaper model. Use --pin only when the user named the model for this worker.\n", req.Agent, req.Model, asked)
+}
+
+// catalogID is ref as models.yaml keys it: no provider prefix, no thinking suffix.
+func catalogID(m *config.Models, ref string) string {
+	id, _, _ := strings.Cut(ref, ":")
+	return strings.TrimPrefix(id, m.Provider()+"/")
+}
+
+// outputCost is what the catalog says a model's output tokens cost, false when it does not say.
+func outputCost(m *config.Models, id string) (float64, bool) {
+	cost, _ := m.Attrs(id)["cost"].(map[string]any)
+	switch v := cost["output"].(type) {
+	case int:
+		return float64(v), true
+	case float64:
+		return v, true
+	}
+	return 0, false
+}
+
+// placeSwarmSeat sends a spawn through the same router as omp's task spawns: a verifier is placed
+// as a review, a role with a fixed model on that model, any other worker where route.Place puts
+// the classifier's facts about its brief, and the decision is journaled for the ledger. A routed
+// spawn with no harness named runs omp, whose own task spawns the router then picks too. Any
+// failure falls back to the role's model from models.yaml, journaled as fail-open.
+func placeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) {
 	m := ctx.Models
 	ompRouting, routed := m.Routing("omp")
 	routed = routed && m.Gateway.URL != ""
@@ -67,8 +108,8 @@ func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 	switch {
 	case strings.HasPrefix(req.Role, "verifier"):
 		p = route.Place(route.Facts{Review: true, Confidence: 1}, r.Floor, r.Tiers, r.Fixed["reviewer"])
-	case req.Role == "deep" && slices.Contains(r.Order, route.Demanding):
-		p = route.Placement{Model: r.Tiers[route.Demanding], Tier: route.Demanding, Basis: "deep role"}
+	case r.Fixed[req.Role] != "":
+		p = route.Placement{Model: r.Fixed[req.Role], Tier: "fixed:" + req.Role, Basis: "fixed role"}
 	default:
 		cctx, cancel := context.WithTimeout(context.Background(), swarmClassifierTimeout)
 		c, err := route.ClassifyTrack(cctx, route.Gateway{URL: m.OpenAIURL(), Key: m.KeyValue(ctx.Sys), HTTP: http.DefaultClient},

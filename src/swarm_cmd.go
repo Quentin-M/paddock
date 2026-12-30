@@ -55,7 +55,7 @@ Room & messaging:
   room roll <old> <new>     move roster/notes to a fresh room
   archive | unarchive | clear --yes
   logs [agent] [-n N]       show worker log path or tail
-  spawn --as ID --workspace DIR [--role R] [--group G] [--track T] [--harness H] [--model M] [--brief F] [--base REF]
+  spawn --as ID --workspace DIR [--role R] [--group G] [--track T] [--harness H] [--model M | --pin M] [--brief F] [--base REF]
   doctor                    check SQLite store, harnesses, and sandbox`
 
 type swarmGlobal struct {
@@ -897,6 +897,11 @@ func parseSpawnReq(g swarmGlobal, rest []string) swarm.SpawnRequest {
 				i++
 				req.Model = rest[i]
 			}
+		case "--pin":
+			if i+1 < len(rest) {
+				i++
+				req.Model, req.Pinned = rest[i], true
+			}
 		case "--workspace":
 			if i+1 < len(rest) {
 				i++
@@ -926,7 +931,7 @@ func swarmSpawn(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGlo
 	req := parseSpawnReq(g, rest)
 	req.Decision = ""
 	if req.Agent == "" || req.Workspace == "" {
-		return 2, errors.New("usage: paddock swarm spawn --as <id> --workspace <dir> [--role R] [--group G] [--track T] [--harness H] [--model M] [--brief F] [--base REF]")
+		return 2, errors.New("usage: paddock swarm spawn --as <id> --workspace <dir> [--role R] [--group G] [--track T] [--harness H] [--model M | --pin M] [--brief F] [--base REF]")
 	}
 
 	if env.Get("SBX_SANDBOXED") == "1" {

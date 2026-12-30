@@ -25,22 +25,23 @@ var (
 )
 
 type SpawnRequest struct {
-	ID          int64  `json:"id"`
-	Room        string `json:"room"`
-	Agent       string `json:"agent"`
-	Role        string `json:"role"`
-	Group       string `json:"group,omitempty"`
-	Track       string `json:"track,omitempty"`
-	Harness     string `json:"harness,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Workspace   string `json:"workspace"`
-	Brief       string `json:"brief,omitempty"`
-	BaseRef     string `json:"base_ref,omitempty"`
-	Status      string `json:"status"`
-	WorkerPID   int    `json:"worker_pid,omitempty"`
-	LogPath     string `json:"log,omitempty"`
-	Error       string `json:"error,omitempty"`
-	Decision    string `json:"decision,omitempty"` // the routing decision that picked Model
+	ID        int64  `json:"id"`
+	Room      string `json:"room"`
+	Agent     string `json:"agent"`
+	Role      string `json:"role"`
+	Group     string `json:"group,omitempty"`
+	Track     string `json:"track,omitempty"`
+	Harness   string `json:"harness,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Pinned    bool   `json:"pinned,omitempty"` // Model came from --pin and skips the router
+	Workspace string `json:"workspace"`
+	Brief     string `json:"brief,omitempty"`
+	BaseRef   string `json:"base_ref,omitempty"`
+	Status    string `json:"status"`
+	WorkerPID int    `json:"worker_pid,omitempty"`
+	LogPath   string `json:"log,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Decision  string `json:"decision,omitempty"` // the routing decision that picked Model
 }
 
 type SpawnResult struct {
@@ -131,7 +132,6 @@ func canonicalPath(p string) (string, error) {
 	}
 	return filepath.EvalSymlinks(abs)
 }
-
 
 // laneFDEnv tells a worker that fd 3 is its workspace lane lock.
 const laneFDEnv = "PADDOCK_SWARM_LANE_FD"
