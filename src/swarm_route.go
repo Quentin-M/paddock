@@ -18,6 +18,24 @@ import (
 
 const swarmClassifierTimeout = 30 * time.Second
 
+// startSwarmSeat routes a spawn and starts it. A retry rejects the failed worker's pick once its own
+// worker has started.
+func startSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest, start func(swarm.SpawnRequest) (swarm.SpawnResult, error)) (swarm.SpawnResult, error) {
+	routeSwarmSeat(ctx, j, req)
+	res, err := start(*req)
+	if err != nil || req.Retry == nil {
+		return res, err
+	}
+	by := req.Decision
+	if by == "" {
+		by = req.Room + "/" + req.Agent
+	}
+	if err := j.Outcome(context.Background(), req.Retry.Decision, map[string]any{"rejected_by": by}); err != nil {
+		fmt.Fprintln(os.Stderr, "paddock swarm: failed pick not journaled:", err)
+	}
+	return res, nil
+}
+
 // routeSwarmSeat picks a spawn's harness and model. A pinned model wins. Otherwise, with a gateway
 // and a routing block, the router places the spawn, and an asked-for model replaces the placement
 // only when it costs less. A retry always runs where the router puts it, one tier above the failure.
@@ -143,12 +161,6 @@ func placeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 	if err := j.Decision(context.Background(), decision); err != nil {
 		fmt.Fprintln(os.Stderr, "paddock swarm: route decision not journaled:", err)
 		req.Decision = ""
-		return
-	}
-	if req.Retry != nil {
-		if err := j.Outcome(context.Background(), req.Retry.Decision, map[string]any{"rejected_by": id}); err != nil {
-			fmt.Fprintln(os.Stderr, "paddock swarm: failed pick not journaled:", err)
-		}
 	}
 }
 

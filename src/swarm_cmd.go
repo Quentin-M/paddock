@@ -960,8 +960,9 @@ func swarmSpawn(ctx context.Context, env sys.Env, store *swarm.Store, g swarmGlo
 	}
 	j := openJournal(pctx.State)
 	defer j.Close()
-	routeSwarmSeat(pctx, j, &req)
-	res, err := swarm.StartWorker(pctx.Self(), pctx.State, pctx.Env.Environ(), req)
+	res, err := startSwarmSeat(pctx, j, &req, func(req swarm.SpawnRequest) (swarm.SpawnResult, error) {
+		return swarm.StartWorker(pctx.Self(), pctx.State, pctx.Env.Environ(), req)
+	})
 	if err != nil {
 		return 1, err
 	}

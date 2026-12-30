@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -244,17 +245,30 @@ func TestSwarmRetryRunsOneTierAboveTheFailedWorker(t *testing.T) {
 	}
 }
 
-func TestSwarmRetryRejectsTheFailedPick(t *testing.T) {
-	ctx, s, calls := routedCtx(t, "unused", http.StatusOK)
-	req := swarm.SpawnRequest{Room: "r", Agent: "b", Retry: &swarm.Retry{Agent: "a", Model: "gw/hydrogen", Decision: "d1"}}
-	routeSwarmSeat(ctx, s, &req)
-	j := journal(t, ctx.State)
-	if *calls != 0 || len(j) != 2 {
-		t.Fatalf("%d classifier calls, journal %v", *calls, j)
-	}
-	links := j[0]["links"].(map[string]any)
-	signals := j[1]["signals"].(map[string]any)
-	if links["retry_of"] != "d1" || j[1]["decision"] != "d1" || signals["rejected_by"] != req.Decision || req.Decision == "" {
-		t.Fatalf("retry journaled %v", j)
+func TestSwarmRetryRejectsTheFailedPickOnceItStarts(t *testing.T) {
+	for name, startErr := range map[string]error{"started": nil, "workspace locked": errors.New("locked")} {
+		t.Run(name, func(t *testing.T) {
+			ctx, s, calls := routedCtx(t, "unused", http.StatusOK)
+			req := swarm.SpawnRequest{Room: "r", Agent: "b", Retry: &swarm.Retry{Agent: "a", Model: "gw/hydrogen", Decision: "d1"}}
+			_, err := startSwarmSeat(ctx, s, &req, func(swarm.SpawnRequest) (swarm.SpawnResult, error) {
+				return swarm.SpawnResult{}, startErr
+			})
+			if !errors.Is(err, startErr) || *calls != 0 {
+				t.Fatalf("err %v after %d classifier calls", err, *calls)
+			}
+			j := journal(t, ctx.State)
+			if links := j[0]["links"].(map[string]any); links["retry_of"] != "d1" || req.Decision == "" {
+				t.Fatalf("retry decision %v", j[0])
+			}
+			if startErr != nil {
+				if len(j) != 1 {
+					t.Fatalf("a retry that never started journaled %v", j[1:])
+				}
+				return
+			}
+			if len(j) != 2 || j[1]["decision"] != "d1" || j[1]["signals"].(map[string]any)["rejected_by"] != req.Decision {
+				t.Fatalf("journal %v, want d1 rejected by %s", j, req.Decision)
+			}
+		})
 	}
 }
