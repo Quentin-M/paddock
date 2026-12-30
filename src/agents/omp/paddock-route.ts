@@ -567,11 +567,7 @@ export function create(pi, config, state = createRouteState(shared)) {
         log({ ...base, variant: model, classifier, action: { model, tier, basis } });
         track(tier, model);
         const where = tier.startsWith("fixed:") ? `to ${model}` : `to the ${tier} tier`;
-        const above = config.order.slice(config.order.indexOf(tier) + 1).some(t => config.tiers[t]);
-        const retry = item?.name && config.order.includes(tier) && above
-          ? ` If its finished work is wrong, run the task again as name ${retryName(item.name)}, one tier up.`
-          : "";
-        return { model, note: `Routed ${where} (${basis}).${retry}` };
+        return { model, note: `Routed ${where} (${basis}).` };
       } catch (err) {
         log({ ...base, variant: "", classifier, action: { model: "", fail_open: true, reason: String(err?.message ?? err) } });
         track("", "");
@@ -589,6 +585,13 @@ export function create(pi, config, state = createRouteState(shared)) {
           return lines.length > 0 ? { additionalContext: lines.join("\n") } : undefined;
         }
         const lines = [];
+        const names = (event.details?.progress ?? [])
+          .map(row => items.get(`${event.toolCallId}:${row?.index}`))
+          .filter(item => item?.name && config.agents.includes(item.agent) && !explicitModel(item))
+          .map(item => retryName(item.name));
+        if (names.length > 0) {
+          lines.push(`If finished work turns out wrong, run that task again one model tier up, under this name: ${names.join(", ")}.`);
+        }
         for (const row of event.details?.progress ?? []) {
           if (!row?.id) continue;
           const record = bySlot(event.toolCallId, row.index);

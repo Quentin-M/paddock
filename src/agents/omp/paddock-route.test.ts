@@ -125,7 +125,7 @@ describe("spawn routing", () => {
   test("flat shape: classifies, picks in the tier, returns model and note, logs the decision", async () => {
     handlers.tool_call({ toolName: "task", toolCallId: "c1", input: flat({ name: "Fix" }) });
     const r = await handlers.before_subagent_spawn(spawn("c1"), ctxOf());
-    expect(r).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier (placed). If its finished work is wrong, run the task again as name Fix~2, one tier up." });
+    expect(r).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier (placed)." });
     expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8"))).toEqual({
       facts: { confidence: 0.9, review: false, security: false, design: false, code: false, mutates: false, critical: false },
       floor: 0.7,
@@ -308,7 +308,7 @@ describe("retry and escalation", () => {
     handlers.tool_call({ toolName: "task", toolCallId: "r2", input: flat({ name: "Fix~2" }) });
     const r = await handlers.before_subagent_spawn(spawn("r2", 0, { spawnKey: "Agent9" }), ctxOf());
     expect(r.model).toBe("gw/neon");
-    expect(r.note).toBe("Routed to the standard tier (retry of Fix, one tier above routine). If its finished work is wrong, run the task again as name Fix~3, one tier up.");
+    expect(r.note).toBe("Routed to the standard tier (retry of Fix, one tier above routine).");
     expect(completions).toHaveLength(1);
     const retry = decisions()[1];
     expect(retry.links).toMatchObject({ retry_of: id, spawn_key: "Agent9" });
@@ -338,11 +338,17 @@ describe("retry and escalation", () => {
     expect(outcomes().filter(o => o.signals.rejected_by)).toEqual([{ v: 1, decision: id, kind: "route", signals: { rejected_by: decisions()[1].id } }]);
   });
 
-  test("the top tier offers no retry", async () => {
-    verdict = ok(["demanding", 0.9]);
-    handlers.tool_call({ toolName: "task", toolCallId: "r6", input: flat({ name: "Hard" }) });
-    const r = await handlers.before_subagent_spawn(spawn("r6"), ctxOf());
-    expect(r).toEqual({ model: "gw/opus", note: "Routed to the demanding tier (placed)." });
+  test("a dispatched task tells the parent its retry name before the child is routed", () => {
+    const dispatch = (toolCallId: string, item: any) => {
+      handlers.tool_call({ toolName: "task", toolCallId, input: flat(item) });
+      return handlers.tool_result({ toolName: "task", toolCallId, details: { progress: [{ id: "X", index: 0 }], results: [] } }, ctxOf());
+    };
+    expect(dispatch("r6", { name: "Fix" })).toEqual({
+      additionalContext: "If finished work turns out wrong, run that task again one model tier up, under this name: Fix~2.",
+    });
+    expect(dispatch("r7", { name: "Fix~2" }).additionalContext).toContain("under this name: Fix~3.");
+    expect(dispatch("r8", { name: "Look", agent: "scout" })).toBeUndefined();
+    expect(dispatch("r9", { name: "Pinned", model: "gw/opus" })).toBeUndefined();
   });
 
   test("untracked results (async dispatch, unrouted children) write nothing", () => {

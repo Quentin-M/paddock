@@ -32,7 +32,7 @@ type routeRun struct {
 // running pickScript, then runs omp once with prompt in a temp git repo holding files.
 func runRoute(t *testing.T, routing map[string]any, pickScript, prompt string, files map[string]string) routeRun {
 	t.Helper()
-	const parent = "agentgateway/gemini-4-hydrogen"
+	const parent = "agentgateway/claude-sonnet-5-6"
 	tmp := t.TempDir()
 
 	pick := filepath.Join(tmp, "paddock-bin")
@@ -122,7 +122,7 @@ func TestRouteExtensionRoutesARealSubagent(t *testing.T) {
 	if os.Getenv("PADDOCK_E2E_OMP") != "1" {
 		t.Skip("set PADDOCK_E2E_OMP=1 to run omp against a real model")
 	}
-	const picked = "agentgateway/gemini-4-neon"
+	const picked = "agentgateway/amazon-ergo-1.0"
 	run := runRoute(t, map[string]any{
 		"agents": []string{"task"}, "order": []string{"routine", "standard", "demanding"},
 		"tiers": map[string]string{"routine": picked, "standard": picked, "demanding": picked},
@@ -148,7 +148,7 @@ func TestRouteExtensionRoutesARealSubagent(t *testing.T) {
 		if o["decision"] != run.decisions[0]["id"] {
 			t.Fatalf("outcome for another decision: %v", o)
 		}
-		if m, _ := signalsOf(o)["model"].(string); strings.HasSuffix(m, "gemini-4-neon") {
+		if m, _ := signalsOf(o)["model"].(string); strings.Contains(m, "amazon-ergo-1.0") {
 			onPicked = true
 		}
 	}
@@ -161,7 +161,7 @@ func TestRouteExtensionRunsTheFixedReviewer(t *testing.T) {
 	if os.Getenv("PADDOCK_E2E_OMP") != "1" {
 		t.Skip("set PADDOCK_E2E_OMP=1 to run omp against a real model")
 	}
-	const arm = "agentgateway/gemini-4-hydrogen"
+	const arm = "agentgateway/amazon-ergo-1.0"
 	run := runRoute(t, map[string]any{
 		"agents": []string{"task"}, "order": []string{"routine"},
 		"tiers": map[string]string{"routine": arm},
@@ -188,12 +188,55 @@ func TestRouteExtensionRunsTheFixedReviewer(t *testing.T) {
 			t.Fatalf("outcome for another decision: %v", o)
 		}
 		sig := signalsOf(o)
-		if m, _ := sig["model"].(string); strings.HasSuffix(m, "gemini-4-hydrogen") {
+		if m, _ := sig["model"].(string); strings.Contains(m, "amazon-ergo-1.0") {
 			onArm = true
 		}
 	}
 	if !onArm {
 		t.Fatalf("no outcome reports the reviewer child on %s: %v", arm, run.outcomes)
+	}
+}
+
+func TestRouteExtensionRetriesWrongFinishedWorkOneTierUp(t *testing.T) {
+	if os.Getenv("PADDOCK_E2E_OMP") != "1" {
+		t.Skip("set PADDOCK_E2E_OMP=1 to run omp against a real model")
+	}
+	const routine, standard = "agentgateway/amazon-ergo-1.0", "agentgateway/claude-sonnet-5-6"
+	run := runRoute(t, map[string]any{
+		"agents": []string{"task"}, "order": []string{"routine", "standard"},
+		"tiers": map[string]string{"routine": routine, "standard": standard},
+	}, `echo '{"model":"`+routine+`","tier":"routine","basis":"code"}'`,
+		"Delegate one task named Fix to the task agent with the task tool: have it run `echo ok` with bash and yield. Wait until it has finished. "+
+			"Then treat its finished work as wrong and delegate the same task once more, under the name the task tool result gave for that case. Wait for it, then say done. Do nothing else yourself.", nil)
+
+	if len(run.decisions) != 2 {
+		t.Fatalf("decisions: %v", run.decisions)
+	}
+	first, retry := run.decisions[0], run.decisions[1]
+	links, _ := retry["links"].(map[string]any)
+	action, _ := retry["action"].(map[string]any)
+	if links["retry_of"] != first["id"] || action["model"] != standard || action["tier"] != "standard" {
+		t.Fatalf("retry was not placed one tier up: %v", retry)
+	}
+	ranOn := map[any]string{}
+	var rejectedBy []any
+	for _, o := range run.outcomes {
+		sig := signalsOf(o)
+		if m, _ := sig["model"].(string); m != "" {
+			ranOn[o["decision"]] = m
+		}
+		if by := sig["rejected_by"]; by != nil {
+			if o["decision"] != first["id"] {
+				t.Fatalf("rejected the wrong pick: %v", o)
+			}
+			rejectedBy = append(rejectedBy, by)
+		}
+	}
+	if len(rejectedBy) != 1 || rejectedBy[0] != retry["id"] {
+		t.Fatalf("first pick rejected by %v, want %v", rejectedBy, retry["id"])
+	}
+	if !strings.Contains(ranOn[first["id"]], "amazon-ergo-1.0") || !strings.Contains(ranOn[retry["id"]], "claude-sonnet-5-6") {
+		t.Fatalf("children ran on %v", ranOn)
 	}
 }
 
