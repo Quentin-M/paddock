@@ -162,6 +162,7 @@ func lockLane(stateDir, workspace string) (*os.File, error) {
 
 // StartWorker launches a detached `paddock swarm _worker` process on the host. The worker owns its
 // workspace until it exits; a verifier reads another member's workspace, so it takes no lane.
+// It gets a copy of the brief, so an edit to the original cannot widen its task.
 func StartWorker(paddockBin, stateDir string, env []string, req SpawnRequest) (SpawnResult, error) {
 	var lane *os.File
 	if req.Role != "verifier" {
@@ -202,7 +203,15 @@ func StartWorker(paddockBin, stateDir string, env []string, req SpawnRequest) (S
 		argv = append(argv, "--model", req.Model)
 	}
 	if req.Brief != "" {
-		argv = append(argv, "--brief", req.Brief)
+		data, err := os.ReadFile(req.Brief)
+		if err != nil {
+			return SpawnResult{}, fmt.Errorf("swarm spawn: read brief: %w", err)
+		}
+		frozen := strings.TrimSuffix(logPath, ".log") + ".brief.md"
+		if err := os.WriteFile(frozen, data, 0o600); err != nil {
+			return SpawnResult{}, fmt.Errorf("swarm spawn: freeze brief: %w", err)
+		}
+		argv = append(argv, "--brief", frozen)
 	}
 	if req.BaseRef != "" {
 		argv = append(argv, "--base", req.BaseRef)

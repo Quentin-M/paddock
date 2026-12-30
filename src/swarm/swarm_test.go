@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1278,5 +1279,35 @@ func TestConcurrentOpenMigration(t *testing.T) {
 		for err := range errs {
 			t.Fatalf("round %d: concurrent Open failed: %v", round, err)
 		}
+	}
+}
+
+func TestWorkerBriefIsFrozenAtSpawn(t *testing.T) {
+	dir := t.TempDir()
+	out, bin, brief := filepath.Join(dir, "args"), filepath.Join(dir, "paddock"), filepath.Join(dir, "brief.md")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + out + ".tmp && mv " + out + ".tmp " + out + "\n"
+	for path, body := range map[string]string{bin: script, brief: "fix the parser"} {
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := SpawnRequest{Room: "r", Agent: "a", Role: "worker", Workspace: dir, Brief: brief}
+	if _, err := StartWorker(bin, filepath.Join(dir, "state"), os.Environ(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brief, []byte("fix the parser, then the lexer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var args []string
+	for deadline := time.Now().Add(5 * time.Second); args == nil; time.Sleep(10 * time.Millisecond) {
+		if data, err := os.ReadFile(out); err == nil {
+			args = strings.Split(string(data), "\n")
+		} else if time.Now().After(deadline) {
+			t.Fatal("the worker never started")
+		}
+	}
+	got, err := os.ReadFile(args[slices.Index(args, "--brief")+1])
+	if err != nil || string(got) != "fix the parser" {
+		t.Fatalf("worker's brief reads %q, %v after the original was edited", got, err)
 	}
 }

@@ -55,7 +55,8 @@ expectations, who to report to.
 
 **One agent, one task.** A member is retired when its turn ends, and `send` refuses a message to one
 that finished, sat idle over 5 minutes, or would take on work outside its brief. Give a fix round, a
-follow-up or the next task to a fresh member under a new id with a standalone brief. Spawn a verifier
+follow-up or the next task to a fresh member under a new id with a standalone brief. The member keeps the
+brief it was spawned with: editing the file changes nothing, so send corrections as messages. Spawn a verifier
 per track, when that track is ready to verify.
 
 ### Models
