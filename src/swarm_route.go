@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,9 +20,12 @@ const swarmClassifierTimeout = 30 * time.Second
 
 // routeSwarmSeat picks a spawn's harness and model. A pinned model wins. Otherwise, with a gateway
 // and a routing block, the router places the spawn, and an asked-for model replaces the placement
-// only when it costs less.
+// only when it costs less. A retry always runs where the router puts it, one tier above the failure.
 func routeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) {
 	m, asked := ctx.Models, req.Model
+	if req.Retry != nil && !req.Pinned {
+		asked, req.Model = "", ""
+	}
 	if _, routed := m.Routing("omp"); asked == "" || req.Pinned || !routed || m.Gateway.URL == "" {
 		placeSwarmSeat(ctx, j, req)
 		return
@@ -94,6 +98,9 @@ func placeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 		"input": map[string]string{"task": brief, "solutionSpace": "", "context": "", "name": req.Agent, "agent": req.Role},
 		"links": map[string]string{"room": req.Room, "agent": req.Agent, "track": req.Track},
 	}
+	if req.Retry != nil {
+		decision["links"].(map[string]string)["retry_of"] = req.Retry.Decision
+	}
 	failOpen := func(reason string) {
 		req.Model = fallback
 		decision["variant"] = ""
@@ -105,11 +112,14 @@ func placeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 
 	r, _ := m.Routing(req.Harness)
 	var p route.Placement
+	retry, retried := tierAbove(m, r, req.Retry)
 	switch {
 	case strings.HasPrefix(req.Role, "verifier"):
 		p = route.Place(route.Facts{Review: true, Confidence: 1}, r.Floor, r.Tiers, r.Fixed["reviewer"])
 	case r.Fixed[req.Role] != "":
 		p = route.Placement{Model: r.Fixed[req.Role], Tier: "fixed:" + req.Role, Basis: "fixed role"}
+	case retried:
+		p = retry
 	default:
 		cctx, cancel := context.WithTimeout(context.Background(), swarmClassifierTimeout)
 		c, err := route.ClassifyTrack(cctx, route.Gateway{URL: m.OpenAIURL(), Key: m.KeyValue(ctx.Sys), HTTP: http.DefaultClient},
@@ -133,7 +143,34 @@ func placeSwarmSeat(ctx *agents.Ctx, j *swarm.Journal, req *swarm.SpawnRequest) 
 	if err := j.Decision(context.Background(), decision); err != nil {
 		fmt.Fprintln(os.Stderr, "paddock swarm: route decision not journaled:", err)
 		req.Decision = ""
+		return
 	}
+	if req.Retry != nil {
+		if err := j.Outcome(context.Background(), req.Retry.Decision, map[string]any{"rejected_by": id}); err != nil {
+			fmt.Fprintln(os.Stderr, "paddock swarm: failed pick not journaled:", err)
+		}
+	}
+}
+
+// tierAbove places a retry one tier above the model the failed worker ran on, or on the top tier
+// again. It reports false when there is no retry or that model is on no tier.
+func tierAbove(m *config.Models, r config.Routing, failed *swarm.Retry) (route.Placement, bool) {
+	if failed == nil {
+		return route.Placement{}, false
+	}
+	for i, tier := range slices.Backward(r.Order) {
+		if r.Tiers[tier] == "" || catalogID(m, r.Tiers[tier]) != catalogID(m, failed.Model) {
+			continue
+		}
+		for _, up := range r.Order[i+1:] {
+			if r.Tiers[up] != "" {
+				tier = up
+				break
+			}
+		}
+		return route.Placement{Model: r.Tiers[tier], Tier: tier, Basis: "retry of " + failed.Agent}, true
+	}
+	return route.Placement{}, false
 }
 
 // swarmRole is the models.yaml role a swarm role runs on when nothing routes it.

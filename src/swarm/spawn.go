@@ -34,6 +34,7 @@ type SpawnRequest struct {
 	Harness   string `json:"harness,omitempty"`
 	Model     string `json:"model,omitempty"`
 	Pinned    bool   `json:"pinned,omitempty"` // Model came from --pin and skips the router
+	Retry     *Retry `json:"retry,omitempty"`  // the worker whose failed task this spawn takes over
 	Workspace string `json:"workspace"`
 	Brief     string `json:"brief,omitempty"`
 	BaseRef   string `json:"base_ref,omitempty"`
@@ -50,6 +51,13 @@ type SpawnResult struct {
 	Model   string `json:"model,omitempty"`
 	PID     int    `json:"pid"`
 	Log     string `json:"log"`
+}
+
+// Retry is a worker whose task failed, and the pick it ran on.
+type Retry struct {
+	Agent    string `json:"agent"`
+	Model    string `json:"model"`
+	Decision string `json:"decision,omitempty"`
 }
 
 // SpawnPolicy is what a spawn request may name.
@@ -562,7 +570,7 @@ func runOneTurn(ctx context.Context, cfg WorkerConfig, prompt, sid string, resum
 		From: req.Agent,
 		To:   "coordinator",
 		Kind: "system",
-		Body: fmt.Sprintf("worker %s turn failed: %v\nlog: %s", req.Agent, runErr, cfg.LogPath),
+		Body: fmt.Sprintf("worker %s turn failed: %v\nlog: %s\nretry one model tier up: spawn a new id with --retry-of %s", req.Agent, runErr, cfg.LogPath, req.Agent),
 	})
 	return false, nil, runErr
 }

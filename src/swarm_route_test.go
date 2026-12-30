@@ -218,3 +218,43 @@ func TestSwarmPinFlag(t *testing.T) {
 		t.Fatalf("--model parsed as %+v", r)
 	}
 }
+
+func TestSwarmRetryRunsOneTierAboveTheFailedWorker(t *testing.T) {
+	for name, c := range map[string]struct {
+		req          swarm.SpawnRequest
+		failed, want string
+	}{
+		"routine moves to standard":         {swarm.SpawnRequest{}, "gw/hydrogen", "gw/sonnet"},
+		"standard moves to demanding":       {swarm.SpawnRequest{}, "gw/sonnet:low", "gw/opus"},
+		"demanding stays on top":            {swarm.SpawnRequest{}, "gw/opus", "gw/opus"},
+		"a cheaper --model is ignored":      {swarm.SpawnRequest{Model: "hydrogen"}, "gw/hydrogen", "gw/sonnet"},
+		"a pinned model is kept":            {swarm.SpawnRequest{Model: "hydrogen", Pinned: true}, "gw/hydrogen", "hydrogen"},
+		"a verifier keeps the reviewer":     {swarm.SpawnRequest{Role: "verifier"}, "gw/sol", "gw/sol"},
+		"off the ladder goes to the router": {swarm.SpawnRequest{}, "gw/neon", "gw/hydrogen"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, s, _ := routedCtx(t, `{"items":[{"index":0,"code":true,"confidence":1}]}`, http.StatusOK)
+			c.req.Room, c.req.Agent = "r", "b"
+			c.req.Retry = &swarm.Retry{Agent: "a", Model: c.failed, Decision: "d1"}
+			routeSwarmSeat(ctx, s, &c.req)
+			if c.req.Model != c.want {
+				t.Fatalf("ran %q, want %q", c.req.Model, c.want)
+			}
+		})
+	}
+}
+
+func TestSwarmRetryRejectsTheFailedPick(t *testing.T) {
+	ctx, s, calls := routedCtx(t, "unused", http.StatusOK)
+	req := swarm.SpawnRequest{Room: "r", Agent: "b", Retry: &swarm.Retry{Agent: "a", Model: "gw/hydrogen", Decision: "d1"}}
+	routeSwarmSeat(ctx, s, &req)
+	j := journal(t, ctx.State)
+	if *calls != 0 || len(j) != 2 {
+		t.Fatalf("%d classifier calls, journal %v", *calls, j)
+	}
+	links := j[0]["links"].(map[string]any)
+	signals := j[1]["signals"].(map[string]any)
+	if links["retry_of"] != "d1" || j[1]["decision"] != "d1" || signals["rejected_by"] != req.Decision || req.Decision == "" {
+		t.Fatalf("retry journaled %v", j)
+	}
+}

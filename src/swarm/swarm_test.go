@@ -1381,3 +1381,18 @@ func TestWarmRespawnResumesOnlyOnTheSameBrief(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryOfReadsTheFailedMember(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	if _, err := s.Join(ctx, JoinOpts{Room: "r", Agent: "a", Model: "gw/hydrogen", Decision: "d1", PID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RetryOf(ctx, "r", "a")
+	if want := (Retry{Agent: "a", Model: "gw/hydrogen", Decision: "d1"}); err != nil || got != want {
+		t.Fatalf("got %+v, %v; want %+v", got, err, want)
+	}
+	if _, err := s.RetryOf(ctx, "r", "missing"); err == nil {
+		t.Fatal("a retry of an unknown member was accepted")
+	}
+}

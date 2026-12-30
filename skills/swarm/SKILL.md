@@ -77,8 +77,9 @@ Without a gateway or a routing block, or when the classifier fails, the role pic
 | `verifier` | `review`, the other model family |
 
 `--model ROLE_OR_ID` counts only when it costs less than the routed model. `--pin ROLE_OR_ID` skips the
-router: use it only when the user named the model for that worker. When a routed model fails, spawn
-again without `--model` and tell the user. `--harness claude|omp` picks the agent.
+router: use it only when the user named the model for that worker. When a worker's turn fails, or its
+work fails its check or its verifier, spawn a new id with `--retry-of ID`: it runs one tier above ID.
+When the provider refuses the model (402, 429), spawn again without `--model` and tell the user. `--harness claude|omp` picks the agent.
 
 ## 2. Open the room
 
