@@ -15,7 +15,7 @@ const TEXT_CAP = 4000;
 const CLASSIFIER_TIMEOUT_MS = 30000;
 const CLASSIFIER_MAX_TOKENS = 8192;
 const RETRY_NAME = /^(.+)~(\d+)$/;
-const FACTS = ["review", "security", "design", "code", "mutates", "critical"];
+const FACTS = ["review", "security", "design", "code", "mutates", "critical", "open"];
 const REVIEW_TIER = "fixed:reviewer";
 
 /** Replaceable seams: tests swap the model call. */
@@ -343,13 +343,16 @@ export function create(pi, config, state = createRouteState(shared)) {
     return `${prior ? prior[1] : name}~${prior ? Number(prior[2]) + 1 : 2}`;
   }
 
+  /** Whether a retry carries a new brief: the same brief again is a step up, a new one is new work to route. */
+  const rebriefed = item => Boolean(item.retryOf?.tier) && !item.retryOf.providerFailed && normalized(item.task) !== item.retryOf.task;
+
   /** Opens a settled task's retry name. Returns the line that offers it when the task failed; finished
    * work can still be wrong, and only the parent can tell. */
   function settled(record, reason, providerFailed = record.providerFailed) {
     if (record.tier.startsWith("fixed:")) return "";
     const name = record.name || record.agentId;
     const next = retryName(name);
-    retries.set(next, { decision: record.decision, tier: record.tier, name, providerFailed: Boolean(reason && providerFailed) });
+    retries.set(next, { decision: record.decision, tier: record.tier, name, task: record.task, providerFailed: Boolean(reason && providerFailed) });
     if (!reason) return "";
     if (providerFailed) return `task ${name} failed (${reason}); the provider failed, not the work: retry it as name ${next} to run it on the same tier.`;
     return `task ${name} failed (${reason}); retry it as name ${next} to run it one tier up.`;
@@ -380,7 +383,7 @@ export function create(pi, config, state = createRouteState(shared)) {
 
   async function classify(callId, ctx) {
     const eligible = [...items.entries()]
-      .filter(([key, item]) => key.startsWith(`${callId}:`) && config.agents.includes(item.agent) && !explicitModel(item) && !item.retryOf)
+      .filter(([key, item]) => key.startsWith(`${callId}:`) && config.agents.includes(item.agent) && !explicitModel(item) && (!item.retryOf || rebriefed(item)))
       .map(([key, item]) => ({ index: Number(key.slice(callId.length + 1)), item }));
     const model = ctx.models.resolve(config.classifier);
     if (!model) throw new Error(`classifier ${config.classifier} resolves to no model`);
@@ -542,13 +545,14 @@ export function create(pi, config, state = createRouteState(shared)) {
           placed = { tier: `fixed:${kind}`, model: config.fixed[kind], basis: `fixed model for ${kind}` };
         } else if (!item) {
           throw new Error("task text was not seen");
-        } else if (item.retryOf) {
+        } else if (item.retryOf && !rebriefed(item)) {
           const { tier: from, name, decision, providerFailed } = item.retryOf;
           const tier = from && providerFailed ? from : config.order[from ? Math.min(config.order.indexOf(from) + 1, config.order.length - 1) : config.order.indexOf("standard")];
           links.retry_of = decision;
           if (!config.tiers[tier]) throw new Error(`tier ${tier} has no model`);
           placed = { tier, model: config.tiers[tier], basis: from && providerFailed ? `retry of ${name}, which the provider failed` : `retry of ${name}, one tier above ${from || "the default model"}` };
         } else {
+          if (item.retryOf) links.retry_of = item.retryOf.decision;
           const batch = await classified(callId, ctx);
           const facts = batch.byIndex.get(index);
           classifier = {
@@ -562,7 +566,10 @@ export function create(pi, config, state = createRouteState(shared)) {
           };
           if (batch.error) throw new Error(batch.error);
           if (!facts) throw new Error("classifier reply has no facts for this item");
-          placed = await place(facts);
+          placed = await place(item.retryOf ? { ...facts, review: false } : facts);
+          if (item.retryOf && placed.tier === "routine" && config.tiers.standard) {
+            placed = { tier: "standard", model: config.tiers.standard, basis: `new brief after ${item.retryOf.name}` };
+          }
         }
         const { model, tier, basis } = placed;
         log({ ...base, variant: model, classifier, action: { model, tier, basis } });
@@ -624,7 +631,7 @@ export function create(pi, config, state = createRouteState(shared)) {
           else offer(result);
         }
         if (names.size > 0) {
-          lines.push(`If finished work turns out wrong, run that task again one model tier up, under this name: ${[...names].join(", ")}.`);
+          lines.push(`If finished work turns out wrong, redo it under this name: ${[...names].join(", ")}. The same brief runs one model tier up; a new brief is routed again, never to the cheapest tier.`);
         }
         if (lines.length > 0) return { additionalContext: lines.join("\n") };
       } catch {}

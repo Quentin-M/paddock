@@ -127,7 +127,7 @@ describe("spawn routing", () => {
     const r = await handlers.before_subagent_spawn(spawn("c1"), ctxOf());
     expect(r).toEqual({ model: "gw/hydrogen", note: "Routed to the routine tier (placed)." });
     expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8"))).toEqual({
-      facts: { confidence: 0.9, review: false, security: false, design: false, code: false, mutates: false, critical: false },
+      facts: { confidence: 0.9, review: false, security: false, design: false, code: false, mutates: false, critical: false, open: false },
       floor: 0.7,
       tiers: ROUTING.tiers,
       reviewer: "gw/sol",
@@ -320,6 +320,29 @@ describe("retry and escalation", () => {
     expect((await handlers.before_subagent_spawn(spawn("r3", 0, { spawnKey: "Agent10" }), ctxOf())).model).toBe("gw/opus");
   });
 
+  test("a retry with a new brief is routed again, never to the cheapest tier or the reviewer", async () => {
+    for (const [i, [verdicts, model]] of ([
+      [["routine", 0.9], "gw/neon"],
+      [["standard", 0.9], "gw/neon"],
+      [["demanding", 0.9], "gw/opus"],
+      [["review", 0.9], "gw/neon"],
+    ] as any[]).entries()) {
+      load();
+      entries.length = 0;
+      completions.length = 0;
+      const id = await firstAttempt();
+      handlers.tool_result({ toolName: "task", toolCallId: "r1", details: { results: [{ id: "Agent0", index: 0, exitCode: 0 }] } }, ctxOf());
+      verdict = ok(verdicts);
+      const call = `n${i}`;
+      handlers.tool_call({ toolName: "task", toolCallId: call, input: flat({ name: "Fix~2", task: "fix the two findings of the review" }) });
+      const r = await handlers.before_subagent_spawn(spawn(call, 0, { spawnKey: "Agent7" }), ctxOf());
+      expect([verdicts[0], r.model]).toEqual([verdicts[0], model]);
+      expect(completions).toHaveLength(2);
+      expect(decisions()[1].links.retry_of).toBe(id);
+      expect(outcomes().filter(o => o.signals.rejected_by)).toHaveLength(1);
+    }
+  });
+
   test("a task the provider failed is retried on its own tier and rejects nothing", async () => {
     await firstAttempt();
     const r = handlers.tool_result(
@@ -347,7 +370,7 @@ describe("retry and escalation", () => {
     const id = await firstAttempt();
     const done = handlers.tool_result({ toolName: "task", toolCallId: "r1", details: { results: [{ id: "Agent0", index: 0, exitCode: 0 }] } }, ctxOf());
     expect(done).toEqual({
-      additionalContext: "If finished work turns out wrong, run that task again one model tier up, under this name: Fix~2.",
+      additionalContext: "If finished work turns out wrong, redo it under this name: Fix~2. The same brief runs one model tier up; a new brief is routed again, never to the cheapest tier.",
     });
     handlers.tool_call({ toolName: "task", toolCallId: "r5", input: flat({ name: "Fix~2" }) });
     const r = await handlers.before_subagent_spawn(spawn("r5", 0, { spawnKey: "Agent6" }), ctxOf());
@@ -361,7 +384,7 @@ describe("retry and escalation", () => {
       return handlers.tool_result({ toolName: "task", toolCallId, details: { progress: [{ id: "X", index: 0 }], results: [] } }, ctxOf());
     };
     expect(dispatch("r6", { name: "Fix" })).toEqual({
-      additionalContext: "If finished work turns out wrong, run that task again one model tier up, under this name: Fix~2.",
+      additionalContext: "If finished work turns out wrong, redo it under this name: Fix~2. The same brief runs one model tier up; a new brief is routed again, never to the cheapest tier.",
     });
     expect(dispatch("r7", { name: "Fix~2" }).additionalContext).toContain("under this name: Fix~3.");
     expect(dispatch("r8", { name: "Look", agent: "scout" })).toBeUndefined();

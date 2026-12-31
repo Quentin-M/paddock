@@ -16,6 +16,8 @@ func TestPlaceSendsWorkToTheCheapestSafeTier(t *testing.T) {
 		{"run the bench and report", Facts{Confidence: 0.7}, Routine},
 		{"unsure about all-false facts", Facts{Confidence: 0.69}, Standard},
 		{"implement a feature from its goal", Facts{Code: true, Confidence: 0.7}, Routine},
+		{"find where a mapping belongs and fix it", Facts{Code: true, Open: true, Confidence: 0.9}, Standard},
+		{"an open question without code", Facts{Open: true, Confidence: 0.9}, Routine},
 		{"unsure what the code work is", Facts{Code: true, Confidence: 0.69}, Standard},
 		{"fix, then push to main", Facts{Code: true, Mutates: true, Confidence: 0.9}, Standard},
 		{"fix the balance ledger", Facts{Code: true, Critical: true, Confidence: 0.9}, Standard},

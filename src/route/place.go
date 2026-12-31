@@ -35,14 +35,14 @@ type Placement struct {
 
 // Place maps facts to a tier, first match wins: review goes to the reviewer; security, and design that is
 // critical, changes shared state or is classified below floor, to demanding; other design, a mutation,
-// critical code or confidence below floor to standard; everything else, ordinary code included, to
-// routine. A tier with no model steps up the ladder, never down, so sensitive work never lands on a
+// critical code, code whose approach is open or confidence below floor to standard; everything else,
+// settled code included, to routine. A tier with no model steps up the ladder, never down, so sensitive work never lands on a
 // cheaper tier; with none above it the Model is empty and the spawn fails open.
 func Place(f Facts, floor float64, tiers map[string]string, reviewer string) Placement {
 	if f.Review && reviewer != "" {
 		return Placement{Model: reviewer, Tier: ReviewerTier, Basis: "review"}
 	}
-	tier, why := Routine, "no design, security, mutation or critical code"
+	tier, why := Routine, "no design, security, mutation, critical or open code"
 	switch {
 	case f.Review:
 		tier, why = Standard, "review with no reviewer model"
@@ -56,6 +56,8 @@ func Place(f Facts, floor float64, tiers map[string]string, reviewer string) Pla
 		tier, why = Standard, "mutates shared state"
 	case f.Critical:
 		tier, why = Standard, "critical code"
+	case f.Code && f.Open:
+		tier, why = Standard, "code with an open approach"
 	case f.Confidence < floor:
 		tier, why = Standard, fmt.Sprintf("confidence %g below %g", f.Confidence, floor)
 	}
