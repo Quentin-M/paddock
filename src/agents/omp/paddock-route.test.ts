@@ -343,6 +343,26 @@ describe("retry and escalation", () => {
     }
   });
 
+  test("a retry is a new brief when its task, solution space or shared context changed", async () => {
+    const same = { name: "Fix~2" };
+    for (const [i, [input, routed]] of ([
+      [flat(same), false],
+      [flat({ ...same, task: " do it\r\n" }), false],
+      [flat({ ...same, task: "do less" }), true],
+      [flat({ ...same, solutionSpace: "one fix, given" }), true],
+      [batch(item(same)), true],
+    ] as any[]).entries()) {
+      load();
+      entries.length = 0;
+      completions.length = 0;
+      await firstAttempt();
+      handlers.tool_result({ toolName: "task", toolCallId: "r1", details: { results: [{ id: "Agent0", index: 0, exitCode: 0 }] } }, ctxOf());
+      handlers.tool_call({ toolName: "task", toolCallId: `b${i}`, input });
+      const r = await handlers.before_subagent_spawn(spawn(`b${i}`, 0, { spawnKey: "Agent8" }), ctxOf());
+      expect([i, completions.length - 1, r.model]).toEqual([i, routed ? 1 : 0, "gw/neon"]);
+    }
+  });
+
   test("a task the provider failed is retried on its own tier and rejects nothing", async () => {
     await firstAttempt();
     const r = handlers.tool_result(

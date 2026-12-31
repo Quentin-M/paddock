@@ -148,6 +148,9 @@ const sanitized = name =>
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const normalized = text => String(text ?? "").replace(/\r\n?/g, "\n").trim();
 
+/** Everything the classifier reads about a task. */
+const briefOf = item => JSON.stringify([item?.task, item?.solutionSpace, item?.shared].map(normalized));
+
 function promptOf(ctx) {
   for (const entry of ctx.sessionManager.getBranch?.() ?? []) {
     const message = entry?.type === "message" ? entry.message : undefined;
@@ -344,7 +347,7 @@ export function create(pi, config, state = createRouteState(shared)) {
   }
 
   /** Whether a retry carries a new brief: the same brief again is a step up, a new one is new work to route. */
-  const rebriefed = item => Boolean(item.retryOf?.tier) && !item.retryOf.providerFailed && normalized(item.task) !== item.retryOf.task;
+  const rebriefed = item => Boolean(item.retryOf?.tier) && !item.retryOf.providerFailed && briefOf(item) !== item.retryOf.brief;
 
   /** Opens a settled task's retry name. Returns the line that offers it when the task failed; finished
    * work can still be wrong, and only the parent can tell. */
@@ -352,7 +355,7 @@ export function create(pi, config, state = createRouteState(shared)) {
     if (record.tier.startsWith("fixed:")) return "";
     const name = record.name || record.agentId;
     const next = retryName(name);
-    retries.set(next, { decision: record.decision, tier: record.tier, name, task: record.task, providerFailed: Boolean(reason && providerFailed) });
+    retries.set(next, { decision: record.decision, tier: record.tier, name, brief: record.brief, providerFailed: Boolean(reason && providerFailed) });
     if (!reason) return "";
     if (providerFailed) return `task ${name} failed (${reason}); the provider failed, not the work: retry it as name ${next} to run it on the same tier.`;
     return `task ${name} failed (${reason}); retry it as name ${next} to run it one tier up.`;
@@ -532,6 +535,7 @@ export function create(pi, config, state = createRouteState(shared)) {
           spawnKey,
           parent: ctx.agent.id ?? "",
           task: normalized(item?.task),
+          brief: briefOf(item),
           agentId: "",
           edited: false,
         });
